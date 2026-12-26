@@ -32,6 +32,8 @@ Open [localhost:8080](http://localhost:8080). Sign in with the generated passwor
 2. In **Apps**, create an app with a key and display name. Select **Add target**, choose that connection and enter `TNT-Likely/AppDials` or another `owner/repo`.
 3. In **Collectors**, select **Run now** for the repository snapshot. Check **Run history**, then return to the dashboard and select **GitHub**.
 
+If GitHub reports a rate limit, wait for the quota to reset or add a token to the connection and run the collector again.
+
 ## Connect your apps
 
 One app can link to multiple platforms. Create a connection for each platform, then add the corresponding targets under **Settings → Apps**. The collectors run on a schedule you can edit.

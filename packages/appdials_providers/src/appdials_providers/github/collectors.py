@@ -135,6 +135,7 @@ def collect_repos(ctx: CollectContext) -> RunResult:
         return RunResult()
 
     snapshot: dict[str, dict] = {}
+    can_read_traffic = bool(token or shutil.which("gh"))
     failures = 0
     for repo in repos:
         try:
@@ -142,6 +143,9 @@ def collect_repos(ctx: CollectContext) -> RunResult:
         except RuntimeError as exc:
             log(f"⚠️  {repo} 拉取失败：{exc}")
             failures += 1
+            # A failed refresh must not replace the previous snapshot with an empty one.
+            if failures == len(repos):
+                raise
             continue
 
         entry = {
@@ -179,14 +183,15 @@ def collect_repos(ctx: CollectContext) -> RunResult:
         except RuntimeError as exc:
             log(f"⚠️  {repo} release 拉取失败：{exc}")
 
-        # 流量数据需要仓库的 push 权限，没权限就跳过
-        for kind in ("views", "clones"):
-            try:
-                traffic = gh_api(f"repos/{repo}/traffic/{kind}", token)
-                entry[f"{kind}_14d"] = traffic.get("count")
-                entry[f"{kind}_14d_uniques"] = traffic.get("uniques")
-            except (RuntimeError, Exception):  # noqa: BLE001 — 403 也走这里
-                pass
+        # Anonymous requests cannot access traffic data.
+        if can_read_traffic:
+            for kind in ("views", "clones"):
+                try:
+                    traffic = gh_api(f"repos/{repo}/traffic/{kind}", token)
+                    entry[f"{kind}_14d"] = traffic.get("count")
+                    entry[f"{kind}_14d_uniques"] = traffic.get("uniques")
+                except RuntimeError:
+                    pass
 
         snapshot[repo] = entry
         log(f"GitHub：{repo} ★{entry['stars']} · issue {entry['open_issues']} · "

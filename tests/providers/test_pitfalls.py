@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 from datetime import date
+from unittest.mock import Mock
+
+import pytest
 
 from appdials_providers.apple.parse import parse_sales_tsv, pending_sales_days
 from appdials_providers.play.parse import parse_gcs_reports
@@ -297,6 +300,26 @@ def test_play_review_csv_dedupe_across_months():
     assert r["responded"] is True and r["reply_text"] == "示例回复", "要保留更新月的回复状态"
     assert r["text"] == "第一行,含逗号\n第二行", "带逗号换行的正文不能被截断"
     assert out["1740873600000"]["rating"] == 3 and out["1740873600000"]["responded"] is False
+
+
+def test_github_rate_limit_keeps_prior_snapshot(monkeypatch):
+    from appdials_providers._http import PermissionDenied
+    from appdials_providers.github import collectors
+    from appdials_providers.types import CollectContext
+
+    ctx = CollectContext(cred={}, state=Mock(), raw=Mock(), log=Mock(),
+                         options={"targets": [{"external_id": "example/app"}]})
+    monkeypatch.setattr(collectors.shutil, "which", lambda _: None)
+    api = Mock(side_effect=[{"stargazers_count": 0}, [], PermissionDenied("rate limit exceeded")])
+    monkeypatch.setattr(collectors, "gh_api", api)
+    ctx.state.load.side_effect = lambda key, default: default
+
+    assert collectors.collect_repos(ctx).fetched == 1
+    assert api.call_count == 2
+    with pytest.raises(PermissionDenied, match="rate limit"):
+        collectors.collect_repos(ctx)
+    ctx.state.save.assert_called_once()
+    ctx.raw.write.assert_called_once()
 
 
 def test_star_history_fold():
