@@ -1,0 +1,104 @@
+"""Google Play 的 ProviderSpec。"""
+
+from __future__ import annotations
+
+import json
+import time
+
+from .._http import PermissionDenied, http_get
+from ..types import CollectContext, CollectorSpec, DataLine, Field, ProviderSpec, TestResult
+from . import collectors
+from .client import explain_denied, google_token
+
+CREDENTIAL_FIELDS = (
+    Field("PLAY_SA_JSON", "Service Account JSON", type="file", required=True,
+          help="Google Cloud Console 建 service account 后下载的密钥 JSON。"
+               "还需去 Play Console →「用户和权限」邀请该邮箱，授予"
+               "「查看应用信息和下载批量报告」（授权后 GCS 同步最多 24 小时）"),
+    Field("PLAY_GCS_BUCKET", "GCS 报告桶名", type="text", required=True,
+          help="Play Console →「下载报告」页面可见，形如 pubsite_prod_<数字>",
+          placeholder="pubsite_prod_..."),
+)
+
+ERROR_HINTS = (
+    ("SERVICE_DISABLED", "GCP 项目还没启用对应 API——去控制台网页点一次「启用」，无法用 API 代劳"),
+    ("has not been used in project", "GCP 项目还没启用对应 API——去控制台网页点一次「启用」"),
+    ("storage.objects.list",
+     "GCS 桶权限还没生效——Play Console 授予「查看应用信息和批量下载报告」后，"
+     "Google 侧同步最多 24 小时；也注意 GCS 对「桶不存在」和「无权限」都返回 403"),
+    ("does not have storage",
+     "GCS 桶权限还没生效（或桶名写错）——GCS 对「桶不存在」和「无权限」都返回 403，"
+     "先核对桶名是否与 Play Console「下载报告」页一致"),
+)
+
+
+def test_connection(ctx: CollectContext) -> TestResult:
+    """换 token（验证 SA JSON）+ 列桶 1 个对象（验证批量报告权限）。"""
+    started = time.monotonic()
+    try:
+        token = google_token(ctx, "https://www.googleapis.com/auth/devstorage.read_only")
+    except Exception as exc:  # noqa: BLE001
+        return TestResult(False, f"service account 换取 token 失败：{str(exc)[:300]}",
+                          int((time.monotonic() - started) * 1000))
+    bucket = ctx.cred.get("PLAY_GCS_BUCKET")
+    if not bucket:
+        return TestResult(True, "token 获取成功（未填桶名，批量报告不可用）",
+                          int((time.monotonic() - started) * 1000))
+    try:
+        body = json.loads(http_get(
+            f"https://storage.googleapis.com/storage/v1/b/{bucket}/o"
+            f"?prefix=stats&maxResults=1&fields=items(name)",
+            {"Authorization": f"Bearer {token}"}))
+    except (PermissionDenied, RuntimeError) as exc:
+        return TestResult(False, explain_denied(exc), int((time.monotonic() - started) * 1000))
+    n = len(body.get("items") or [])
+    return TestResult(True, "连接成功，批量报告桶可读" + ("" if n else "（桶暂时是空的）"),
+                      int((time.monotonic() - started) * 1000))
+
+
+COLLECTORS = (
+    CollectorSpec(
+        key="play.public_listing", provider="play", name="商店页公开信息",
+        scope="target", default_cron="0 12 * * *",
+        run=collectors.collect_public_listing,
+        produces=(DataLine("listing", "商店页评分/安装档位", 1),),
+        description="零凭据网页抓取；页面结构变了会取到 None，不猜值",
+    ),
+    CollectorSpec(
+        key="play.gcs_reports", provider="play", name="批量报告（GCS）",
+        scope="target", default_cron="10 12 * * *",
+        run=collectors.collect_gcs_reports,
+        produces=(
+            DataLine("installs_daily", "装机 / 活跃设备", 16),
+            DataLine("store_traffic_daily", "获客漏斗", 16),
+            DataLine("ratings_daily", "评分", 10),
+            DataLine("crashes_daily", "崩溃", 5),
+        ),
+        description="唯一的全量非抽样安卓数据。必须比对远端 updated——月度文件每天追加",
+    ),
+    CollectorSpec(
+        key="play.vitals", provider="play", name="vitals（崩溃率 API）",
+        scope="target", default_cron="20 12 * * *",
+        run=collectors.collect_vitals,
+        produces=(DataLine("vitals", "崩溃率 / ANR", 4),),
+        description="低量级下返回空——不代表没有崩溃，崩溃数据在批量报告里",
+    ),
+    CollectorSpec(
+        key="play.reviews", provider="play", name="评论",
+        scope="target", default_cron="30 */12 * * *",
+        run=collectors.collect_reviews,
+        produces=(DataLine("reviews", "评论", 1),),
+        description="GCS 月度 CSV 包含历史评论和开发者回复，reviews API 只覆盖近 7 天的活动",
+    ),
+)
+
+PROVIDER = ProviderSpec(
+    key="play",
+    name="Google Play",
+    collectors=COLLECTORS,
+    credential_fields=CREDENTIAL_FIELDS,
+    target_field=Field("external_id", "应用包名", required=True,
+                       help="形如 com.example.app", placeholder="com.example.app"),
+    error_hints=ERROR_HINTS,
+    test=test_connection,
+)

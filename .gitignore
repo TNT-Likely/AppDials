@@ -1,0 +1,30 @@
+# Secrets, instance data and backups
+.env
+.env.*
+!.env.example
+secrets/
+web/public/data.json
+data/
+.master_key
+.initial_admin_password
+*.p8
+*.pem
+*.key
+*.db
+*.db-*
+*.sqlite*
+*.tar.gz
+*.tgz
+*.log
+
+# Development and build output
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.cache/
+static/
+web/node_modules/
+web/dist/
+*.tsbuildinfo
+.DS_Store

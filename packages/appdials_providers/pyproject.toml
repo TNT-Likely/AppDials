@@ -1,0 +1,15 @@
+[project]
+name = "appdials-providers"
+version = "0.1.0"
+description = "AppDials collectors for App Store Connect, Google Play and GitHub"
+license = "AGPL-3.0-only"
+requires-python = ">=3.11"
+# Keep collectors independent of the host database and web framework.
+dependencies = []
+
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

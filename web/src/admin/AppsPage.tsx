@@ -1,0 +1,158 @@
+/** 应用与 Target：一个 App 横跨多个平台（Apple App ID / Play 包名 / GitHub 仓库）。 */
+
+import { useEffect, useState } from "react";
+import { del, get, post } from "../api";
+import { t } from "../i18n";
+import { localField } from "./fields";
+import { AdminSection, run, useMessage } from "./shared";
+import type { AppRow, Connection, Provider } from "./types";
+
+export default function AppsPage() {
+  const [apps, setApps] = useState<AppRow[]>([]);
+  const [connections, setConnections] = useState<Connection[]>([]);
+  const [providers, setProviders] = useState<Provider[]>([]);
+  const [newApp, setNewApp] = useState({ key: "", name: "" });
+  const [addingTarget, setAddingTarget] = useState<number | null>(null);   // app id
+  const [target, setTarget] = useState({ connection_id: 0, external_id: "", main: false });
+  const { show, node: msgNode } = useMessage();
+
+  const reload = () => get<AppRow[]>("/api/apps").then(setApps);
+  useEffect(() => {
+    reload();
+    get<Connection[]>("/api/connections").then(setConnections);
+    get<Provider[]>("/api/system/providers").then(setProviders);
+  }, []);
+
+  const createApp = () => run(show, async () => {
+    await post("/api/apps", newApp);
+    setNewApp({ key: "", name: "" });
+    await reload();
+  }, t("App created", "App 已创建"));
+
+  const addTarget = (appId: number) => run(show, async () => {
+    await post(`/api/apps/${appId}/targets`, {
+      connection_id: target.connection_id,
+      external_id: target.external_id.trim(),
+      config: connection?.provider === "github" && target.main ? { main: true } : {},
+    });
+    setAddingTarget(null);
+    setTarget({ connection_id: 0, external_id: "", main: false });
+    await reload();
+  }, t("Target added. Its collectors are ready.", "已添加目标并自动配置采集器"));
+
+  const removeTarget = (id: number) => {
+    if (!window.confirm(t(
+      "Delete this target and its schedules? Historical data will be retained.",
+      "删除这个目标和对应的调度配置？历史数据会保留。",
+    ))) return;
+    run(show, async () => { await del(`/api/apps/targets/${id}`); await reload(); }, t("Deleted", "已删除"));
+  };
+
+  const removeApp = (app: AppRow) => {
+    if (!window.confirm(t(
+      `Delete “${app.name}” and its dashboard and derived data? Raw files in raw/ will be retained.`,
+      `删除 App「${app.name}」和相应的看板与派生数据？原始文件（raw/）会保留。`,
+    ))) return;
+    run(show, async () => { await del(`/api/apps/${app.id}`); await reload(); }, t("Deleted", "已删除"));
+  };
+
+  const providerName = (key: string) => providers.find((p) => p.key === key)?.name ?? key;
+  const connection = connections.find((c) => c.id === target.connection_id);
+  const provider = providers.find((p) => p.key === connection?.provider);
+  const targetField = provider && localField(provider.target_field, provider.key);
+
+  return (
+    <>
+      {msgNode}
+      {apps.map((app) => (
+        <AdminSection
+          key={app.id}
+          title={`${app.icon ?? "📱"} ${app.name} · ${app.key}`}
+          actions={
+            <span className="admin-actions">
+              <button className="btn" onClick={() => setAddingTarget(app.id)}>{t("＋ Add target", "＋ 添加目标")}</button>
+              <button className="btn danger" onClick={() => removeApp(app)}>{t("Delete app", "删除 App")}</button>
+            </span>
+          }
+        >
+          <div className="scroll-x">
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>{t("Platform", "平台")}</th>
+                  <th>{t("Connection", "连接")}</th>
+                  <th>{t("Identifier", "标识")}</th>
+                  <th>{t("Settings", "配置")}</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {app.targets.map((row) => (
+                  <tr key={row.id}>
+                    <td>{providerName(row.provider)}</td>
+                    <td>{row.connection_name}</td>
+                    <td><code>{row.external_id}</code></td>
+                    <td>{row.config.main ? t("Primary", "主仓") : ""}</td>
+                    <td>
+                      <button className="btn danger" onClick={() => removeTarget(row.id)}>{t("Delete", "删除")}</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {addingTarget === app.id && (
+            <div className="admin-inline-form">
+              <select
+                value={target.connection_id}
+                onChange={(e) => setTarget({ ...target, connection_id: Number(e.target.value) })}
+              >
+                <option value={0}>{t("Select a connection…", "选择连接…")}</option>
+                {connections.map((c) => (
+                  <option key={c.id} value={c.id}>{providerName(c.provider)} · {c.name}</option>
+                ))}
+              </select>
+              <input
+                placeholder={targetField?.placeholder || targetField?.label || t("Identifier", "标识")}
+                value={target.external_id}
+                onChange={(e) => setTarget({ ...target, external_id: e.target.value })}
+              />
+              {provider?.key === "github" && (
+                <label className="af-inline">
+                  <input type="checkbox" checked={target.main}
+                         onChange={(e) => setTarget({ ...target, main: e.target.checked })} />
+                  {t("Primary repository for stars and direct downloads", "主仓库（看板的 Star 和直装数据来自这里）")}
+                </label>
+              )}
+              <button className="btn primary"
+                      disabled={!target.connection_id || !target.external_id.trim()}
+                      onClick={() => addTarget(app.id)}>{t("Add", "添加")}</button>
+              <button className="btn" onClick={() => setAddingTarget(null)}>{t("Cancel", "取消")}</button>
+              {targetField?.help && (
+                <p className="af-help">{targetField.help}</p>
+              )}
+            </div>
+          )}
+        </AdminSection>
+      ))}
+
+      <AdminSection title={t("New app", "新建 App")}>
+        <div className="admin-inline-form">
+          <input placeholder={t("App key (e.g. orbit)", "应用标识（用于网址，如 orbit）")} value={newApp.key}
+                 onChange={(e) => setNewApp({ ...newApp, key: e.target.value })} />
+          <input placeholder={t("Display name", "显示名称")} value={newApp.name}
+                 onChange={(e) => setNewApp({ ...newApp, name: e.target.value })} />
+          <button className="btn primary" disabled={!newApp.key || !newApp.name}
+                  onClick={createApp}>{t("Create", "创建")}</button>
+        </div>
+        <p className="hint">
+          {t(
+            "After creating an app, add a target by choosing a connection and entering the platform ID. AppDials sets up the corresponding collectors automatically.",
+            "创建应用后，选择连接并填写平台标识来添加目标。对应的采集任务会自动出现在「采集器」页。",
+          )}
+        </p>
+      </AdminSection>
+    </>
+  );
+}

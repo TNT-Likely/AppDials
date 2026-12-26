@@ -1,0 +1,460 @@
+import { t, LanguageSwitch, SourceLink } from "./i18n";
+import { useEffect, useRef, useState, type ReactElement } from "react";
+import { HashRouter, Link, NavLink, Navigate, Route, Routes, useLocation, useSearchParams } from "react-router-dom";
+import { ApiError, get } from "./api";
+import { AuthProvider, LoginPage, useAuth } from "./auth";
+import { AppsContext, MetricsContext, loadBoard } from "./data";
+import type { BoardApp, Metrics } from "./types";
+import type { SourceKey } from "./components/ui";
+import Overview, { OverviewPeriod } from "./boards/Overview";
+import { Icon } from "./components/Icon";
+import Releases from "./boards/Releases";
+import Trends from "./boards/Trends";
+import Acquisition from "./boards/Acquisition";
+import Engagement from "./boards/Engagement";
+import Devices from "./boards/Devices";
+import Cohort from "./boards/Cohort";
+import Reputation from "./boards/Reputation";
+import Play from "./boards/Play";
+import PlayAcquisition from "./boards/PlayAcquisition";
+import PlayInstalls from "./boards/PlayInstalls";
+import PlayDevices from "./boards/PlayDevices";
+import PlayStability from "./boards/PlayStability";
+import PlayRatings from "./boards/PlayRatings";
+import Community from "./boards/Community";
+import Health from "./boards/Health";
+import ConnectionsPage from "./admin/ConnectionsPage";
+import AppsPage from "./admin/AppsPage";
+import CollectorsPage from "./admin/CollectorsPage";
+import RunsPage from "./admin/RunsPage";
+import SubscriptionsPage from "./admin/SubscriptionsPage";
+import SystemPage from "./admin/SystemPage";
+import ReportsPage, { PublicReportShell, shareParamsFromHash } from "./reports/ReportsPage";
+
+interface BoardDef {
+  path: string;
+  name: string;
+  el: ReactElement;
+}
+interface GroupDef {
+  label: string | null;
+  src?: SourceKey;
+  boards: BoardDef[];
+}
+
+// 导航按数据源分组——每个页面只装一种来源的数据。这是「分不清数据来自哪里」的根治：
+// 页面本身就是来源，跨源对比只出现在总览。
+const GROUPS: GroupDef[] = [
+  { label: null, boards: [{ path: "/overview", name: t("Overview", "总览"), el: <Overview /> },
+    { path: "/releases", name: t("Releases", "版本复盘"), el: <Releases /> }] },
+  {
+    label: "App Store",
+    src: "ios",
+    boards: [
+      { path: "/trends", name: t("Trends", "趋势"), el: <Trends /> },
+      { path: "/acquisition", name: t("Acquisition", "获客"), el: <Acquisition /> },
+      { path: "/engagement", name: t("Engagement", "活跃留存"), el: <Engagement /> },
+      { path: "/cohort", name: t("Cohorts", "留存 Cohort"), el: <Cohort /> },
+      { path: "/devices", name: t("Devices", "设备版本"), el: <Devices /> },
+      { path: "/reputation", name: t("Ratings & reviews", "评分评论"), el: <Reputation /> },
+    ],
+  },
+  {
+    label: "Google Play",
+    src: "play",
+    boards: [
+      { path: "/play", name: t("Overview", "概况"), el: <Play /> },
+      { path: "/play-acquisition", name: t("Acquisition", "获客"), el: <PlayAcquisition /> },
+      { path: "/play-installs", name: t("Installs & activity", "安装活跃"), el: <PlayInstalls /> },
+      { path: "/play-devices", name: t("Devices", "设备版本"), el: <PlayDevices /> },
+      { path: "/play-stability", name: t("Stability", "稳定性"), el: <PlayStability /> },
+      { path: "/play-ratings", name: t("Ratings", "评分"), el: <PlayRatings /> },
+    ],
+  },
+  { label: "GitHub", src: "github", boards: [{ path: "/community", name: t("Community", "社区"), el: <Community /> }] },
+  { label: null, boards: [{ path: "/health", name: t("Data health", "数据健康"), el: <Health /> }] },
+];
+
+const ADMIN_PAGES: BoardDef[] = [
+  { path: "connections", name: t("Connections", "连接"), el: <ConnectionsPage /> },
+  { path: "apps", name: t("Apps", "应用"), el: <AppsPage /> },
+  { path: "collectors", name: t("Collectors", "采集器"), el: <CollectorsPage /> },
+  { path: "runs", name: t("Run history", "执行记录"), el: <RunsPage /> },
+  { path: "subscriptions", name: t("Subscriptions", "订阅推送"), el: <SubscriptionsPage /> },
+  { path: "system", name: t("System", "系统"), el: <SystemPage /> },
+];
+
+
+function ThemeToggle() {
+  const [dark, setDark] = useState(() => document.documentElement.dataset.theme === "dark");
+  const label = dark ? t("Switch to light mode", "切换浅色") : t("Switch to dark mode", "切换深色");
+  const toggle = () => {
+    const theme = dark ? "light" : "dark";
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("appdials-theme", theme);
+    setDark(!dark);
+  };
+  return (
+    <button className="icon-btn" aria-label={label} title={label} onClick={toggle}>
+      <Icon name={dark ? "sun" : "moon"} />
+    </button>
+  );
+}
+
+const mainLinks = [
+  { path: "/overview", name: t("Overview", "数据总览"), icon: "overview" },
+  { path: "/releases", name: t("Releases", "版本复盘"), icon: "releases" },
+  { path: "/reports", name: t("Reports", "周报月报"), icon: "reports" },
+] as const;
+
+function DashboardNav({ groups, app, link, sidebar }: {
+  groups: GroupDef[];
+  app?: BoardApp;
+  link: (path: string) => string;
+  sidebar: boolean;
+}) {
+  const { pathname } = useLocation();
+  const { logout } = useAuth();
+  const [opened, setOpened] = useState(false);
+  const menu = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const pending = app?.pending ?? 0;
+  const dates = [
+    [t("iOS downloads", "iOS 下载"), app?.summary?.downloads?.end],
+    [t("Play installs", "Play 安装"), app?.summary?.installs?.end],
+    ["GitHub", app?.app?.github_through],
+  ];
+  useEffect(() => {
+    setOpened(false);
+  }, [pathname, sidebar, app?.key]);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [pathname, app?.key]);
+  useEffect(() => {
+    if (!opened) return;
+    const dismiss = (event: Event) => {
+      if (event.target instanceof Node && !menu.current?.contains(event.target)) setOpened(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpened(false);
+        trigger.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("focusin", dismiss);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("focusin", dismiss);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [opened]);
+
+  return (
+    <header className="dashboard-nav">
+      <Link to={link("/overview")} className="brand"><span className="dial-mark" />AppDials</Link>
+      <nav className="primary-nav" aria-label={t("Analytics", "运营看板")}>
+        {mainLinks.map(item => (
+          <NavLink to={link(item.path)} key={item.path}>
+            <Icon name={item.icon} />{item.name}
+          </NavLink>
+        ))}
+      </nav>
+      <div className="more-nav" ref={menu}>
+        {!sidebar && (
+          <button aria-expanded={opened} aria-controls="more-boards" aria-label={t("More boards and settings", "更多看板和设置")}
+            className="icon-btn" onClick={() => setOpened(!opened)}>
+            <Icon name={opened ? "close" : "more"} />
+          </button>
+        )}
+        {(sidebar || opened) && (
+          <div id="more-boards">
+            <nav className="source-nav" aria-label={t("Browse by platform", "按来源查看")} onClick={event => {
+              if ((event.target as Element).closest("a")) setOpened(false);
+            }}>
+              {groups.filter(g => g.src).map(group => {
+                const active = group.boards.some(b => b.path === pathname);
+                const source = <><i className={`g-dot ${group.src}`} />{group.label}</>;
+                if (group.boards.length === 1) {
+                  return <NavLink key={group.label} to={link(group.boards[0].path)}>{source}</NavLink>;
+                }
+                return (
+                  <details key={group.label} open={active || !sidebar}>
+                    <summary>{source}
+                      {group.src === "ios" && pending > 0 && <span className="pending-count">{pending}</span>}
+                      <Icon name="chevron" size={14} />
+                    </summary>
+                    {group.boards.map(b => (
+                      <NavLink key={b.path} to={link(b.path)}>
+                        {b.name}{b.path === "/reputation" && pending > 0 && ` · ${pending}`}
+                      </NavLink>
+                    ))}
+                  </details>
+                );
+              })}
+              <NavLink to={link("/health")}>
+                <Icon name="health" />{t("Data health", "数据健康")}
+                {!!app?.summary?.late?.length && <span className="pending-count">{app.summary.late.length}</span>}
+              </NavLink>
+            </nav>
+            {dates.some(([, date]) => date) && (
+              <div className="feed-dates">
+                <span>{t("Latest data", "数据日期")}</span>
+                {dates.map(([name, date]) => date && (
+                  <div key={name}>{name}<time dateTime={date} title={date}>{date.slice(5, 10).replace("-", ".")}</time></div>
+                ))}
+              </div>
+            )}
+            <div className="nav-settings">
+              <Link to="/admin/connections"><Icon name="settings" />{t("Settings", "管理")}</Link>
+              <ThemeToggle />
+              <button className="icon-btn" title={t("Sign out", "退出登录")} aria-label={t("Sign out", "退出登录")} onClick={logout}><Icon name="logout" /></button>
+            </div>
+            <div className="nav-links"><SourceLink /><LanguageSwitch /></div>
+          </div>
+        )}
+      </div>
+    </header>
+  );
+}
+
+/** 按板取数：进入某个看板路由时拉 meta + 该板分片，喂给 MetricsContext。 */
+function BoardData({ boardKey, app, children }: { boardKey: string; app: BoardApp; children: ReactElement }) {
+  const [data, setData] = useState<Metrics | null>(null);
+  const [error, setError] = useState<{ status?: number; message: string } | null>(null);
+
+  useEffect(() => {
+    setData(null);
+    setError(null);
+    let active = true;
+    loadBoard(boardKey, app).then(value => {
+      if (active) setData(value);
+    }, (err: unknown) => {
+      if (!active) return;
+      if (err instanceof ApiError) setError({ status: err.status, message: err.message });
+      else setError({ message: String(err) });
+    });
+    return () => { active = false; };
+  }, [app, boardKey]);
+
+  if (error?.status === 428) {
+    return (
+      <div className="alerts">
+        <div className="alert info">
+          <span className="txt">
+            {t("No data yet. Open ", "还没有数据。去")}<Link to="/admin/connections">{t("Settings", "管理控制台")}</Link>{t(" to connect a platform, link an app and run its collectors.", "配好平台连接 → 绑定应用 → 在采集器里点「立即运行」。")}
+          </span>
+        </div>
+      </div>
+    );
+  }
+  if (error) {
+    return (
+      <div className="alerts">
+        <div className="alert critical">
+          <span className="ico">⚠️</span>
+          <span className="txt">{error.message}</span>
+        </div>
+      </div>
+    );
+  }
+  if (!data) return <p className="empty">{t("Loading data…", "加载数据中…")}</p>;
+  return <MetricsContext value={data}>{children}</MetricsContext>;
+}
+
+function DashboardShell() {
+  const [layout, setLayout] = useState(() => localStorage.getItem("appdials-layout"));
+  const [width, setWidth] = useState(window.innerWidth);
+  useEffect(() => {
+    const resize = () => setWidth(window.innerWidth);
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+  const sidebar = width >= 711 && (layout ? layout === "side" : width > 1100);
+  const layoutLabel = sidebar ? t("Use top navigation", "切换至顶部导航") : t("Use sidebar", "切换至侧栏导航");
+  const toggleLayout = () => {
+    const next = sidebar ? "top" : "side";
+    localStorage.setItem("appdials-layout", next);
+    setLayout(next);
+  };
+  const [params, setParams] = useSearchParams();
+  const location = useLocation();
+  const [apps, setApps] = useState<BoardApp[] | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    let sequence = 0;
+    const refresh = () => {
+      if (document.hidden) return;
+      const id = ++sequence;
+      get<BoardApp[]>("/api/boards/apps").then(rows => {
+        if (!active || id !== sequence) return;
+        setApps(old => JSON.stringify(old) === JSON.stringify(rows) ? old : rows);
+        setError("");
+      }, (err: Error) => {
+        if (active && id === sequence) setError(err.message);
+      });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 30000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, []);
+  const selected = params.get("app") ?? localStorage.getItem("appdials-app");
+  const app = apps?.find(a => a.key === selected) ?? apps?.[0];
+  const appKey = app?.key;
+  const link = (path: string) => appKey ? `${path}?app=${encodeURIComponent(appKey)}` : path;
+  const meta = app?.app;
+  const enabled = (src?: SourceKey) => {
+    if (!src || !meta) return true;
+    return Boolean({ ios: meta.apple_id, play: meta.play_package, github: meta.main_repo }[src]);
+  };
+  const groups = GROUPS.filter(group => enabled(group.src));
+  const boards = groups.flatMap(group => group.boards);
+  const group = groups.find(g => g.boards.some(b => b.path === location.pathname));
+  const primary = mainLinks.find(item => item.path === location.pathname);
+  const title = primary?.name ?? boards.find(b => b.path === location.pathname)?.name;
+  useEffect(() => {
+    // The fallback route owns navigation until we have a valid board.
+    if (!appKey || !title) return;
+    localStorage.setItem("appdials-app", appKey);
+    if (params.get("app") !== appKey) {
+      const next = new URLSearchParams(params);
+      next.set("app", appKey);
+      setParams(next, { replace: true });
+    }
+  }, [appKey, title, params, setParams]);
+
+  const dateText = meta?.data_through_oldest && meta.data_through_oldest !== meta.data_through
+    ? t(`${meta.data_through_oldest} – ${meta.data_through}`, `${meta.data_through_oldest} 至 ${meta.data_through}`) : meta?.data_through;
+
+  return (
+    <div className={`dashboard ${sidebar ? "side" : "horizontal"}`}>
+      <DashboardNav groups={groups} app={app} link={link} sidebar={sidebar} />
+      <div className="workspace-tools">
+        <div className="workspace-title">
+          {apps && apps.length > 1 ? (
+            <select aria-label={t("Select app", "选择应用")} className="app-picker" value={appKey}
+              onChange={event => {
+                const q = new URLSearchParams(location.search);
+                q.set("app", event.target.value);
+                q.delete("version");
+                q.delete("source");
+                q.delete("rt");
+                setParams(q);
+              }}>
+              {apps.map(a => <option key={a.key} value={a.key}>{a.name}</option>)}
+            </select>
+          ) : <strong title={app?.name}>{app?.name}</strong>}
+          {sidebar && <h1>{group?.label && `${group.label} · `}{title}</h1>}
+        </div>
+        {location.pathname === "/overview" && (meta?.apple_id || meta?.play_package) && <OverviewPeriod />}
+        {width >= 711 && (
+          <button className="icon-btn layout-toggle" title={layoutLabel} aria-label={layoutLabel}
+            aria-pressed={sidebar} onClick={toggleLayout}><Icon name="sidebar" /></button>
+        )}
+      </div>
+      <main className="workspace">
+        {!sidebar && !primary && title && <h1 className="board-title">{group?.label && `${group.label} · `}{title}</h1>}
+        {error && <div className="alert critical">{error}</div>}
+        {!apps && !error && <p className="empty">{t("Loading apps…", "正在读取应用…")}</p>}
+        {apps?.length === 0 && <p className="empty">{t("Open ", "请先在")}<Link to="/admin/apps">{t("Settings", "管理控制台")}</Link>{t(" to add or enable an app.", "添加或启用应用。")}</p>}
+        {app && apps && (
+          <AppsContext value={apps}>
+            <Routes>
+              {boards.map(b => (
+                <Route key={b.path} path={b.path}
+                  element={<BoardData key={`${app.key}/${b.path}/${app.built_at}`} app={app}
+                    boardKey={b.path.slice(1)}>{b.el}</BoardData>} />
+              ))}
+              <Route path="/reports" element={<ReportsPage key={app.key} selectedApp={app.key} revision={app.built_at} />} />
+              <Route path="*" element={<Navigate to={link("/overview")} replace />} />
+            </Routes>
+          </AppsContext>
+        )}
+
+        <footer className="foot">
+          {dateText && <Link to={link("/health")}>{t("Data through", "各指标数据截至")} {dateText}</Link>}
+          <span>AppDials v{__APP_VERSION__}</span>
+        </footer>
+      </main>
+    </div>
+  );
+}
+
+function AdminShell() {
+  const { logout } = useAuth();
+
+  return (
+    <div className="wrap admin-wrap">
+      <header className="top admin-top">
+        <h1 className="brand"><span className="dial-mark" />AppDials <span className="admin-badge">{t("Settings", "管理控制台")}</span></h1>
+        <span style={{ flex: 1 }} />
+        <Link className="theme-toggle admin-entry" to="/overview">{t("Back to analytics", "返回看板")}</Link>
+        <LanguageSwitch />
+        <ThemeToggle />
+        <button className="theme-toggle" onClick={logout}>{t("Sign out", "退出")}</button>
+      </header>
+
+      <nav className="boards admin-nav">
+        {ADMIN_PAGES.map((b) => (
+          // 必须用绝对路径：在 /admin/* 这种 splat 路由里，相对 to 会按「当前完整
+          // URL」解析而不是按 /admin——每点一次就往 URL 后面追加一段，配合下面的
+          // 兜底 Navigate 直接进死循环（/admin/connections/collectors/connections/…）
+          <NavLink key={b.path} to={`/admin/${b.path}`}
+                   className={({ isActive }) => (isActive ? "active" : "")}>
+            {b.name}
+          </NavLink>
+        ))}
+      </nav>
+
+      <Routes>
+        {ADMIN_PAGES.map((b) => (
+          <Route key={b.path} path={b.path} element={b.el} />
+        ))}
+        {/* 兜底同样必须绝对路径，否则未匹配时相对追加、和上面的坑串成死循环 */}
+        <Route path="*" element={<Navigate to="/admin/connections" replace />} />
+      </Routes>
+
+      <footer className="foot">
+        {t("Changes apply immediately. Credentials are encrypted and masked. · v", "配置改动即时生效（调度器热重载）· 凭据加密存储，回显一律脱敏 · v")}{__APP_VERSION__} · <SourceLink />
+      </footer>
+    </div>
+  );
+}
+
+function Gate() {
+  const { status } = useAuth();
+  const { search } = useLocation();
+  if (status === "checking") {
+    return (
+      <div className="wrap">
+        <p className="empty">{t("Checking session…", "检查登录状态…")}</p>
+      </div>
+    );
+  }
+  const share = shareParamsFromHash();
+  if (share) return <PublicReportShell key={search} share={share} />;
+  if (status === "out") return <LoginPage />;
+  return (
+    <Routes>
+      <Route path="/admin/*" element={<AdminShell />} />
+      <Route path="/*" element={<DashboardShell />} />
+    </Routes>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <HashRouter><Gate /></HashRouter>
+    </AuthProvider>
+  );
+}

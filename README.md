@@ -1,0 +1,96 @@
+<p align="center">
+  <img src="docs/images/appdials.png" width="68" height="68" alt="">
+</p>
+<h1 align="center">AppDials</h1>
+<p align="center"><strong>Self-hosted app analytics for the App Store, Google Play and GitHub</strong></p>
+<p align="center">
+  English · <a href="README.zh-CN.md">简体中文</a> · <a href="#quick-start">Quick start</a> · <a href="LICENSE">AGPL-3.0-only</a>
+</p>
+
+Did the last release change downloads, conversion or crash counts? AppDials brings store reports and GitHub activity into one dashboard. It runs on your own server and reads the accounts you connect. You can get started without adding an SDK to your app.
+
+[![AppDials showing download trends, daily comparisons, acquisition sources and dark mode](docs/images/demo.gif)](docs/images/overview.png)
+
+*Orbit Notes is a fictional app. The demo uses 220 days of synthetic data.* [Full-resolution dashboard](docs/images/overview.png)
+
+## Quick start
+
+With Git and Docker Compose installed, run these commands in a terminal.
+
+```sh
+git clone https://github.com/TNT-Likely/AppDials.git
+cd AppDials
+docker compose up -d --build
+docker compose logs appdials
+```
+
+Open [localhost:8080](http://localhost:8080). Sign in with the generated password from the first startup logs or `data/.initial_admin_password`. Change it in **Settings → System**.
+
+**Try a public repository first.** You can explore the dashboard with just GitHub.
+
+1. In **Settings → Connections**, add a GitHub connection and give it a name. Leave the token blank for a public repository.
+2. In **Apps**, create an app with a key and display name. Select **Add target**, choose that connection and enter `TNT-Likely/AppDials` or another `owner/repo`.
+3. In **Collectors**, select **Run now** for the repository snapshot. Check **Run history**, then return to the dashboard and select **GitHub**.
+
+## Connect your apps
+
+One app can link to multiple platforms. Create a connection for each platform, then add the corresponding targets under **Settings → Apps**. The collectors run on a schedule you can edit.
+
+| Source | Connection | Target | What you can track |
+| --- | --- | --- | --- |
+| App Store Connect | Issuer ID, key ID, private key (`.p8`), vendor number | Numeric Apple app ID | First-time downloads, updates, impressions, sessions, retention, purchases and reviews |
+| Google Play | Service account JSON and the Play Console bulk reports bucket | Android package name | Installs, active devices, acquisition, crashes, ANRs and ratings |
+| GitHub | Optional token for public repositories | `owner/repo` | Stars, forks, open issues and release asset downloads |
+
+The **Overview** compares the last 7, 30 or 90 days with the preceding period. Pick a metric, then select a bar to inspect the underlying days. Each feed has its own latest date. **Data health** shows which reports are late.
+
+## Review a release
+
+[![AppDials comparing downloads, conversion and updates before and after an iOS release](docs/images/release-review.png)](docs/images/release-review.png)
+
+**Releases** compares seven days before and seven days starting on the selected date. For iOS the date comes from the App Store version record. For Google Play it is the first day the build appears in active-device reports. Rollout dates can differ. The view shows coverage and flags overlapping releases.
+
+**Reports** creates weekly and monthly summaries. Share a signed link for one app and period, or schedule delivery through Telegram, Bark, Feishu, DingTalk, WeCom or a webhook. Anyone with a signed link can read that summary.
+
+## Run it on your server
+
+Compose builds from this checkout and binds to `127.0.0.1:8080`. To customize it, copy [`.env.example`](.env.example) to `.env`, edit your settings and run `docker compose up -d`.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `APPDIALS_BIND` | `127.0.0.1` | Host address. Set it to your server's LAN IP for local network access. |
+| `APPDIALS_PORT` | `8080` | Host port |
+| `TZ` | `Asia/Shanghai` | Collection and delivery schedules |
+| `APPDIALS_REPORT_LANG` | `en` | Scheduled reports and alerts. Set `zh` for Simplified Chinese. |
+
+The dashboard starts in English. Use the language switch on the sign-in page or in the navigation menu to change it for your browser.
+
+### Data and backups
+
+Compose mounts `./data` at `/app/data`. It holds the SQLite database, raw reports and the generated master key. AppDials encrypts saved provider credentials. Keep the key with you when moving an installation.
+
+Export a backup in **Settings → System**, or run these commands to create and verify a snapshot.
+
+```sh
+docker compose exec appdials python cli.py export --out /app/data/backup.tar.gz
+docker compose exec appdials python cli.py verify-archive /app/data/backup.tar.gz
+```
+
+Back up `data/.master_key` separately. Standard exports exclude it. If you supplied `APPDIALS_SECRET_KEY`, preserve that value instead. You can also schedule verified backups to a mounted directory or a configured rclone remote.
+
+## Development
+
+Use Python 3.12, OpenSSL, Node.js 20+ and pnpm 9. From the project root, install the dependencies and start the API.
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements-dev.txt
+pnpm --dir web install --frozen-lockfile
+make dev-api
+```
+
+In a second terminal, run `make dev-web` and open [localhost:5273](http://localhost:5273). Vite forwards API requests to port 8080. Run `make test` for the backend and `pnpm --dir web build` to type-check and build the frontend.
+
+## License
+
+AppDials is licensed under the [GNU Affero General Public License v3.0 only](LICENSE). The bundled DM Sans font is distributed under the [SIL Open Font License 1.1](web/public/fonts/dm-sans.txt).

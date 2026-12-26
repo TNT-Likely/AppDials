@@ -1,0 +1,510 @@
+/** data.json 的结构。由 build_dashboard.py 生成，两边改动要同步。 */
+
+export interface Kpi {
+  label: string;
+  value: number | string | null;
+  unit?: string;
+  delta?: number | null;
+  note?: string;
+  source?: "api" | "baseline" | "pending";
+  /** 数据来自哪个平台，看板上会标出来——大多数指标其实只有 iOS */
+  platform?: string;
+  /** 主指标：更大字号，并渲染 sparkline */
+  primary?: boolean;
+  /** 迷你趋势线的数据点 */
+  spark?: number[];
+}
+
+/**
+ * 数据源四态。回答的是「这条我要不要动手」：
+ *   ok      本通道有数据
+ *   covered 本通道是空的，但它要提供的指标另有来源、已经拿到了——不是缺口
+ *   waiting 已连通，等对方产出
+ *   off     还没配好，需要人工补配置
+ */
+export interface SourceState {
+  state: "ok" | "covered" | "waiting" | "off";
+  detail: string;
+  /** 徽章上跟在名字后的短提示，如「近 7 天无新评论」 */
+  hint?: string;
+}
+
+export interface DailyPoint {
+  date: string;
+  value: number;
+  updates: number;
+}
+
+export interface MonthlyPoint {
+  month: string;
+  value: number | null;
+  /** true 表示这个点是从后台图表目视估读的，不是报告里的精确值 */
+  estimated: boolean;
+  source: string;
+}
+
+export interface NamedValue {
+  name: string;
+  value: number;
+}
+
+export interface FunnelStage {
+  stage: string;
+  value: number;
+}
+
+export interface Benchmark {
+  metric: string;
+  value: number;
+  p25: number | null;
+  p50: number | null;
+  p75: number | null;
+  /** 崩溃率这类指标越低越好，不能按"越高越好"渲染 */
+  lower_is_better: boolean;
+}
+
+export interface RetentionPoint {
+  day: number;
+  value: number;
+}
+
+export interface PendingReview {
+  rating: number | null;
+  title: string | null;
+  body: string | null;
+  created: string | null;
+  territory: string | null;
+}
+
+export interface DirectInstallPoint {
+  tag: string;
+  date: string;
+  downloads: number;
+  /** 这一版在线多久（到下一版发布），下载量必须按此校正才可比 */
+  days_live: number;
+  /** 在线 ≥7 天且已被下一版取代 —— 只有这些点彼此可比 */
+  mature: boolean;
+}
+
+export interface AndroidReach {
+  github_direct_series: DirectInstallPoint[];
+  github_active_floor: number | null;
+  github_feature_releases: { tag: string; date: string; downloads: number }[];
+  github_total_downloads: number | null;
+  play_installs_bucket: string | null;
+  /** 批量报告到位后是全量真值，不需要推算 */
+  play_active_devices: number | null;
+}
+
+export interface Bucket {
+  key: string;
+  value: number;
+  days: number;
+  span: number;
+  complete: boolean;
+  delta_pct: number | null;
+}
+
+export interface SessionPoint {
+  date: string;
+  sessions: number;
+  duration: number;
+  /** 各维度分组里的最大去重设备数——去重指标不可跨维度相加，这是下界 */
+  max_unique: number;
+}
+
+export interface InstallDeletePoint {
+  date: string;
+  install: number;
+  delete: number;
+  reinstall: number;
+}
+
+export interface DiscoveryPoint {
+  date: string;
+  impressions: number;
+  page_views: number;
+}
+
+/** 每天按下载类型拆分。除 date 外的键由苹果给出（First-time download / Auto-update / …） */
+export interface DownloadTypeDay {
+  date: string;
+  [downloadType: string]: string | number | undefined;
+}
+
+export interface CohortDay {
+  date: string;
+  /** 同一设备经不同来源打开会出现在多行，求和是上界 */
+  devices_sum: number;
+  /** 分组最大值，是下界 */
+  devices_max: number;
+  sessions: number;
+}
+
+export interface PlayInstallPoint {
+  date: string;
+  installs: number;
+  uninstalls: number;
+  upgrades: number;
+  /** Play 给的全量活跃设备数，非抽样 */
+  active_devices: number;
+}
+
+interface PlayFunnel {
+  visitors: number;
+  acquisitions: number;
+  /** 转化率 = 转化 / 访问；访问为 0 时为 null，不写成 0 免得被当成「转化率 0%」 */
+  conversion_pct: number | null;
+}
+
+export interface PlayTrafficPoint extends PlayFunnel {
+  date: string;
+}
+
+export interface PlayTrafficSource extends PlayFunnel {
+  name: string;
+}
+
+export interface Cohort {
+  /** "unknown" = 下载日期超出苹果 35 天回溯窗口的老用户 */
+  download_date: string;
+  days: CohortDay[];
+}
+
+export interface AgingDay {
+  date: string;
+  [bucket: string]: string | number | undefined;
+}
+
+export interface RatingsGlobal {
+  total_count: number | null;
+  weighted_avg: number | null;
+  stores_rated: number;
+  stores_checked: number;
+  top: { code: string; avg: number; count: number }[];
+}
+
+
+export interface RealMauEstimate {
+  updates_30d: number;
+  releases_30d: number;
+  installed_base_wave: number | null;
+  optin_scaled_low: number | null;
+  optin_scaled_high: number | null;
+  estimate_low: number;
+  estimate_high: number;
+}
+
+export interface Engagement {
+  dau_optin: number | null;
+  /** api = Analytics 实测（安装账龄日合计）；baseline = 人工基线 */
+  dau_source?: "api" | "baseline";
+  mau_optin: number | null;
+  /** MAU 是人工基线快照（滚动 30 天去重 API 拿不到），这是采集日 */
+  mau_as_of?: string | null;
+  /** 人工基线的采集日（留存/崩溃率等只有后台有的指标以此为准） */
+  baseline_as_of?: string | null;
+  /** 官方分享数据同意率（App Opt In 报告近 90 天实算），% */
+  optin_rate_pct?: number | null;
+  mau_avg_90d: number | null;
+  stickiness_pct: number | null;
+  mau_series: { date: string; value: number }[];
+  real_mau_estimate?: RealMauEstimate | null;
+  by_territory: NamedValue[];
+  source: string;
+  note: string;
+}
+
+export interface CountryRating {
+  avg: number | null;
+  count: number | null;
+  avg_current_version: number | null;
+  count_current_version: number | null;
+  version: string | null;
+  released: string | null;
+}
+
+export interface PlayListing {
+  rating: number | null;
+  reviews_text: string | null;
+  installs_text: string | null;
+  star_distribution: Record<string, number> | null;
+  ratings_total: number | null;
+  url: string;
+}
+
+export interface RepoStats {
+  stars: number | null;
+  forks: number | null;
+  watchers: number | null;
+  open_issues: number | null;
+  pushed_at: string | null;
+  license: string | null;
+  release_downloads_total?: number;
+  release_downloads_by_tag?: Record<string, number>;
+  release_count?: number;
+  views_14d?: number;
+  views_14d_uniques?: number;
+  clones_14d?: number;
+  clones_14d_uniques?: number;
+}
+
+export interface Coverage {
+  checked_at?: string;
+  daily_days_recorded?: number;
+  daily_days_with_data?: number;
+  daily_earliest?: string | null;
+  daily_latest?: string | null;
+  daily_missing_still_recoverable?: string[];
+  daily_missing_past_apple_window?: string[];
+  monthly_recorded?: number;
+  weekly_recorded?: number;
+}
+
+export interface WeeklyPoint {
+  week_start: string;
+  value: number;
+  updates: number;
+  wow_pct: number | null;
+}
+
+export interface PeriodCompare {
+  period: string;
+  current: number;
+  previous: number;
+  delta_pct: number | null;
+  daily_avg: number;
+}
+
+export interface ReleaseImpact {
+  version: string;
+  date: string;
+  before: number;
+  after: number;
+  delta_pct: number | null;
+  /** 前后窗口里还有别的版本发布，归因不可靠 */
+  overlapped: boolean;
+}
+
+export interface Release {
+  date: string;
+  version: string;
+  state: string | null;
+}
+
+export interface PlatformRow {
+  metric: string;
+  ios: string;
+  android: string;
+  note: string;
+}
+
+
+/**
+ * 完整载荷的形状。按板分片后每个页面只拿到自己声明的键 + META
+ * （generated_at/app/reviews/coverage），所以运行时其实是 Partial——
+ * 各板只读自己分片里的字段，类型上保持完整形状省得 300 处判空。
+ */
+export interface Week {
+  change_day: string | null;
+  start: string;
+  end: string;
+  current: number | null;
+  previous: number | null;
+  coverage: number;
+  yesterday: number | null;
+  delta: number | null;
+}
+
+export interface Feedback {
+  id: string;
+  date: string;
+  rating: number;
+  source: "ios" | "play";
+  title: string | null;
+  text: string | null;
+  version: string | null;
+  code: string | null;
+  device: string | null;
+}
+
+export interface Summary {
+  downloads: Week | null;
+  active: Week | null;
+  installs: Week | null;
+  play_active: Week | null;
+  crashes: Week | null;
+  ios_rating_week: Week | null;
+  play_rating_week: Week | null;
+  ios_rating: number | null;
+  play_rating: number | null;
+  stars: number | null;
+  late: string[];
+  low: Feedback[];
+}
+
+export interface ReleaseWindow {
+  count: number | null;
+  updates: number | null;
+  conversion: number | null;
+  crashes: number | null;
+  share: number | null;
+  coverage: number;
+}
+
+export interface Retrospective {
+  source: "ios" | "play";
+  version: string;
+  date: string;
+  state: string | null;
+  overlaps: string[];
+  days: {
+    date: string;
+    count: number | null;
+    updates: number | null;
+    numerator: number | null;
+    denominator: number | null;
+    share: number | null;
+    crashes: number | null;
+  }[];
+  before: ReleaseWindow;
+  after: ReleaseWindow;
+  breakdown: Record<string, [string, number][]>;
+  reviews: Feedback[];
+}
+
+export interface BoardApp {
+  key: string;
+  name: string;
+  built_at: string | null;
+  app: Metrics["app"] | null;
+  pending: number;
+  summary: Summary | null;
+}
+
+export interface Metrics {
+  summary: Summary;
+  retrospective: Retrospective[];
+  recent_releases: Pick<Retrospective, "source" | "date" | "version" | "before" | "after">[];
+  generated_at: string;
+  app: {
+    name?: string;
+    apple_id?: string;
+    play_package?: string;
+    current_version?: string;
+    data_through?: string;
+    github_through?: string | null;
+    /** 各数据线里最旧的一条——安卓批量报告能落后半个月，只显示最新会误导 */
+    data_through_oldest?: string | null;
+    /** ASC_APPS 里的短名，是 ratings.by_country 等映射的键 */
+    key?: string;
+    /** GitHub 主仓 owner/repo */
+    main_repo?: string;
+  };
+  source_status: Record<string, SourceState>;
+  kpi: Kpi[];
+  daily_downloads: DailyPoint[];
+  monthly_downloads: MonthlyPoint[];
+  funnel: FunnelStage[];
+  territories: NamedValue[];
+  sources: NamedValue[];
+  /** 仅统计通过其他 App 的链接进入商店的下载（App referrer）。 */
+  referrers: { name: string; bundle: string; value: number }[];
+  purchases: {
+    lifetime_purchases: number;
+    lifetime_proceeds_usd: number;
+    lifetime_paying_users: number;
+    first_date: string | null;
+    last_date: string | null;
+    items: { name: string; purchases: number; proceeds_usd: number }[];
+    methods: { name: string; purchases: number }[];
+  };
+  /** Play 评分归因：各维度取值的累计均分。Google 不给评分数量 */
+  play_rating_dims: Record<string, { name: string; avg: number; days: number }[]>;
+  /** 主仓 star 事件累计曲线（stargazer 时间戳回填，周粒度）。
+   *  事件累计 ≥ 当前净值：GitHub 不记录取消 star，差值即历史流失 */
+  star_history: {
+    repo: string;
+    events_total: number | null;
+    net_stars_now: number | null;
+    refreshed_at: string | null;
+    series: { date: string; stars: number }[];
+  };
+  /** GCS 月度 CSV 中的历史评论和开发者回复。 */
+  play_reviews: {
+    total: number;
+    responded: number;
+    low: number;
+    items: {
+      submitted: string; updated: string; rating: number | null;
+      app_version: string; device: string; reviewer_language: string;
+      title: string; text: string; responded: boolean; reply_text: string;
+    }[];
+  };
+  retention: RetentionPoint[];
+  benchmarks: Benchmark[];
+  engagement: Engagement;
+  ratings: {
+    baseline?: { avg?: number; count?: number; reviews?: number };
+    by_country?: Record<string, Record<string, CountryRating>>;
+    play?: Record<string, PlayListing>;
+  };
+  reviews: {
+    total: number;
+    by_rating: Record<string, number>;
+    pending: PendingReview[];
+    ignored: number;
+    source: string;
+  };
+  github: {
+    latest: Record<string, RepoStats>;
+    stars_history: { date: string; value: number }[];
+  };
+  coverage: Coverage;
+  crashes_by_version: Record<string, number>;
+  releases: Release[];
+  platform_compare: PlatformRow[];
+  weekly_downloads: WeeklyPoint[];
+  moving_average_7d: { date: string; value: number }[];
+  period_compare: PeriodCompare[];
+  release_impact: ReleaseImpact[];
+  sessions_daily: SessionPoint[];
+  sessions_weekly: Bucket[];
+  sessions_monthly: Bucket[];
+  play_installs_daily: PlayInstallPoint[];
+  play_installs_weekly: Bucket[];
+  play_installs_monthly: Bucket[];
+  play_ratings_daily: { date: string; daily_avg: number | null; total_avg: number | null }[];
+  /** 崩溃率的分母是当日活跃设备，不是 Google 官方的「有会话用户」，只能看趋势 */
+  play_crashes_daily: { date: string; crashes: number; anrs: number; rate_pct: number | null }[];
+  play_crash_dimensions: Record<string, { name: string; value: number }[]>;
+  play_traffic_daily: PlayTrafficPoint[];
+  play_traffic_weekly: Bucket[];
+  play_traffic_monthly: Bucket[];
+  play_traffic_by_source: PlayTrafficSource[];
+  /** 活跃设备的最新快照，各维度当日合计应彼此相等 */
+  play_dimensions: Record<string, { name: string; value: number; new: number }[]>;
+  play_dimension_date: string | null;
+  play_version_adoption: { date: string; series: Record<string, number>; other: number }[];
+  play_version_top: string[];
+  freshness: {
+    platform: string;
+    metric: string;
+    latest: string | null;
+    lag_days: number | null;
+    expected: number;
+    late: boolean;
+    source: string;
+    /** 实时拉取的源（GitHub），不参与「数据截至」的计算 */
+    realtime: boolean;
+  }[];
+  cohorts: Cohort[];
+  active_aging: AgingDay[];
+  install_delete_daily: InstallDeletePoint[];
+  discovery_daily: DiscoveryPoint[];
+  /** 下载量按 设备/系统版本/下载类型/来源/地区 的维度拆解（263 天累计） */
+  download_dimensions: Record<string, NamedValue[]>;
+  download_type_daily: DownloadTypeDay[];
+  android_reach: AndroidReach;
+  ratings_global: RatingsGlobal;
+}

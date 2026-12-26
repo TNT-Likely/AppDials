@@ -1,0 +1,59 @@
+"""GitHub 的 ProviderSpec。"""
+
+from __future__ import annotations
+
+import json
+import time
+
+from .._http import http_get
+from ..types import CollectContext, CollectorSpec, DataLine, Field, ProviderSpec, TestResult
+from . import collectors
+
+
+def test_connection(ctx: CollectContext) -> TestResult:
+    started = time.monotonic()
+    token = ctx.cred.get("GITHUB_TOKEN") or ""
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "appdials"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        payload = json.loads(http_get("https://api.github.com/rate_limit", headers))
+    except Exception as exc:  # noqa: BLE001
+        return TestResult(False, str(exc)[:300], int((time.monotonic() - started) * 1000))
+    core = (payload.get("resources") or {}).get("core") or {}
+    mode = "已认证" if token else "匿名（公开仓库可读，traffic 数据不可用）"
+    return TestResult(True, f"连接成功 · {mode} · 剩余配额 {core.get('remaining')}/{core.get('limit')}",
+                      int((time.monotonic() - started) * 1000))
+
+
+COLLECTORS = (
+    CollectorSpec(
+        key="github.repos", provider="github", name="仓库快照",
+        # connection 级：状态是合并的 {repo: ...} 字典，按 target 各跑会并发覆盖，
+        # 见 collectors.py 模块注释
+        scope="connection", default_cron="0 */6 * * *",
+        run=collectors.collect_repos,
+        produces=(DataLine("repos", "star / issue / release 下载", 0),
+                  DataLine("star_history", "star 历史（事件级）", 1)),
+        description="实时数据；star 历史无原始件，每日快照落 raw 兜底",
+    ),
+)
+
+PROVIDER = ProviderSpec(
+    key="github",
+    name="GitHub",
+    collectors=COLLECTORS,
+    credential_fields=(
+        Field("GITHUB_TOKEN", "Token（可选）", type="secret", required=False,
+              help="可留空：匿名能读公开仓库（60 次/小时），只少 traffic（访问/克隆量）数据。"
+                   "填 classic token 或 fine-grained（只需仓库读权限；traffic 要 push 权限）"),
+    ),
+    target_field=Field("external_id", "仓库", required=True,
+                       help="owner/repo 形式；一个 App 可挂多个仓库，主仓在 target 配置里标 main",
+                       placeholder="example/orbit"),
+    error_hints=(
+        ("rate limit", "GitHub API 配额用尽——匿名 60 次/小时，配 token 提到 5000 次/小时"),
+        ("HTTP 404", "仓库不存在或无权访问：检查 owner/repo 拼写；私有仓库需要 token"),
+    ),
+    test=test_connection,
+)

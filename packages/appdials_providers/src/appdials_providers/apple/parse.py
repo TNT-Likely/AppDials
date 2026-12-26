@@ -1,0 +1,381 @@
+"""销售报告 TSV 与 Analytics CSV 的解析。纯函数，离线可测。
+
+由旧 metrics/apple.py 迁入，逻辑一行未改——这里的每个口径处理都对应一次踩坑
+（Unique Devices 不可加、_empty 重试、35 天回溯窗……），改动前先读函数注释。
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+from datetime import date
+
+# Sales Report 的 Product Type Identifier 分类。更新类和内购类之外都算下载，
+# 同时原始 by_type 也会存下来，万一分类有偏差还能从原始数据重算。
+UPDATE_TYPES = {"3", "3F", "3T", "F3", "7", "7F", "7T", "F7"}
+
+# 近多少天内的空记录要反复重试。苹果 T-1 的报告经常要等到当天晚些时候才生成，
+# 更早的日期若仍为空，基本就是真的没有下载。
+RETRY_EMPTY_DAYS = 10
+
+
+def parse_sales_tsv(tsv: str) -> dict[str, dict]:
+    """TSV → {apple_id: {units, updates, in_app, by_country, by_type, title}}
+
+    销售报告以 Apple ID 分组。内购行使用商品自己的 Apple ID，
+    Parent Identifier 才指向主 App 的 SKU，所以主 App 的 in_app 通常为 0。
+    看板按 Analytics 的 Purchases 报告（purchases_daily）统计内购收入。
+
+    注意这是**账号级**数据：一份 TSV 里含该账号下全部 App 的行。
+    """
+    result: dict[str, dict] = {}
+    for row in csv.DictReader(io.StringIO(tsv), delimiter="\t"):
+        apple_id = (row.get("Apple Identifier") or "").strip()
+        if not apple_id:
+            continue
+        try:
+            units = int(row.get("Units") or 0)
+        except ValueError:
+            continue
+        ptype = (row.get("Product Type Identifier") or "").strip()
+        country = (row.get("Country Code") or "??").strip()
+
+        entry = result.setdefault(
+            apple_id,
+            {"title": (row.get("Title") or "").strip(), "units": 0, "updates": 0,
+             "in_app": 0, "by_country": {}, "by_type": {}},
+        )
+        entry["by_type"][ptype] = entry["by_type"].get(ptype, 0) + units
+        if ptype.startswith("IA"):
+            entry["in_app"] += units
+        elif ptype in UPDATE_TYPES:
+            entry["updates"] += units
+        else:
+            entry["units"] += units
+            entry["by_country"][country] = entry["by_country"].get(country, 0) + units
+    return result
+
+
+def pending_sales_days(days: dict, *, end: date, backfill_days: int,
+                       retry_empty_days: int = RETRY_EMPTY_DAYS) -> list[str]:
+    """算出这一轮要请求哪些日期。抽成纯函数是为了把那个坑固化成测试：
+
+    近期的空记录必须重试——苹果报告是延迟生成的，昨天查还是 404 的日期，
+    今天很可能就有了。一旦标了 _empty 就再不回头查，最近几天会永久缺数据。
+    """
+    from datetime import timedelta
+
+    pending = []
+    for offset in range(backfill_days):
+        day = (end - timedelta(days=offset)).isoformat()
+        existing = days.get(day)
+        if existing is None:
+            pending.append(day)
+        elif existing.get("_empty") and offset < retry_empty_days:
+            pending.append(day)
+    return pending
+
+
+def newest_rows_per_date(files) -> "list[dict]":
+    """多份报告实例覆盖同一数据日时，同一天只取最新实例的行。
+
+    ONGOING 报告使用滚动窗口，同一天可能出现在多个实例中。
+    同日记录表示整日快照，跨实例相加会重复计算安装和活跃设备。
+
+    files: (文件名, 行迭代器) 序列，**按文件名升序**（旧→新）；
+    同一数据日后出现的（更新的）实例整体覆盖先前的。
+
+    日期列名各报告不统一：多数叫 Date，Platform App Installs 叫 Install Day。
+    只检查 Date 会丢掉以 Install Day 为日期列的报告。
+    """
+    DATE_COLS = ("Date", "Install Day")
+    picked: dict[str, list] = {}
+    for _name, rows in files:
+        by_date: dict[str, list] = {}
+        for r in rows:
+            d = next((r[c] for c in DATE_COLS if r.get(c)), None)
+            if d and d not in DATE_COLS:   # 排除拼接流里的重复表头
+                by_date.setdefault(d, []).append(r)
+        picked.update(by_date)
+    return [r for d in sorted(picked) for r in picked[d]]
+
+
+def parse_sessions_period(rows) -> list[dict]:
+    """周/月粒度的会话报告 → 每期累积（去重）活跃设备。
+
+    「累积活跃设备」只能从周期粒度实例拿：日序列没法跨天去重（同一台设备
+    每天都算一次）。去重在苹果侧、单行维度组合内成立；同一台设备期中换版本
+    /换地区会出现在多行，跨行求和有轻微重复，口径要在展示处注明。
+    """
+    by_period: dict[str, dict] = {}
+    for row in rows:
+        day = row.get("Date")
+        if not day or day == "Date":
+            continue
+        e = by_period.setdefault(day, {"unique_devices": 0, "sessions": 0})
+        for key, col in (("unique_devices", "Unique Devices"), ("sessions", "Sessions")):
+            try:
+                e[key] += int((row.get(col) or "0").replace(",", ""))
+            except ValueError:
+                pass
+    return [{"period_start": d, **v} for d, v in sorted(by_period.items())]
+
+
+def parse_analytics_raw(read_rows) -> dict:
+    """把 Analytics 原始 CSV 解析成看板要的时间序列。
+
+    read_rows(report_name) 是行迭代器工厂——由调用方绑定到 RawStore，
+    这里保持纯函数以便离线测试。
+
+    苹果这些报告是「每行一个维度组合」的明细（日期 × 版本 × 设备 × 地区 × 来源…），
+    同一天有几百上千行，必须按日期聚合。Unique Devices 这类去重指标**不能跨维度相加**
+    （同一台设备会出现在多行里），所以只对 Sessions / Counts 这类可加的求和，
+    去重类指标取当天各行的最大值作为下界并标注清楚。
+    """
+
+    def num(row: dict, key: str) -> int:
+        try:
+            return int((row.get(key) or "0").replace(",", ""))
+        except ValueError:
+            return 0
+
+    out: dict[str, object] = {}
+
+    # ① 会话 → 真实 DAU（Unique Devices 按天去重不可加，这里取分组最大值，是下界）
+    sessions: dict[str, dict] = {}
+    for row in read_rows("App_Sessions_Standard"):
+        day = row.get("Date")
+        if not day:
+            continue
+        e = sessions.setdefault(day, {"sessions": 0, "duration": 0, "max_unique": 0})
+        e["sessions"] += num(row, "Sessions")
+        e["duration"] += num(row, "Total Session Duration")
+        e["max_unique"] = max(e["max_unique"], num(row, "Unique Devices"))
+    out["sessions_daily"] = [
+        {"date": d, **v} for d, v in sorted(sessions.items())
+    ]
+
+    # ② 安装与删除 → 卸载
+    # 苹果把手动、自动更新也记成 Install，需按 Download Type 单独计数。
+    # 重装对应 Install 事件中的 Redownload 类型。
+    events: dict[str, dict] = {}
+    for row in read_rows("App_Store_Installation_and_Deletion_Standard"):
+        day, event = row.get("Date"), (row.get("Event") or "").strip()
+        if not day or not event:
+            continue
+        dtype = (row.get("Download Type") or "").strip()
+        n = num(row, "Counts")
+        e = events.setdefault(day, {})
+        if event == "Install" and dtype.endswith("update"):
+            e["update_install"] = e.get("update_install", 0) + n
+            continue
+        e[event] = e.get(event, 0) + n
+        if event == "Install" and dtype == "Redownload":
+            e["redownload"] = e.get("redownload", 0) + n
+    out["install_delete_daily"] = [
+        {"date": d, "install": v.get("Install", 0), "delete": v.get("Delete", 0),
+         "reinstall": v.get("redownload", 0),
+         "update_installs": v.get("update_install", 0)}
+        for d, v in sorted(events.items())
+    ]
+
+    # ③ 展示与互动 → 曝光漏斗的真实时间序列（替代写死的 90 天基线）
+    disc: dict[str, dict] = {}
+    for row in read_rows("App_Store_Discovery_and_Engagement_Standard"):
+        day, event = row.get("Date"), (row.get("Event") or "").strip()
+        if not day or not event:
+            continue
+        d = disc.setdefault(day, {})
+        d[event] = d.get(event, 0) + num(row, "Counts")
+    out["discovery_daily"] = [
+        {"date": day, "impressions": v.get("Impression", 0),
+         "page_views": v.get("Page view", 0), **{k: n for k, n in v.items()
+                                                 if k not in ("Impression", "Page view")}}
+        for day, v in sorted(disc.items())
+    ]
+
+    # ④ 下载的维度拆解 —— 设备 / iOS 版本 / 下载类型 / 来源，都是直接影响开发决策的
+    #    （要不要适配 iPad、最低支持哪个 iOS、多少人是重装回来的）
+    dims = {k: {} for k in ("device", "platform", "download_type", "source", "territory")}
+    col_map = {
+        "device": "Device", "platform": "Platform Version",
+        "download_type": "Download Type", "source": "Source Type", "territory": "Territory",
+    }
+    dl_daily: dict[str, dict] = {}
+    for row in read_rows("App_Downloads_Standard"):
+        n = num(row, "Counts")
+        if not n:
+            continue
+        for key, col in col_map.items():
+            name = (row.get(col) or "").strip() or "未知"
+            dims[key][name] = dims[key].get(name, 0) + n
+        day, dtype = row.get("Date"), (row.get("Download Type") or "").strip()
+        if day and dtype:
+            e = dl_daily.setdefault(day, {})
+            e[dtype] = e.get(dtype, 0) + n
+
+    out["download_dimensions"] = {
+        key: [{"name": k, "value": v}
+              for k, v in sorted(vals.items(), key=lambda kv: -kv[1])]
+        for key, vals in dims.items()
+    }
+    out["download_type_daily"] = [{"date": d, **v} for d, v in sorted(dl_daily.items())]
+
+    # ⑤ Cohort：按「下载日期 → 活跃日期」交叉，算留存
+    #
+    #    三个必须交代的口径限制：
+    #    a. App Sessions 报告只有 ONGOING 版本（ONE_TIME_SNAPSHOT 不含），所以历史
+    #       只能从报告请求创建那天开始累积，前期矩阵很小，会逐日变厚。
+    #    b. 苹果的 App Download Date 只回溯约 35 天，更早下载的用户该字段为空 ——
+    #       这批人单独归到 "35 天前"，是老用户的合计，不参与按天的留存计算。
+    #    c. Unique Devices 不能跨维度相加（同一设备一天内经不同来源打开会出现在多行）。
+    #       这里对同一 (下载日, 活跃日) 求和作为上界、取最大值作为下界，两个都输出，
+    #       并额外给出可加的 Sessions 作为交叉参考。绝不假装它是精确人数。
+    cohort: dict[str, dict[str, dict]] = {}
+    aging: dict[str, dict[str, int]] = {}
+    for row in read_rows("App_Sessions_Standard"):
+        active, dl = row.get("Date"), (row.get("App Download Date") or "").strip()
+        if not active:
+            continue
+        key = dl or "unknown"
+        cell = cohort.setdefault(key, {}).setdefault(
+            active, {"devices_sum": 0, "devices_max": 0, "sessions": 0})
+        uniq = num(row, "Unique Devices")
+        cell["devices_sum"] += uniq
+        cell["devices_max"] = max(cell["devices_max"], uniq)
+        cell["sessions"] += num(row, "Sessions")
+
+        # 活跃用户的「年龄」：这一天活跃的人是多久以前下载的
+        bucket = "35 天前（含更早）"
+        if dl:
+            try:
+                age = (date.fromisoformat(active) - date.fromisoformat(dl)).days
+                bucket = ("当天" if age <= 0 else "1-6 天" if age < 7
+                          else "7-13 天" if age < 14 else "14-29 天" if age < 30 else "30-35 天")
+            except ValueError:
+                pass
+        a = aging.setdefault(active, {})
+        a[bucket] = a.get(bucket, 0) + uniq
+
+    out["cohorts"] = [
+        {"download_date": dl,
+         "days": [{"date": d, **v} for d, v in sorted(days.items())]}
+        for dl, days in sorted(cohort.items())
+    ]
+    out["active_aging"] = [{"date": d, **v} for d, v in sorted(aging.items())]
+
+    # ⑦ 分享数据的同意率 —— 会话 / 安装删除 / 活跃这些报告只统计同意共享的设备，
+    #    这份报告给出分母（当天下载的人）和分子（其中同意共享的人）。
+    #    它是全站唯一能把 opt-in 口径换算回全量的官方系数，也是环比的混杂因子：
+    #    覆盖率自己变了，opt-in 指标的环比就含了这部分变化。
+    opt: dict[str, dict] = {}
+    for row in read_rows("App_Opt_In"):
+        day = row.get("Date")
+        # 防拼接流里的重复表头（"Date" 这行会造出一个假日期，且字典序排在所有
+        # ISO 日期之后，静默混进末尾）——真实路径由 newest_rows_per_date 兜住，
+        # 这里再挡一层，因为本函数可以被任意行迭代器喂
+        if not day or day == "Date":
+            continue
+        e = opt.setdefault(day, {"downloading": 0, "opting_in": 0})
+        e["downloading"] += num(row, "Downloading Users")
+        e["opting_in"] += num(row, "Users Opting-In")
+    out["opt_in_daily"] = [{"date": d, **v} for d, v in sorted(opt.items())]
+
+    def money(row: dict, key: str) -> float:
+        try:
+            return float((row.get(key) or "0").replace(",", ""))
+        except ValueError:
+            return 0.0
+
+    # ⑧ 打赏 / 内购 —— 全系统唯一的收入线。计数列叫 Purchases 不叫 Counts（踩过）
+    pur: dict[str, dict] = {}
+    items: dict[str, dict] = {}
+    methods: dict[str, int] = {}
+    for row in read_rows("App_Store_Purchases_Standard"):
+        day = row.get("Date")
+        if not day or day == "Date":
+            continue
+        cnt = num(row, "Purchases")
+        e = pur.setdefault(day, {"purchases": 0, "proceeds_usd": 0.0,
+                                 "sales_usd": 0.0, "paying_users": 0})
+        e["purchases"] += cnt
+        e["proceeds_usd"] = round(e["proceeds_usd"] + money(row, "Proceeds in USD"), 2)
+        e["sales_usd"] = round(e["sales_usd"] + money(row, "Sales in USD"), 2)
+        e["paying_users"] += num(row, "Paying Users")
+        name = (row.get("Content Name") or "").strip() or "未知"
+        it = items.setdefault(name, {"name": name, "purchases": 0, "proceeds_usd": 0.0})
+        it["purchases"] += cnt
+        it["proceeds_usd"] = round(it["proceeds_usd"] + money(row, "Proceeds in USD"), 2)
+        pm = (row.get("Payment Method") or "").strip() or "未知"
+        methods[pm] = methods.get(pm, 0) + cnt
+    out["purchases_daily"] = [{"date": d, **v} for d, v in sorted(pur.items())]
+    out["purchase_items"] = sorted(items.values(), key=lambda x: -x["proceeds_usd"])
+    out["purchase_methods"] = [{"name": k, "purchases": v}
+                               for k, v in sorted(methods.items(), key=lambda kv: -kv[1])]
+
+    # ⑨ App 引荐来源 —— Detailed 报告独有的 Source Info（是个 bundle id）。
+    #    搜索等来源没有引荐 App。此排行仅覆盖有引荐来源的下载，
+    #    计算全部下载的占比时需要另取总数。
+    ref: dict[tuple, int] = {}
+    for row in read_rows("App_Downloads_Detailed"):
+        day = row.get("Date")
+        src = (row.get("Source Info") or "").strip()
+        if not day or day == "Date" or not src or src == "Unavailable":
+            continue
+        key = (day, src)
+        ref[key] = ref.get(key, 0) + num(row, "Counts")
+    out["referrer_daily"] = [{"date": d, "source": s, "downloads": v}
+                             for (d, s), v in sorted(ref.items())]
+
+    # ⑩ 安装成功 / 失败 —— 装不上是看不见的流失，商店侧完全不体现。
+    #    Avg Install Duration 可能出现接近 2^31 的异常值，单位也未确认，暂不采集。
+    perf: dict[str, dict] = {}
+    for row in read_rows("App_Install_Performance"):
+        day = row.get("Date")
+        if not day or day == "Date":
+            continue
+        e = perf.setdefault(day, {"success": 0, "failure": 0})
+        status = (row.get("Install Status") or "").strip()
+        cnt = num(row, "Counts")
+        if status == "Success":
+            e["success"] += cnt
+        elif status == "Failure":
+            e["failure"] += cnt
+    out["install_perf_daily"] = [{"date": d, **v} for d, v in sorted(perf.items())]
+
+    # ⑪ 网页版商店页 —— 非 iOS 设备 / 桌面浏览器看到的产品页，App 内的曝光报告不含它。
+    #    Browser 维度里 "Chrome Mobile WebView" 就是微信这类 App 内嵌浏览器。
+    web: dict[str, dict] = {}
+    web_dims: dict[str, dict] = {"device": {}, "browser": {}}
+    for row in read_rows("App_Store_Web_Preview_Engagement_Standard"):
+        day = row.get("Date")
+        if not day or day == "Date":
+            continue
+        cnt = num(row, "Counts")
+        e = web.setdefault(day, {"page_views": 0, "taps": 0})
+        event = (row.get("Event") or "").strip()
+        if event == "Page view":
+            e["page_views"] += cnt
+        elif event == "Tap":
+            e["taps"] += cnt
+        for dim, col in (("device", "Device"), ("browser", "Browser")):
+            name = (row.get(col) or "").strip() or "未知"
+            web_dims[dim][name] = web_dims[dim].get(name, 0) + cnt
+    out["web_preview_daily"] = [{"date": d, **v} for d, v in sorted(web.items())]
+    out["web_preview_dims"] = {
+        dim: [{"name": k, "value": v}
+              for k, v in sorted(vals.items(), key=lambda kv: -kv[1]) if v]
+        for dim, vals in web_dims.items()
+    }
+
+    # ⑫ 渠道拆分 —— 这份报告的日期列叫 Install Day，且独有 TestFlight 渠道
+    chan: dict[str, int] = {}
+    for row in read_rows("Platform_App_Installs"):
+        day = row.get("Install Day")
+        if not day or day == "Install Day":
+            continue
+        name = (row.get("Channel") or "").strip() or "未知"
+        chan[name] = chan.get(name, 0) + num(row, "Installs")
+    out["install_channels"] = [{"name": k, "value": v}
+                               for k, v in sorted(chan.items(), key=lambda kv: -kv[1])]
+    return out

@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest
+      - name: Check provider isolation
+        run: |
+          if grep -rnE 'from src\.|import src\.|fastapi|sqlalchemy' packages/ --include='*.py'; then
+            exit 1
+          fi
+          python - <<'PY'
+          import tomllib
+          with open("packages/appdials_providers/pyproject.toml", "rb") as metadata:
+              deps = tomllib.load(metadata)["project"]["dependencies"]
+          assert deps == [], f"Providers must use only the standard library, found {deps}"
+          PY
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm --dir web install --frozen-lockfile
+      - run: pnpm --dir web build

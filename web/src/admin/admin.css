@@ -1,0 +1,27 @@
+.admin-section .admin-sec-head,
+.admin-section .conn-actions {
+  flex-wrap: wrap;
+}
+
+.admin-msg,
+.admin-section .admin-sec-head,
+.admin-section .conn-row,
+.admin-section .doctor-row {
+  overflow-wrap: anywhere;
+}
+
+.admin-section .admin-actions,
+.admin-section .admin-field,
+.admin-section select,
+.admin-section input[type="file"] {
+  max-width: 100%;
+}
+
+.admin-section .admin-inline-form input[type="checkbox"] {
+  flex: none;
+  min-width: 0;
+}
+
+.admin-section .cron-input {
+  width: 24ch;
+}
