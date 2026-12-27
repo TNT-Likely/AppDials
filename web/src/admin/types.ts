@@ -74,10 +74,13 @@ export interface CollectorRow {
   effective_cron: string;
   enabled: boolean;
   next_run_at: string | null;
+  last_run_id: number | null;
   last_run_at: string | null;
   last_status: string | null;
   last_fetched: number | null;
   last_error: string | null;
+  last_rebuild_status?: string | null;
+  last_stats?: Record<string, unknown>;
 }
 
 export interface RunRow {

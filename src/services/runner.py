@@ -84,7 +84,7 @@ def _build_context(db, spec, scope: ScopeRef, options: dict) -> CollectContext:
     )
 
 
-def execute(config_id: int, trigger: str = "manual") -> int:
+def execute(config_id: int, trigger: str = "manual", *, offline_replay: bool = False) -> int:
     """跑一次采集，返回 run.id。永不抛异常（结果都在 Run 行里）。"""
     with SessionLocal() as db:
         db.execute(text("BEGIN IMMEDIATE"))
@@ -94,6 +94,12 @@ def execute(config_id: int, trigger: str = "manual") -> int:
         spec = COLLECTORS.get(config.collector_key)
         if spec is None:
             raise ValueError(f"未知采集器 {config.collector_key}")
+        run_collector = spec.run
+        if offline_replay:
+            if spec.key != "apple.analytics":
+                raise ValueError("Offline replay is available for Apple Analytics.")
+            from appdials_providers.apple.collectors import replay_analytics
+            run_collector = replay_analytics
         scope = _resolve_scope(db, config)
 
         # 互斥：同 (collector, scope) 已有 running → 记 skipped。
@@ -137,9 +143,15 @@ def execute(config_id: int, trigger: str = "manual") -> int:
         logger.info("▶ %s 开始（%s 触发）", config.collector_key, trigger)
         with SessionLocal() as db:
             ctx = _build_context(db, spec, scope, json.loads(config.options or "{}"))
-        result = spec.run(ctx)
-        logger.info("✔ %s 完成：抓取 %d · 跳过 %d",
-                    config.collector_key, result.fetched, result.skipped)
+        result = run_collector(ctx)
+        if offline_replay and not result.stats.get("replayed"):
+            status, error = "skipped", "No complete Apple Analytics data was available to replay."
+        elif result.partial_error:
+            status, error = "partial", result.partial_error[:500]
+            logger.warning("%s partially refreshed: %s", config.collector_key, error)
+        else:
+            logger.info("✔ %s 完成：抓取 %d · 跳过 %d",
+                        config.collector_key, result.fetched, result.skipped)
     except MissingCredential as exc:
         status, error = "failed", str(exc)
         logger.error("✘ %s：%s", config.collector_key, exc)
@@ -156,7 +168,7 @@ def execute(config_id: int, trigger: str = "manual") -> int:
         current_run.reset(token)
 
     rebuild_status = None
-    if status == "ok":
+    if status in ("ok", "partial"):
         try:
             from .dashboard import rebuild
             rebuild.rebuild_affected(config_id)

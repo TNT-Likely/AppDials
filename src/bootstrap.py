@@ -95,11 +95,11 @@ def reconcile_collectors() -> None:
         existing = {(c.collector_key, c.connection_id, c.target_id)
                     for c in db.query(CollectorConfig).all()}
 
-        def ensure(key: str, *, connection_id=None, target_id=None):
+        def ensure(key: str, *, connection_id=None, target_id=None, options=None):
             if (key, connection_id, target_id) in existing:
                 return
             db.add(CollectorConfig(collector_key=key, connection_id=connection_id,
-                                   target_id=target_id))
+                                   target_id=target_id, options=json.dumps(options) if options else None))
             existing.add((key, connection_id, target_id))
 
         for conn in db.query(Connection).all():
@@ -110,7 +110,12 @@ def reconcile_collectors() -> None:
             provider = target.connection.provider
             for spec in COLLECTORS.values():
                 if spec.provider == provider and spec.scope == "target":
-                    ensure(spec.key, target_id=target.id)
+                    options = None
+                    if spec.key == "apple.analytics":
+                        config = json.loads(target.config or "{}")
+                        if "create_analytics_requests" in config:
+                            options = {"create_analytics_requests": config["create_analytics_requests"] is True}
+                    ensure(spec.key, target_id=target.id, options=options)
 
 
 def mark_stale_runs() -> None:

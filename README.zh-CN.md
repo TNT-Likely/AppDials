@@ -4,7 +4,7 @@
 <h1 align="center">AppDials</h1>
 <p align="center"><strong>自托管的应用数据看板，支持 App Store、Google Play 和 GitHub</strong></p>
 <p align="center">
-  <a href="README.md">English</a> · 简体中文 · <a href="#快速开始">快速开始</a> · <a href="LICENSE">AGPL-3.0-only</a>
+  <a href="README.md">English</a> · 简体中文 · <a href="#快速开始">快速开始</a> · <a href="docs/roadmap.zh-CN.md">路线图</a> · <a href="LICENSE">AGPL-3.0-only</a>
 </p>
 
 新版本上线后，下载量、转化率和崩溃次数有什么变化？AppDials 把应用商店报表和 GitHub 数据汇集到自己的服务器上，接入平台账号即可使用，应用里无需集成 SDK。
@@ -15,22 +15,17 @@
 
 ## 快速开始
 
-安装 Git 和 Docker Compose 后，在终端运行以下命令。
+从 [最新版本](https://github.com/TNT-Likely/AppDials/releases/latest) 下载固定版本的 `compose.yml`。镜像支持 Linux amd64 和 arm64。在文件所在目录运行以下命令。
 
 ```sh
-git clone https://github.com/TNT-Likely/AppDials.git
-cd AppDials
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 docker compose logs appdials
 ```
 
-打开 [localhost:8080](http://localhost:8080)，点击登录页的「中文」。首次启动时系统会生成管理员密码，可以从日志或 `data/.initial_admin_password` 获取。登录后在「管理 → 系统」修改密码。
+打开 [localhost:8080](http://localhost:8080)，点击「中文」，再点击「体验演示」即可离线查看合成数据。要接入自己的数据，从首次启动日志或 `data/.initial_admin_password` 获取管理员密码，登录后在「管理 → 系统」修改密码。
 
-**可以先用一个公开 GitHub 仓库体验。**
-
-1. 打开「管理 → 连接」，添加 GitHub 连接并填写名称。公开仓库可以留空 Token。
-2. 在「应用」里填写标识和显示名称，新建应用。点击「添加目标」，选中刚才的连接，填入 `TNT-Likely/AppDials` 或其他 `owner/repo`。
-3. 在「采集器」里找到仓库快照，点击「立即运行」。在「执行记录」中确认成功后，返回看板并点击「GitHub」。
+在接入向导中粘贴 GitHub 仓库地址，例如 `https://github.com/TNT-Likely/AppDials`。公开仓库支持匿名请求。
 
 如果 GitHub 提示匿名请求已达上限，可以等额度重置，或在连接里添加 Token 后重新运行采集器。
 
@@ -48,15 +43,15 @@ docker compose logs appdials
 
 ## 版本复盘与报告
 
-[![发版前后七天的下载量、转化率和更新次数对比](docs/images/release-review.png)](docs/images/release-review.png)
+[![iOS 放量时间轴及带数据覆盖标记的七天对照](docs/images/release-review.png)](docs/images/release-review.png)
 
-「版本复盘」比较起始日前 7 天和从起始日算起的 7 天。iOS 以版本记录创建日为起点，Google Play 以首次观测到该版本活跃设备的日期为起点。实际放量日期可能有偏差，页面会显示数据覆盖天数和相邻版本重叠提示。
+「版本复盘」可比较发版前后 1、3、7 或 14 天。确认放量日期，标注同期推广或商店改动，并查看每项变化对应的逐日数据。页面会标明平台估计日期、版本重叠和数据缺口。在「放量日期与提醒」中可订阅各观察点。
 
 「周报月报」可生成单个应用、单个周期的签名分享链接。拿到链接的人可以免登录查看该期汇总。也可以通过 Telegram、Bark、飞书、钉钉、企业微信或 Webhook 定时接收报告。
 
 ## 部署配置
 
-Compose 默认从源码构建，监听 `127.0.0.1:8080`。可将 [`.env.example`](.env.example) 复制为 `.env`，按需修改下列配置后执行 `docker compose up -d`。
+发布版 Compose 监听 `127.0.0.1:8080`。如果要从源码构建，克隆仓库后在项目目录运行 `docker compose up -d --build`。两种安装方式都可以将 [`.env.example`](.env.example) 复制为 `.env`，按需修改后运行 `docker compose up -d`。
 
 | 配置项 | 默认值 | 用途 |
 | --- | --- | --- |
@@ -79,6 +74,16 @@ docker compose exec appdials python cli.py verify-archive /app/data/backup.tar.g
 ```
 
 常规导出默认排除主密钥，请单独备份 `data/.master_key`。若已设置 `APPDIALS_SECRET_KEY`，请单独保存该值。系统也支持定时将备份写入挂载目录或已配置的 rclone 远端，并回读校验。
+
+升级前保留已验证的备份和当前版本的 Compose 文件或镜像标签。使用新版 Compose 文件执行 `docker compose pull` 和 `docker compose up -d`。如果需要回退数据库迁移，用原主密钥恢复升级前的备份，再为旧版本挂载恢复后的数据卷。
+
+### 从已下载的报表重算 Apple Analytics
+
+升级后可用 `data/` 中的原始报表重算指定应用的 Apple Analytics 指标。执行完成后可以在「执行记录」查看结果。
+
+```sh
+docker compose exec appdials python cli.py replay-apple --app your-app-key
+```
 
 ## 本地开发
 

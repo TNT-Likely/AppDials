@@ -3,12 +3,12 @@ set -euo pipefail
 
 image=${1:?Image name required}
 platform=${2:-}
-options=()
+options=(-d -p 127.0.0.1::8080)
 if [[ -n "$platform" ]]; then
   options+=(--platform "$platform" --pull always)
 fi
 password=appdials-ci-smoke-password
-container=$(docker run -d "${options[@]}" -p 127.0.0.1::8080 \
+container=$(docker run "${options[@]}" \
   -e APPDIALS_ADMIN_PASSWORD="$password" "$image")
 cleanup() {
   docker logs "$container"

@@ -20,7 +20,7 @@ pytestmark = pytest.mark.skipif(not HAS_DATA, reason="Requires local legacy repo
 
 
 def test_sales_parse_parity():
-    from appdials_providers.apple.parse import parse_sales_tsv
+    from appdials_providers.apple.parse import parse_sales_tsv, sales_entry_metrics
 
     old = json.loads((REPO / "data/apple/sales_daily.json").read_text())["days"]
     checked = 0
@@ -28,7 +28,19 @@ def test_sales_parse_parity():
         day = tsv.stem
         if day not in old or old[day].get("_empty"):
             continue
-        assert parse_sales_tsv(tsv.read_text()) == old[day], f"{day} 解析结果变了"
+        parsed = parse_sales_tsv(tsv.read_text())
+        assert parsed.keys() == old[day].keys(), f"{day} report identifiers differ"
+        for app_id, original in old[day].items():
+            expected = sales_entry_metrics(original)
+            actual = parsed[app_id]
+            assert actual.keys() == expected.keys(), f"{day} sales fields differ"
+            for field in expected:
+                # Legacy exports mixed unknown product types into downloads and
+                # lacked a territory by type breakdown. Check the territory totals
+                # only when the old breakdown can still be interpreted.
+                if field == "by_country" and (expected["unknown_by_type"] or "FI1" in expected["by_type"]):
+                    continue
+                assert actual[field] == expected[field], f"{day} {field} differs"
         checked += 1
     assert checked > 200, "样本量异常，parity 没有真的跑到"
 
@@ -51,6 +63,9 @@ def test_analytics_parse_parity():
     new = parse_analytics_raw(read_rows)
     old = json.loads((REPO / "data/apple/analytics/series.json").read_text())
     old.pop("_updated_at", None)
+    # Per-row payers cannot be summed into unique paying users.
+    for row in old.get("purchases_daily", []):
+        row.pop("paying_users", None)
 
     # 两处 0.1.3 的有意口径变更，旧管线快照不再是逐字节基准：
     #  1) 多实例快照去重——苹果自 2026-07-28（数据日）起同一数据日重复投递在

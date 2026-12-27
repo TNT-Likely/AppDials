@@ -33,6 +33,9 @@ export interface DailyPoint {
   date: string;
   value: number;
   updates: number;
+  redownloads?: number | null;
+  unknown_units?: number | null;
+  unknown_by_type?: Record<string, number> | null;
 }
 
 export interface MonthlyPoint {
@@ -69,6 +72,7 @@ export interface RetentionPoint {
 }
 
 export interface PendingReview {
+  id?: string;
   rating: number | null;
   title: string | null;
   body: string | null;
@@ -234,6 +238,9 @@ export interface PlayListing {
 }
 
 export interface RepoStats {
+  collected_at?: string | null;
+  stale?: boolean;
+  releases_stale?: boolean;
   stars: number | null;
   forks: number | null;
   watchers: number | null;
@@ -413,7 +420,6 @@ export interface Metrics {
   purchases: {
     lifetime_purchases: number;
     lifetime_proceeds_usd: number;
-    lifetime_paying_users: number;
     first_date: string | null;
     last_date: string | null;
     items: { name: string; purchases: number; proceeds_usd: number }[];
@@ -453,6 +459,7 @@ export interface Metrics {
     total: number;
     by_rating: Record<string, number>;
     pending: PendingReview[];
+    pending_count?: number;
     ignored: number;
     source: string;
   };
@@ -465,7 +472,7 @@ export interface Metrics {
   releases: Release[];
   platform_compare: PlatformRow[];
   weekly_downloads: WeeklyPoint[];
-  moving_average_7d: { date: string; value: number }[];
+  moving_average_7d: { date: string; value: number | null }[];
   period_compare: PeriodCompare[];
   release_impact: ReleaseImpact[];
   sessions_daily: SessionPoint[];

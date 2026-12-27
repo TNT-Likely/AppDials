@@ -93,7 +93,7 @@ export function AdminSection({ title, children, actions }: {
 }
 
 export const STATUS_MARK: Record<string, string> = {
-  ok: "✔", failed: "✘", skipped: "⊘", running: "▶",
+  ok: "✔", partial: "⚠", failed: "✘", skipped: "⊘", running: "▶",
 };
 
 /** 后端所有时间都带 Z（UTC）；这里按浏览器本地时区格式化。

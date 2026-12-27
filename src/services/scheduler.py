@@ -99,6 +99,10 @@ def _load_jobs() -> None:
             _scheduler.add_job(automation.monitor, "interval", minutes=15,
                                id="monitor", name="运营提醒", replace_existing=True)
 
+        from .release_checkpoints import dispatch as dispatch_release_checkpoints
+        _scheduler.add_job(dispatch_release_checkpoints, "interval", minutes=15,
+                           id="release-checkpoints", replace_existing=True)
+
         # ── 报告订阅 ──
         subs = db.query(Subscription).filter(Subscription.enabled.is_(True)).all()
         for sub in subs:

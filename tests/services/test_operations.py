@@ -177,3 +177,29 @@ def test_rejected_archive_leaves_database_readable(tmp_path, db):
         import_archive(invalid, force=True)
     db.expire_all()
     assert db.query(App).count() == before
+
+
+def test_download_totals_and_moving_average_use_calendar_days():
+    from src.services.dashboard.build import _kpis, _moving_average
+
+    daily = [
+        {"date": day.isoformat(), "value": 10, "updates": 3}
+        for day in [date(2026, 11, 30), *(date(2026, 12, n) for n in range(1, 31) if n != 28)]
+    ]
+    tiles = {item["label"]: item for item in _kpis("", {}, daily, {}, {}, {}, {}, {}, [])}
+    assert tiles["近 30 天下载"]["value"] == 290
+    assert tiles["近 30 天下载"]["delta"] is None
+    assert "29/30" in tiles["近 30 天下载"]["note"]
+    assert tiles["近 30 天更新次数"]["value"] == 87
+    assert _moving_average(daily)[-1]["value"] is None
+
+
+def test_finalized_empty_purchase_reports_show_zero():
+    from src.services.dashboard.build import _kpis, _purchases
+
+    analytics = {"purchases_complete_days": ["2026-12-01", "2026-12-02"], "purchases_daily": []}
+    tiles = {item["label"]: item for item in _kpis("", {}, [], {}, {}, {}, {}, analytics, [])}
+    income = tiles["近 90 天收入"]
+    assert income["value"] == 0
+    assert "2/90" in income["note"]
+    assert _purchases(analytics)["last_date"] == "2026-12-02"

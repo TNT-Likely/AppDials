@@ -13,8 +13,8 @@
 .workspace .foot { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; }
 .workspace .foot a { color: inherit; }
 .dashboard-nav a, .snapshot-panels a { color: inherit; text-decoration: none; }
-.dashboard :where(.icon-btn, .period-picker button, .metric-card, .source-list button,
-  .chart-keys button, .grain, .daily-detail button), .icon-btn {
+:is(.dashboard, .onboarding-demo) :where(.icon-btn, .period-picker button, .metric-card,
+  .source-list button, .chart-keys button, .grain, .daily-detail button), .icon-btn {
   appearance: none;
   border: 0;
   padding: 0;

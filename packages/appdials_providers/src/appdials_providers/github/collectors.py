@@ -134,21 +134,28 @@ def collect_repos(ctx: CollectContext) -> RunResult:
         log("GitHub：该连接下还没有配置任何仓库 target")
         return RunResult()
 
+    store = ctx.state.load("repos", {"history": {}})
+    previous = store.get("latest") or {}
     snapshot: dict[str, dict] = {}
+    failed_repos: list[str] = []
+    failed_releases: list[str] = []
+    refresh_time = now_iso()
     can_read_traffic = bool(token or shutil.which("gh"))
-    failures = 0
     for repo in repos:
         try:
             info = gh_api(f"repos/{repo}", token)
-        except RuntimeError as exc:
+            if not isinstance(info, dict) or not isinstance(info.get("stargazers_count"), int):
+                raise RuntimeError("Missing repository snapshot in GitHub's response")
+        except (RuntimeError, ValueError) as exc:
             log(f"⚠️  {repo} 拉取失败：{exc}")
-            failures += 1
+            failed_repos.append(repo)
             # A failed refresh must not replace the previous snapshot with an empty one.
-            if failures == len(repos):
+            if len(failed_repos) == len(repos):
                 raise
             continue
 
         entry = {
+            "collected_at": refresh_time,
             "stars": info.get("stargazers_count"),
             "forks": info.get("forks_count"),
             "watchers": info.get("subscribers_count"),
@@ -160,10 +167,12 @@ def collect_repos(ctx: CollectContext) -> RunResult:
         # Release 资产下载量：反映有多少人绕过商店直接装 APK / 自建镜像
         try:
             releases = gh_api(f"repos/{repo}/releases?per_page=100", token, paginate=True)
+            if not isinstance(releases, list):
+                raise RuntimeError("Missing release list in GitHub's response")
             downloads = 0
             per_release = {}
             timeline = []
-            for rel in releases if isinstance(releases, list) else []:
+            for rel in releases:
                 count = sum(a.get("download_count", 0) for a in rel.get("assets", []))
                 tag = rel.get("tag_name", "?")
                 if count:
@@ -178,35 +187,54 @@ def collect_repos(ctx: CollectContext) -> RunResult:
                 })
             entry["release_downloads_total"] = downloads
             entry["release_downloads_by_tag"] = per_release
-            entry["release_count"] = len(releases) if isinstance(releases, list) else 0
+            entry["release_count"] = len(releases)
             entry["release_timeline"] = timeline[:40]
-        except RuntimeError as exc:
+        except (RuntimeError, ValueError) as exc:
             log(f"⚠️  {repo} release 拉取失败：{exc}")
+            failed_releases.append(repo)
+            for key in ("release_downloads_total", "release_downloads_by_tag", "release_count", "release_timeline"):
+                if key in previous.get(repo, {}):
+                    entry[key] = previous[repo][key]
+            entry["releases_stale"] = True
 
         # Anonymous requests cannot access traffic data.
         if can_read_traffic:
             for kind in ("views", "clones"):
                 try:
                     traffic = gh_api(f"repos/{repo}/traffic/{kind}", token)
-                    entry[f"{kind}_14d"] = traffic.get("count")
-                    entry[f"{kind}_14d_uniques"] = traffic.get("uniques")
-                except RuntimeError:
+                    if isinstance(traffic, dict):
+                        entry[f"{kind}_14d"] = traffic.get("count")
+                        entry[f"{kind}_14d_uniques"] = traffic.get("uniques")
+                except (RuntimeError, ValueError):
                     pass
 
         snapshot[repo] = entry
         log(f"GitHub：{repo} ★{entry['stars']} · issue {entry['open_issues']} · "
             f"release 下载 {entry.get('release_downloads_total', '-')}")
 
-    store = ctx.state.load("repos", {"history": {}})
-    store["latest"] = snapshot
-    # 每天一个快照，同一天重复跑会覆盖，历史里就是一天一行变化
-    store["history"][today_utc().isoformat()] = {
+    history = store.setdefault("history", {})
+    latest = dict(snapshot)
+    for repo in failed_repos:
+        last_day = max((day for day, entries in history.items() if repo in entries), default=None)
+        latest[repo] = {"collected_at": last_day, **previous.get(repo, {}), "stale": True}
+    store["latest"] = latest
+    today = today_utc().isoformat()
+    earlier_today = history.get(today, {})
+    daily = {
         repo: {"stars": v.get("stars"), "forks": v.get("forks"),
                "open_issues": v.get("open_issues"),
-               "release_downloads_total": v.get("release_downloads_total")}
+               "release_downloads_total": (earlier_today.get(repo, {}).get("release_downloads_total")
+                                           if repo in failed_releases else v.get("release_downloads_total"))}
         for repo, v in snapshot.items()
     }
-    store["_updated_at"] = now_iso()
+    # Preserve the last complete same-day aggregate. On a new day, a subset of
+    # successful repos can still supply a snapshot for apps bound only to those repos.
+    if not failed_repos:
+        history[today] = daily
+    elif not all(repo in history.get(today, {}) for repo in repos):
+        # The successful subset belongs to this refresh alone.
+        history[today] = daily
+    store["_updated_at"] = refresh_time
     ctx.state.save("repos", store)
 
     # star 历史（事件级回填 + 变化时刷新）——独立状态，失败不影响主快照
@@ -222,9 +250,15 @@ def collect_repos(ctx: CollectContext) -> RunResult:
 
     # star 历史本来没有「原始件」（是我们自己轮询构造的），按日落一份快照进 raw，
     # 否则 DB 一丢这条历史就没了——参见产品文档 §6.3
-    ctx.raw.write(f"repos/{today_utc().isoformat()}.json",
-                  json.dumps(snapshot, ensure_ascii=False, indent=2, sort_keys=True))
+    if not failed_repos and not failed_releases:
+        ctx.raw.write(f"repos/{today}.json",
+                      json.dumps(snapshot, ensure_ascii=False, indent=2, sort_keys=True))
+    failure_types = []
+    if failed_repos:
+        failure_types.append(f"Repository refresh failed ({', '.join(failed_repos)})")
+    if failed_releases:
+        failure_types.append(f"Release refresh failed ({', '.join(failed_releases)})")
 
-    return RunResult(fetched=len(snapshot), skipped=failures,
-                     stats={"repos": len(snapshot),
-                            "stars_total": sum(v.get("stars") or 0 for v in snapshot.values())})
+    return RunResult(fetched=len(snapshot), partial_error=". ".join(failure_types) or None,
+                     stats={"repos": len(snapshot), "failed_repos": failed_repos,
+                            "failed_releases": failed_releases})

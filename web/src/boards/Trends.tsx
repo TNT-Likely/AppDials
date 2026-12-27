@@ -1,19 +1,29 @@
 import { Link } from "react-router-dom";
 import { AreaChart } from "../components/charts";
 import { Card, DataTable, KpiRow, SourceBanner } from "../components/ui";
-import { fmt, useMetrics } from "../data";
+import { fmt, useBoardLinkPrefix, useMetrics } from "../data";
 import { t } from "../i18n";
+
+const DAY = 86_400_000;
 
 export default function Trends() {
   const d = useMetrics();
+  const prefix = useBoardLinkPrefix();
   const daily = d.daily_downloads ?? [];
   const weekly = d.weekly_downloads ?? [];
   const ma = d.moving_average_7d ?? [];
   const periods = d.period_compare ?? [];
   const impact = d.release_impact ?? [];
 
-  const windowed = daily.slice(-120);
-  const inWindow = new Set(windowed.map((p) => p.date));
+  const first = Date.parse(daily[0]?.date ?? "");
+  const last = Date.parse(daily.at(-1)?.date ?? "");
+  const days = daily.length ? Math.min(120, Math.round((last - first) / DAY) + 1) : 0;
+  const dates = Array.from({ length: days }, (_, i) =>
+    new Date(last - (days - 1 - i) * DAY).toISOString().slice(0, 10));
+  const byDate = new Map(daily.map(row => [row.date, row]));
+  const averageByDate = new Map(ma.map(row => [row.date, row.value]));
+  const points = (series: ReadonlyMap<string, number | null>) =>
+    dates.map(date => ({ x: date.slice(5), label: date, y: series.get(date) ?? null }));
 
   return (
     <>
@@ -55,7 +65,7 @@ export default function Trends() {
 
       <Card
         title={t("Daily downloads", "日下载与 7 日移动平均")}
-        hint={t("The seven-day average smooths out weekday and weekend differences.", "7 日移动平均可平滑工作日和周末的差异。")}
+        hint={t("The seven-day average uses consecutive calendar days. Missing reports leave a gap.", "7 日移动平均按连续自然日计算。缺报日期留空。")}
       >
         <div className="legend">
           <span className="item">
@@ -68,23 +78,31 @@ export default function Trends() {
           </span>
         </div>
         <AreaChart
-          points={windowed.map((p) => ({ x: p.date.slice(5), y: p.value, label: p.date }))}
+          points={points(new Map(daily.map(row => [row.date, row.value])))}
           height={240}
           overlay={{
             label: t("7-day average", "7 日移动平均"),
-            points: ma
-              .filter((p) => inWindow.has(p.date))
-              .map((p) => ({ x: p.date.slice(5), y: p.value, label: p.date })),
+            points: points(averageByDate),
           }}
+        />
+        <DataTable
+          columns={[t("Date", "日期"), t("First downloads", "首次下载"),
+            t("Redownloads", "重新下载"), t("Updates", "更新"), t("Other product types", "其他产品类型")]}
+          rows={dates.slice().reverse().map(date => {
+            const row = byDate.get(date);
+            const other = Object.entries(row?.unknown_by_type ?? {}).map(([code, count]) =>
+              `${code || t("No code", "无代码")} × ${fmt(count)}`);
+            return [date, fmt(row?.value), fmt(row?.redownloads), fmt(row?.updates), other.join(" · ") || "—"];
+          })}
         />
       </Card>
 
       <Card
         title={t("Release comparison", "发版效果")}
-        hint={t("Compares seven days before and after version creation. Rollout can start later, and nearby releases can affect both windows.",
-          "比较版本创建日前后各 7 天的下载量。实际放量可能更晚，观察窗口重叠时也会受相邻版本影响。")}
+        hint={t("Compares seven days on either side of the confirmed rollout date or platform estimate. Nearby releases can affect both windows.",
+          "按已确认的放量日或平台估计日期比较前后各 7 天的下载量。相邻版本可能影响观察窗口。")}
       >
-        <Link className="review-link" to={`/releases?app=${encodeURIComponent(d.app.key ?? "")}&source=ios`}>{t("View conversion, updates and reviews by release →", "按版本查看转化、更新和评论 →")}</Link>
+        <Link className="review-link" to={`${prefix}/releases?app=${encodeURIComponent(d.app.key ?? "")}&source=ios`}>{t("View conversion, updates and reviews by release →", "按版本查看转化、更新和评论 →")}</Link>
         <DataTable
           columns={[t("Version", "版本"), t("Date", "日期"), t("7 days before", "前 7 天"), t("7 days after", "后 7 天"), t("Change", "变化"), t("Window", "归因可靠性")]}
           rows={impact.map((r) => [

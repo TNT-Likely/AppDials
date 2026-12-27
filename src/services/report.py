@@ -262,13 +262,20 @@ def build_report(db: Session, app: App, cadence: str, period: str, *,
     # ── iOS 下载与更新 ──
     dl, dl_d = _win(daily, "value", start, end)
     dl_p, _d = _win(daily, "value", p_start, p_end)
-    redl, _d1 = _win(dtype, "Redownload", start, end)
-    redl_p, _d2 = _win(dtype, "Redownload", p_start, p_end)
+    # Legacy caches may have no Sales and Trends product codes. Use the
+    # Analytics fallback only when Sales redownloads are wholly unavailable.
+    sales_redownloads = [r for r in daily if r.get("redownloads") is not None]
+    if sales_redownloads:
+        redownloads, redownload_key = sales_redownloads, "redownloads"
+    else:
+        redownloads, redownload_key = dtype, "Redownload"
+    redl, _ = _win(redownloads, redownload_key, start, end)
+    redl_p, _ = _win(redownloads, redownload_key, p_start, p_end)
     up, _d3 = _win(daily, "updates", start, end)
     up_p, _d4 = _win(daily, "updates", p_start, p_end)
     sections.append({"title": t("iOS · Downloads and updates", "iOS · 下载与更新"), "source": "ios", "note": "", "rows": [
         downloads.row(t("First-time downloads", "首次下载"), dl, dl_p),
-        coverage(dtype, "Redownload").row(t("Redownloads", "重新下载"), redl, redl_p,
+        coverage(redownloads, redownload_key).row(t("Redownloads", "重新下载"), redl, redl_p,
                                           note=t("Returning users", "老用户回流装回来")),
         downloads.row(t("Updates", "更新次数"), up, up_p,
                       note=t("Often peaks after a release.", "存量用户换版速度，发版周会冲高")),
@@ -386,26 +393,36 @@ def build_report(db: Session, app: App, cadence: str, period: str, *,
             for name, n in cur_ref[:6]
         ] or [_row(t("No referrals this period", "本期无 App 引荐下载"), 0, None)]})
 
-    # ── 收入：打赏 ──
-    purchases_now, _dp = _win(purchases, "purchases", start, end)
-    purchases_prev, _dp2 = _win(purchases, "purchases", p_start, p_end)
-    pro = round(sum(r.get("proceeds_usd") or 0 for r in purchases
-                    if start.isoformat() <= (r.get("date") or "") <= end.isoformat()), 2)
-    pro_p = round(sum(r.get("proceeds_usd") or 0 for r in purchases
-                      if p_start.isoformat() <= (r.get("date") or "") <= p_end.isoformat()), 2)
-    life_n = sum(r.get("purchases") or 0 for r in purchases)
-    life_usd = round(sum(r.get("proceeds_usd") or 0 for r in purchases), 2)
-    items = analytics.get("purchase_items") or []
-    if life_n:
-        product_counts = [f"{item['name']} × {item['purchases']}" for item in items[:4]]
-        sections.append({"title": t("iOS · In-app purchases", "收入（iOS 打赏）"), "source": "ios",
-                         "note": " · ".join(product_counts),
+    # Purchases are sparse. Compare periods only if the underlying report
+    # batches confirm every date, including days with a known zero.
+    purchase_days = analytics.get("purchases_complete_days")
+    if purchase_days is None:  # Legacy archives had no delivery metadata.
+        purchase_days = [r["date"] for r in purchases if r.get("date")]
+    delivered = [{"date": day, "value": True} for day in purchase_days]
+    purchase_coverage = coverage(delivered, "value")
+
+    def purchase_row(label, field, **options):
+        current, observed = _win(purchases, field, start, end)
+        previous, prev_observed = _win(purchases, field, p_start, p_end)
+        row = purchase_coverage.row(label, round(current, 2), round(previous, 2), **options)
+        if observed:
+            row["value"] = round(current, 2)
+        if prev_observed:
+            row["prev"] = round(previous, 2)
+        return row
+
+    purchase_count = purchase_row(t("Purchases", "本期笔数"), "purchases")
+    historical_purchases = [r for r in purchases if r.get("date", "") <= end.isoformat()]
+    if historical_purchases or purchase_coverage.current or purchase_coverage.previous:
+        sections.append({"title": t("iOS · Purchases", "iOS · 购买收入"), "source": "ios",
+                         "note": t("From App Store Connect purchase reports.", "来自 App Store Connect 购买报表。"),
                          "rows": [
-            _row(t("Purchases", "本期笔数"), purchases_now, purchases_prev),
-            _row(t("Proceeds", "本期到手"), pro, pro_p, unit=" USD", absolute_delta=True),
-            _row(t("Lifetime purchases", "累计笔数"), life_n, None),
-            _row(t("Lifetime proceeds", "累计到手"), life_usd, None, unit=" USD",
-                 note=t("After Apple's commission", "苹果分成后的实收")),
+            purchase_count,
+            purchase_row(t("Developer proceeds", "开发者收益"), "proceeds_usd", unit=" USD", absolute_delta=True),
+            _row(t("Purchases through this period", "截至本期期末的购买笔数"),
+                 sum(r.get("purchases") or 0 for r in historical_purchases), None),
+            _row(t("Proceeds through this period", "截至本期期末的开发者收益"),
+                 round(sum(r.get("proceeds_usd") or 0 for r in historical_purchases), 2), None, unit=" USD"),
         ]})
 
     # ── 口碑（评分快照差 + 本期新评论）──
@@ -643,7 +660,7 @@ def build_report(db: Session, app: App, cadence: str, period: str, *,
         "install_fail_n": fail_now,
         "worst_version": worst_hint,
         "referrer_top": (cur_ref[0] if cur_ref else None),
-        "purchases": (purchases_now, purchases_prev),
+        "purchases": purchase_coverage.pair(purchase_count["value"], purchase_count["prev"]),
         "new_ratings": new_ratings, "new_bad_reviews": new_bad,
         "play_new_bad_reviews": play_new_bad,
         "stars_delta": stars_row["delta_abs"],

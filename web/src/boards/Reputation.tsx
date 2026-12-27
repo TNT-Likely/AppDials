@@ -1,12 +1,43 @@
 import { t } from "../i18n";
+import { useState } from "react";
+import { get } from "../api";
+import type { PendingReview } from "../types";
 import { BarsH } from "../components/charts";
 import { Card, DataTable, KpiRow, SourceBanner } from "../components/ui";
 import { fmt, round, useMetrics } from "../data";
+
+const PAGE_SIZE = 20;
 
 export default function Reputation() {
   const d = useMetrics();
   const byCountry = d.ratings?.by_country?.[d.app?.key ?? ""] ?? {};
   const pending = d.reviews?.pending ?? [];
+  const [page, setPage] = useState({
+    offset: 0, items: pending, total: d.reviews?.pending_count ?? pending.length,
+  });
+  const [loading, setLoading] = useState(false);
+  const [pageError, setPageError] = useState("");
+
+  async function showPage(offset: number) {
+    if (loading) return;
+    const query = new URLSearchParams({ app: d.app.key ?? "", offset: String(offset), limit: String(PAGE_SIZE) });
+    setLoading(true);
+    setPageError("");
+    try {
+      const path = "/api/boards/reputation/pending";
+      let result = await get<{ items: PendingReview[]; total: number }>(`${path}?${query}`);
+      if (offset && !result.items.length) {
+        offset = 0;
+        query.set("offset", "0");
+        result = await get(`${path}?${query}`);
+      }
+      setPage({ offset, ...result });
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setLoading(false);
+    }
+  }
   const byRating = d.reviews?.by_rating ?? {};
   const g = d.ratings_global;
 
@@ -60,7 +91,7 @@ export default function Reputation() {
           {
             label: t("Awaiting reply", "待回复"),
             platform: "iOS",
-            value: pending.length,
+            value: page.total,
             note: d.reviews?.ignored
               ? t(`${d.reviews.ignored} ignored`, `另有 ${d.reviews.ignored} 条已忽略`)
               : t("3 stars or fewer", "3 星及以下"),
@@ -73,15 +104,15 @@ export default function Reputation() {
         source="ios"
         hint={t("Reviews with 3 stars or fewer that have yet to receive a reply.", "尚未收到开发者回复的 3 星及以下评论。")}
       >
-        {pending.length === 0 ? (
+        {page.items.length === 0 ? (
           <p className="empty">
             {d.reviews?.source === "api"
               ? t("No reviews awaiting a reply.", "暂无待回复的低星评论。")
               : t("Connect the App Store Connect API to sync reviews.", "配置 App Store Connect API 后自动同步评论。")}
           </p>
         ) : (
-          pending.map((r, i) => (
-            <div className="review" key={i}>
+          page.items.map((r, i) => (
+            <div className="review" key={r.id ?? i}>
               <div className="r-head">
                 <span className="stars">
                   {"★".repeat(r.rating ?? 0)}
@@ -96,6 +127,14 @@ export default function Reputation() {
             </div>
           ))
         )}
+        {pageError && <p className="alert critical" role="alert">{pageError}</p>}
+        {page.total > PAGE_SIZE && <div className="release-toolbar">
+          <button className="btn" disabled={loading || page.offset === 0}
+            onClick={() => void showPage(Math.max(0, page.offset - PAGE_SIZE))}>{t("Previous", "上一页")}</button>
+          <span aria-live="polite">{page.offset + 1}–{page.offset + page.items.length} / {page.total}</span>
+          <button className="btn" disabled={loading || page.offset + PAGE_SIZE >= page.total}
+            onClick={() => void showPage(page.offset + PAGE_SIZE)}>{t("Next", "下一页")}</button>
+        </div>}
       </Card>
 
       {g && g.top.length > 0 && (

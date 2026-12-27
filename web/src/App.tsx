@@ -30,6 +30,7 @@ import RunsPage from "./admin/RunsPage";
 import SubscriptionsPage from "./admin/SubscriptionsPage";
 import SystemPage from "./admin/SystemPage";
 import ReportsPage, { PublicReportShell, shareParamsFromHash } from "./reports/ReportsPage";
+import { DemoPage, FirstRun, SetupPage } from "./onboarding";
 
 interface BoardDef {
   path: string;
@@ -206,6 +207,10 @@ function DashboardNav({ groups, app, link, sidebar }: {
                 ))}
               </div>
             )}
+            <div className="nav-links onboarding-nav">
+              <Link to={app ? `/setup?app=${encodeURIComponent(app.key)}` : "/setup"}>{t("Connect an app", "接入应用")}</Link>
+              <Link to="/demo/overview">{t("Try demo", "体验演示")}</Link>
+            </div>
             <div className="nav-settings">
               <Link to="/admin/connections"><Icon name="settings" />{t("Settings", "管理")}</Link>
               <ThemeToggle />
@@ -239,15 +244,7 @@ function BoardData({ boardKey, app, children }: { boardKey: string; app: BoardAp
   }, [app, boardKey]);
 
   if (error?.status === 428) {
-    return (
-      <div className="alerts">
-        <div className="alert info">
-          <span className="txt">
-            {t("No data yet. Open ", "还没有数据。去")}<Link to="/admin/connections">{t("Settings", "管理控制台")}</Link>{t(" to connect a platform, link an app and run its collectors.", "配好平台连接 → 绑定应用 → 在采集器里点「立即运行」。")}
-          </span>
-        </div>
-      </div>
-    );
+    return <FirstRun appKey={app.key} />;
   }
   if (error) {
     return (
@@ -347,6 +344,8 @@ function DashboardShell() {
                 q.set("app", event.target.value);
                 q.delete("version");
                 q.delete("source");
+                q.delete("evidence");
+                q.delete("day");
                 q.delete("rt");
                 setParams(q);
               }}>
@@ -365,7 +364,7 @@ function DashboardShell() {
         {!sidebar && !primary && title && <h1 className="board-title">{group?.label && `${group.label} · `}{title}</h1>}
         {error && <div className="alert critical">{error}</div>}
         {!apps && !error && <p className="empty">{t("Loading apps…", "正在读取应用…")}</p>}
-        {apps?.length === 0 && <p className="empty">{t("Open ", "请先在")}<Link to="/admin/apps">{t("Settings", "管理控制台")}</Link>{t(" to add or enable an app.", "添加或启用应用。")}</p>}
+        {apps?.length === 0 && <FirstRun />}
         {app && apps && (
           <AppsContext value={apps}>
             <Routes>
@@ -446,6 +445,7 @@ function Gate() {
   return (
     <Routes>
       <Route path="/admin/*" element={<AdminShell />} />
+      <Route path="/setup" element={<SetupPage key={search} />} />
       <Route path="/*" element={<DashboardShell />} />
     </Routes>
   );
@@ -453,8 +453,11 @@ function Gate() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <HashRouter><Gate /></HashRouter>
-    </AuthProvider>
+    <HashRouter>
+      <Routes>
+        <Route path="/demo/*" element={<DemoPage />} />
+        <Route path="/*" element={<AuthProvider><Gate /></AuthProvider>} />
+      </Routes>
+    </HashRouter>
   );
 }

@@ -410,9 +410,11 @@ def test_build_report_end_to_end(db, report_app):
     assert ref[1]["prev"] is None, "上期没有的来源不该凭空造出 0"
 
     # 分别验证本期与累计内购收入
-    rows = {x["label"]: x for x in by_title["收入（iOS 打赏）"]["rows"]}
-    assert (rows["本期笔数"]["value"], rows["本期到手"]["value"]) == (2, 7.25)
-    assert (rows["累计笔数"]["value"], rows["累计到手"]["value"]) == (3, 9.75)
+    rows = {x["label"]: x for x in by_title["iOS · 购买收入"]["rows"]}
+    assert (rows["本期笔数"]["value"], rows["开发者收益"]["value"]) == (2, 7.25)
+    assert (rows["截至本期期末的购买笔数"]["value"], rows["截至本期期末的开发者收益"]["value"]) == (3, 9.75)
+    assert rows["本期笔数"]["delta_pct"] is None
+    assert rows["开发者收益"]["delta_abs"] is None
 
     # Android 评分归因：给最低分那个值，并把最高分放进注释做对照
     rows = {x["label"]: x for x in by_title["Android · 评分归因"]["rows"]}
@@ -456,12 +458,47 @@ def test_build_report_end_to_end(db, report_app):
     assert any("iOS downloads rose 30" in item["text"] for item in english["insights"])
     sections = {section["title"]: section for section in english["sections"]}
     assert sections["iOS · App referrals"]["rows"][0]["label"] == "WeChat"
-    assert "示例主题包" in sections["iOS · In-app purchases"]["note"]
+    assert sections["iOS · Purchases"]["rows"][1]["value"] == 7.25
     title, body = summary_text(english)
     assert title == "测试App · Weekly report 2026-W31"
     assert "Downloads 91 (↑30.0%)" in body and "Daily active devices 45" in body
     assert "Active devices 919" in body and "Installs 42" in body and "Play data is delayed" in body
     assert "Stars 125 (+15)" in body
+
+
+def test_purchase_report_compares_only_complete_periods(db, report_app):
+    from src.models import Series
+    from src.services.dashboard.insights import days_since
+    from src.services.report import build_report
+
+    series = db.query(Series).filter_by(key=f"apple:rpt:{APPLE_ID}:analytics_series").one()
+    days = days_since(date(2026, 7, 20), 14)
+    payload = json.loads(series.payload)
+    payload["purchases_daily"] = [
+        {"date": day, "purchases": 1, "proceeds_usd": 2} for day in days[:12]
+    ] + [{"date": "2026-08-03", "purchases": 10, "proceeds_usd": 20}]
+
+    def report_rows(covered_days):
+        series.payload = json.dumps({**payload, "purchases_complete_days": covered_days})
+        db.commit()
+        report = build_report(db, report_app, "weekly", "2026-W31", lang="en")
+        section = next(group for group in report["sections"] if group["title"] == "iOS · Purchases")
+        return {row["label"]: row for row in section["rows"]}
+
+    partial = report_rows(days[:12])
+    assert (partial["Purchases"]["value"], partial["Purchases"]["prev"]) == (5, 7)
+    assert partial["Developer proceeds"]["value"] == 10
+    assert partial["Purchases"]["coverage"] == "5/7 days"
+    assert partial["Purchases"]["delta_pct"] is partial["Developer proceeds"]["delta_abs"] is None
+    assert partial["Purchases through this period"]["value"] == 12
+
+    # Finalized days without rows contribute zero. Refunds still affect proceeds.
+    payload["purchases_daily"].append({"date": days[-1], "purchases": 0, "proceeds_usd": -2})
+    complete = report_rows(days)
+    assert complete["Purchases"]["coverage"] == ""
+    assert complete["Purchases"]["delta_pct"] == -28.6
+    assert complete["Developer proceeds"]["delta_abs"] == -6
+    assert complete["Proceeds through this period"]["value"] == 22
 
 
 def test_report_api_dual_auth(db, report_app):

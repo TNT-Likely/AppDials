@@ -229,7 +229,7 @@ def test_purchases_use_purchases_column_not_counts():
     out = parse_analytics_raw(read_rows)
     assert out["purchases_daily"][0] == {
         "date": "2025-01-01", "purchases": 2, "proceeds_usd": 7.25,
-        "sales_usd": 8.50, "paying_users": 2}
+        "sales_usd": 8.50}
     assert [i["name"] for i in out["purchase_items"]] == ["示例主题包", "示例图标包"]
     assert [p["name"] for p in out["purchase_methods"]] == ["Visa", "Alipay"]
 

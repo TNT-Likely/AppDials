@@ -149,6 +149,28 @@ export default function Acquisition() {
         </Card>
       )}
 
+      {d.purchases?.first_date && (
+        <Card
+          title={t("App Store purchases", "App Store 购买收入")}
+          source="ios"
+          hint={t("Developer proceeds from available App Store purchase reports.", "按已有的 App Store 购买报表汇总开发者收益。")}
+        >
+          <p className="hint">
+            {d.purchases.first_date} → {d.purchases.last_date} ·{" "}
+            {t("Purchases", "购买笔数")} <b>{fmt(d.purchases.lifetime_purchases)}</b> ·{" "}
+            {t("Developer proceeds", "开发者收益")} <b>{d.purchases.lifetime_proceeds_usd.toFixed(2)} USD</b>
+          </p>
+          {!!d.purchases.items.length && <DataTable
+            columns={[t("Product", "商品"), t("Purchases", "购买笔数"), t("Proceeds (USD)", "收益（USD）")]}
+            rows={d.purchases.items.map((item) => [item.name, fmt(item.purchases), item.proceeds_usd.toFixed(2)])}
+          />}
+          {!!d.purchases.methods.length && <DataTable
+            columns={[t("Payment method", "支付方式"), t("Purchases", "购买笔数")]}
+            rows={d.purchases.methods.map((method) => [method.name, fmt(method.purchases)])}
+          />}
+        </Card>
+      )}
+
       {webRef && main?.stars != null && (
         <Card title={t("Web referrals and GitHub", "网页引荐与 GitHub")}
           hint={t("Web referrals combine all websites. GitHub traffic is not attributed separately.",

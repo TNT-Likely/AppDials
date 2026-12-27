@@ -4,7 +4,7 @@
  * 改配色前先跑色板校验，不要凭眼睛调。
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { fmt } from "../data";
 import { isEnglish, t } from "../i18n";
 
@@ -38,9 +38,10 @@ export function regionLabel(name: string) {
 export function useWidth<T extends HTMLElement>(fallback = 820) {
   const ref = useRef<T>(null);
   const [width, setWidth] = useState(fallback);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
+    if (el.clientWidth > 0) setWidth(el.clientWidth);
     const ro = new ResizeObserver(([entry]) => {
       const w = Math.round(entry.contentRect.width);
       if (w > 0) setWidth(w);
@@ -97,7 +98,7 @@ export function Sparkline({ values, color = "var(--series-1)" }: { values: (numb
 
 export interface Point {
   x: string;
-  y: number;
+  y: number | null;
   label?: string;
   /** 估读值：图上画空心点，tooltip 里注明，不与实测值混为一谈 */
   estimated?: boolean;
@@ -140,7 +141,9 @@ export function AreaChart({
   const svgRef = useRef<SVGSVGElement>(null);
   const [hover, setHover] = useState<{ i: number; left: number; top: number } | null>(null);
 
-  if (!points.length)
+  const allY = [...points, ...(overlay?.points ?? [])].flatMap((point) =>
+    point.y == null ? [] : [point.y]);
+  if (!allY.length)
     return (
       <div className="chart" ref={wrapRef}>
         <p className="empty">{emptyText}</p>
@@ -149,7 +152,6 @@ export function AreaChart({
 
   const H = height;
   const pad = { t: 12, r: 14, b: 26, l: 46 };
-  const allY = [...points.map((p) => p.y), ...(overlay?.points ?? []).map((p) => p.y)];
   const dataMax = Math.max(...allY);
   const dataMin = Math.min(...allY);
   // 非零基时留出 15% 的余量，让曲线不贴边
@@ -170,7 +172,18 @@ export function AreaChart({
   const sy = (v: number) =>
     H - pad.b - ((v - min) / (top - min)) * (H - pad.t - pad.b);
 
-  const line = points.map((p, i) => `${i ? "L" : "M"}${sx(i)},${sy(p.y)}`).join("");
+  const segments: { from: number; to: number; path: string }[] = [];
+  points.forEach((point, i) => {
+    if (point.y == null) return;
+    const coordinates = `${sx(i)},${sy(point.y)}`;
+    const current = segments.at(-1);
+    if (current?.to === i - 1) {
+      current.path += `L${coordinates}`;
+      current.to = i;
+    } else {
+      segments.push({ from: i, to: i, path: `M${coordinates}` });
+    }
+  });
   const step = points.length <= 12 ? 1 : Math.ceil(points.length / 6);
   const ticks = [0, 1, 2, 3, 4].map((i) => min + ((top - min) * i) / 4);
 
@@ -188,10 +201,11 @@ export function AreaChart({
         best = i;
       }
     });
+    const value = points[best].y;
     setHover({
       i: best,
       left: Math.min(Math.max(sx(best) - 40, 0), Math.max(W - 150, 0)),
-      top: sy(points[best].y) - 42,
+      top: value == null ? pad.t : sy(value) - 42,
     });
   };
 
@@ -252,17 +266,23 @@ export function AreaChart({
           );
         })}
 
-        <path d={`${line}L${sx(points.length - 1)},${sy(min)}L${sx(0)},${sy(min)}Z`} fill={color} opacity={0.12} />
-        <path d={line} fill="none" stroke={color} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+        {segments.map(({ from, to, path }) => (
+          <g key={from}>
+            <path d={`${path}L${sx(to)},${sy(min)}L${sx(from)},${sy(min)}Z`} fill={color} opacity={0.12} />
+            <path d={path} fill="none" stroke={color} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+          </g>
+        ))}
 
         {overlay && overlay.points.length > 1 && (() => {
           // 按 label 对齐到主序列的 x 位置，两条线长度不同也能叠准
           const idx = new Map(points.map((p, i) => [p.label ?? p.x, i]));
           const seg = overlay.points
             .map((p) => ({ i: idx.get(p.label ?? p.x), y: p.y }))
-            .filter((s): s is { i: number; y: number } => s.i !== undefined);
+            .filter((s): s is { i: number; y: number | null } => s.i !== undefined)
+            .sort((a, b) => a.i - b.i);
           if (seg.length < 2) return null;
-          const d = seg.map((s, k) => `${k ? "L" : "M"}${sx(s.i)},${sy(s.y)}`).join("");
+          const d = seg.map((s, k) => s.y == null ? "" :
+            `${k && seg[k - 1].y != null && seg[k - 1].i === s.i - 1 ? "L" : "M"}${sx(s.i)},${sy(s.y)}`).join("");
           return (
             <path
               d={d}
@@ -292,15 +312,15 @@ export function AreaChart({
         )}
 
         {points.map((p, i) =>
-          p.estimated ? (
+          p.estimated && p.y != null ? (
             <circle key={`e${i}`} cx={sx(i)} cy={sy(p.y)} r={4} fill="var(--surface)" stroke={color} strokeWidth={2} />
           ) : null,
         )}
 
-        {hover && (
+        {hover && active && (
           <>
             <line x1={sx(hover.i)} x2={sx(hover.i)} y1={pad.t} y2={H - pad.b} stroke="var(--axis)" strokeWidth={1} />
-            <circle cx={sx(hover.i)} cy={sy(points[hover.i].y)} r={4.5} fill={color} stroke="var(--surface)" strokeWidth={2} />
+            {active.y != null && <circle cx={sx(hover.i)} cy={sy(active.y)} r={4.5} fill={color} stroke="var(--surface)" strokeWidth={2} />}
           </>
         )}
       </svg>
@@ -308,7 +328,7 @@ export function AreaChart({
       {active && hover && (
         <div className="tip" style={{ opacity: 1, left: hover.left, top: hover.top }}>
           <span className="k">{active.label || active.x}</span>{" "}
-          <span className="v">{yFmt(active.y)}</span>
+          <span className="v">{active.y == null ? t("No data", "无数据") : yFmt(active.y)}</span>
           {active.estimated && <span className="k">{t(" (estimate)", "（估读）")}</span>}
         </div>
       )}

@@ -10,7 +10,7 @@ import json
 
 from sqlalchemy.orm import Session
 
-from ...models import App, Connection, Series, Target
+from ...models import App, Connection, ReleaseWatch, Series, Target
 from ...services.credentials import credentials_for
 
 
@@ -50,6 +50,16 @@ class StateReader:
     def play_bucket_configured(self) -> bool:
         conn = self._conn_by_provider.get("play")
         return bool(conn and credentials_for(conn).get("PLAY_GCS_BUCKET"))
+
+    def release_watches(self) -> dict:
+        identifiers = {"ios": self.apple_id, "play": self.play_package}
+        return {(row.source, row.version): row
+                for row in self.db.query(ReleaseWatch).filter_by(app_id=self.app.id)
+                if row.external_id == identifiers.get(row.source)}
+
+    def rollout_dates(self) -> dict:
+        return {key: row.rollout_date.isoformat()
+                for key, row in self.release_watches().items() if row.rollout_date}
 
     # ── 状态读取 ──
     def _load(self, key: str, default):

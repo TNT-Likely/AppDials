@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import timedelta
 
-from .._http import PermissionDenied, http_get
+from .._http import PermissionDenied, http_get, today_utc
 from ..types import CollectContext, CollectorSpec, DataLine, Field, ProviderSpec, TestResult
 from . import collectors
-from .client import API, asc_headers
+from .client import API, asc_headers, paged
 
 CREDENTIAL_FIELDS = (
     Field("ASC_ISSUER_ID", "Issuer ID", type="text", required=True,
@@ -19,8 +20,7 @@ CREDENTIAL_FIELDS = (
     Field("ASC_KEY_ID", "Key ID", type="text", required=True,
           help="团队密钥列表里那一列"),
     Field("ASC_P8", "私钥 .p8 文件", type="file", required=True,
-          help="只能下载一次。密钥角色必须选「管理员」——「App 管理」读不了销售报告和 "
-               "Analytics（403），且角色生成后无法修改，选错只能重建"),
+          help="只能下载一次。读取报表需有相应权限；创建缺少的 Analytics 报表请求需要管理员角色"),
     Field("ASC_VENDOR_NUMBER", "Vendor Number", type="text", required=True,
           help="在「销售和趋势报告」页面上，形如「your name - 12345678」的数字部分。"
                "不是右上角账号名后那串（那是 Team/Provider ID，填进去报 PARAMETER_ERROR）"),
@@ -44,9 +44,10 @@ ERROR_HINTS = (
 def test_connection(ctx: CollectContext) -> TestResult:
     """最轻量的真实调用：列 App。顺带把账号下的 App 列出来给「发现」用。"""
     started = time.monotonic()
+    if ctx.external_id:
+        return _test_app(ctx, started)
     try:
-        payload = json.loads(http_get(
-            f"{API}/apps?fields[apps]=name,bundleId&limit=50", asc_headers(ctx)))
+        items = paged(ctx, f"{API}/apps?fields[apps]=name,bundleId")
     except PermissionDenied as exc:
         hint = PROVIDER.explain(str(exc)) or "403 权限不足"
         return TestResult(False, hint, int((time.monotonic() - started) * 1000))
@@ -54,9 +55,42 @@ def test_connection(ctx: CollectContext) -> TestResult:
         hint = PROVIDER.explain(str(exc)) or str(exc)[:300]
         return TestResult(False, hint, int((time.monotonic() - started) * 1000))
     apps = [{"id": a["id"], "name": a["attributes"].get("name"),
-             "bundle_id": a["attributes"].get("bundleId")} for a in payload.get("data", [])]
+             "bundle_id": a["attributes"].get("bundleId")} for a in items]
     return TestResult(True, f"连接成功，账号下 {len(apps)} 个 App",
                       int((time.monotonic() - started) * 1000), {"apps": apps})
+
+
+def _test_app(ctx: CollectContext, started: float) -> TestResult:
+    """Probe app access, Sales and Analytics independently without creating requests."""
+    app_id = ctx.external_id
+    try:
+        result = json.loads(http_get(f"{API}/apps/{app_id}?fields[apps]=name",
+                                     asc_headers(ctx), retries=1, timeout=20))
+        name = result["data"]["attributes"]["name"]
+    except (RuntimeError, KeyError, ValueError) as exc:
+        message = PROVIDER.explain(str(exc)) or "Check that the key can read this Apple App ID."
+        return TestResult(False, message, int((time.monotonic() - started) * 1000))
+    detail = {"name": name}
+    if not (ctx.cred.get("ASC_VENDOR_NUMBER") or "").isdigit():
+        detail["sales"] = "invalid_vendor"
+    else:
+        try:
+            day = today_utc() - timedelta(days=3)
+            raw = collectors._fetch_sales(ctx, "DAILY", day.isoformat())
+            detail["sales"] = "available" if raw is not None else "waiting"
+        except PermissionDenied:
+            detail["sales"] = "denied"
+        except RuntimeError as exc:
+            detail["sales"] = "invalid_vendor" if "PARAMETER_ERROR" in str(exc) else "unavailable"
+    try:
+        requests = paged(ctx, f"{API}/apps/{app_id}/analyticsReportRequests")
+        active = any(not item.get("attributes", {}).get("stoppedDueToInactivity") for item in requests)
+        detail["analytics"] = "readable" if active else "no_request"
+    except PermissionDenied:
+        detail["analytics"] = "denied"
+    except RuntimeError:
+        detail["analytics"] = "unavailable"
+    return TestResult(True, "App access verified.", int((time.monotonic() - started) * 1000), detail)
 
 
 COLLECTORS = (

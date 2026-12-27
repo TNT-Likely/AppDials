@@ -98,6 +98,15 @@ class TargetIn(BaseModel):
     config: dict = {}
 
 
+class TargetPatch(BaseModel):
+    enabled: bool | None = None
+    create_analytics_requests: bool | None = None
+
+
+class TargetCheckIn(BaseModel):
+    external_id: str
+
+
 class TargetOut(BaseModel):
     id: int
     connection_id: int
@@ -131,6 +140,17 @@ class AppOut(BaseModel):
     targets: list[TargetOut]
 
 
+class GuidedSetupIn(TargetIn):
+    app_id: int | None = None
+    app_key: str = Field("", max_length=120)
+    app_name: str = Field("", max_length=120)
+
+
+class GuidedSetupOut(BaseModel):
+    app: AppOut
+    target: TargetOut
+
+
 # ── collectors / runs ──
 class CollectorConfigOut(BaseModel):
     id: int
@@ -141,12 +161,15 @@ class CollectorConfigOut(BaseModel):
     cron: str | None
     effective_cron: str
     enabled: bool
+    last_run_id: int | None = None
     last_run_at: UtcDateTime | None
     # 调度器给的下次执行时间；采集器停用或调度器未运行（CLI 场景）时为 None
     next_run_at: UtcDateTime | None
     last_status: str | None
     last_fetched: int | None
     last_error: str | None
+    last_rebuild_status: str | None = None
+    last_stats: dict = {}
 
 
 class CollectorConfigPatch(BaseModel):

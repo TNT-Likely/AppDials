@@ -30,6 +30,8 @@ def main() -> int:
     p.add_argument("--provider", choices=["apple", "play", "github"])
     p.add_argument("--collector")
     sub.add_parser("rebuild", help="Rebuild dashboards from stored reports")
+    replay = sub.add_parser("replay-apple", help="Reparse saved Apple Analytics reports offline")
+    replay.add_argument("--app", help="Only reparse the app with this key")
     p = sub.add_parser("import-legacy", help="Import a legacy file-based installation")
     p.add_argument("--from", dest="src", default=None)
     p = sub.add_parser("verify-migration", help="Compare a migrated app with a legacy dashboard file")
@@ -68,6 +70,38 @@ def main() -> int:
         print(f"Import complete. {report}")
         return 0
 
+    if args.cmd == "replay-apple":
+        from src.bootstrap import ensure_db, ensure_master_key, load_dotenv_min, reconcile_collectors
+
+        load_dotenv_min()
+        ensure_master_key()
+        from src.database import SessionLocal
+        from src.models import App, CollectorConfig, Run, Target
+        from src.services.runner import execute
+
+        ensure_db()
+        reconcile_collectors()
+        with SessionLocal() as db:
+            queries = (db.query(CollectorConfig.id).join(Target, CollectorConfig.target_id == Target.id)
+                       .join(App, Target.app_id == App.id).filter(CollectorConfig.collector_key == "apple.analytics"))
+            if args.app:
+                queries = queries.filter(App.key == args.app)
+            ids = [row.id for row in queries]
+        failed = False
+        replayed = False
+        for config_id in ids:
+            run_id = execute(config_id, "replay", offline_replay=True)
+            with SessionLocal() as db:
+                run = db.get(Run, run_id)
+                print(f"Replay #{run.id}: {run.status} (dashboard {run.rebuild_status or 'unchanged'})")
+                if run.error:
+                    print(f"  {run.error}")
+                replayed |= run.status == "ok" and run.rebuild_status == "ok"
+                failed |= run.status == "failed" or run.rebuild_status == "failed"
+        if not ids:
+            print("No matching Apple Analytics configuration.")
+        return int(failed or (bool(args.app) and not replayed))
+
     bootstrap_all()
 
     if args.cmd == "serve":
@@ -85,11 +119,11 @@ def main() -> int:
         with SessionLocal() as db:
             for rid in run_ids:
                 run = db.get(Run, rid)
-                mark = {"ok": "✔", "failed": "✘", "skipped": "⊘"}.get(run.status, "?")
+                mark = {"ok": "✔", "partial": "⚠", "failed": "✘", "skipped": "⊘"}.get(run.status, "?")
                 print(f"  {mark} {run.collector_key:<22} {run.status:<8} "
                       f"Fetched {run.fetched} · Skipped {run.skipped}"
                       + (f" · {run.error}" if run.error else ""))
-                failed += run.status == "failed"
+                failed += run.status in ("failed", "partial")
         return 1 if failed else 0
 
     if args.cmd == "rebuild":
