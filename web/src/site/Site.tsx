@@ -30,7 +30,7 @@ function Frame({ title, children }: { title: string; children: ReactNode }) {
       </header>
       {children}
       <footer className="ad-bar">
-        <a href={repo + "/releases/tag/v0.9.0"}>AppDials 0.9.0</a>
+        <a href={repo + "/releases/tag/v" + __APP_VERSION__}>AppDials {__APP_VERSION__}</a>
         <a href={repo + "/blob/main/LICENSE"}>AGPL-3.0-only</a>
         <a href={repo}>GitHub</a>
         <Link to="/guide">{guideTitle}</Link>
@@ -62,7 +62,7 @@ const examples = [
 
 const tools = [
   ["inbox", t("Review inbox", "评论收件箱"), t("Find reviews from a release and record the version that fixed each issue.", "筛选某个版本的评论，记录每个问题在哪一版修复。")],
-  ["recap", t("Monthly & yearly recaps", "月度与年度成绩单"), t("Turn a month or year of progress into an image you can share.", "把一个月或一年的应用表现做成图片，分享给关注你的人。")],
+  ["import", t("Monthly & yearly recaps", "月度与年度成绩单"), t("Drop in a store report, hide any private details and download a PNG.", "拖入商店报表，选择要隐藏的信息，下载高清 PNG 图片。")],
   ["profile", t("Public profile", "公开主页"), t("Choose the metrics you want to publish on your app’s page.", "挑选愿意公开的指标，展示在应用主页上。")],
 ];
 
@@ -71,14 +71,16 @@ export default function Site() {
     <Frame title={t("AppDials — Self-hosted analytics for indie developers", "AppDials · 独立开发者的自托管应用看板")}>
       <main>
         <section className="ad-hero">
-          <Link className="ad-news" to="/guide?section=new">{t("New in 0.9.0", "0.9.0 新功能")} <Icon name="next" size={14} /></Link>
+          <Link className="ad-news" to="/guide?section=new">{t(`New in ${__APP_VERSION__}`, `${__APP_VERSION__} 新功能`)} <Icon name="next" size={14} /></Link>
           <h1>{t("Your apps, ", "你的应用，")}<span>{t("at a glance.", "一目了然。")}</span></h1>
           <p>{t("A self-hosted dashboard for indie developers. Bring App Store and Google Play reports together with GitHub activity. No SDK required.",
             "为独立开发者打造的自托管看板。汇集 App Store、Google Play 和 GitHub 数据，追踪下载、收入和评论，无需集成 SDK。")}</p>
           <div className="ad-actions">
-            <Link className="ad-button" to="/demo/overview">{t("Try live demo", "体验在线演示")} <Icon name="open" /></Link>
+            <Link className="ad-button" to="/demo/import">{t("Create a yearly recap", "生成年度成绩单")} <Icon name="next" /></Link>
             <Link className="ad-button ad-secondary" to="/guide?section=docker">{t("Install with Docker", "用 Docker 部署")}</Link>
           </div>
+          <p className="ad-recap-note">{t("Recaps are free. No account or server needed. Your store reports stay in your browser.",
+            "免费生成成绩单，无需注册或部署。商店报表仅在本机浏览器中处理。")}</p>
           <figure>
             <Link to="/demo/overview">
               <img src={screenshot("overview")} width="2160" height="1440" fetchPriority="high"
@@ -114,7 +116,7 @@ export default function Site() {
             "在浏览器中查看本地报表，或连接平台账号定时更新。AppDials 加密保存凭据，数据库和原始报表都存放在自己的磁盘上。")}</p>
           <div className="ad-actions">
             <Link className="ad-button" to="/guide?section=docker">{t("Get started", "开始部署")}</Link>
-            <Link to="/demo/import">{t("Explore report import", "体验报表导入")} →</Link>
+            <Link to="/demo/import">{t("Import a local report", "导入本地报表")} →</Link>
           </div>
         </section>
       </main>

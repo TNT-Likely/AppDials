@@ -9,6 +9,8 @@
 
 新版本上线后，下载量、转化率和崩溃次数有什么变化？AppDials 把应用商店报表和 GitHub 数据汇集到自己的服务器上，接入平台账号即可使用，应用里无需集成 SDK。
 
+**[免费生成年度应用成绩单](https://tnt-likely.github.io/AppDials/#/demo/import)**。可以用自己的商店报表，也可以先试样例。无需注册或部署，文件仅在本机浏览器中处理。
+
 [![AppDials 中文总览，展示下载趋势、获客来源、版本复盘和各渠道下载量](docs/images/overview-zh.png)](docs/images/overview-zh.png)
 
 *演示应用 Orbit Notes 为虚构应用，图中使用 220 天合成数据。* [观看操作动图](docs/images/demo.gif)
@@ -17,7 +19,9 @@
 
 打开[在线演示](https://tnt-likely.github.io/AppDials/#/demo/overview)，可以免登录切换四款示例应用，查看每次发版前后的趋势。「获客洞察」会标出下载或安装变化最大的一天。遇到迟报或缺失日期时，点进「数据健康」核对两个周期的覆盖情况。
 
-手上已有报表？打开[导入本地报表](https://tnt-likely.github.io/AppDials/#/demo/import)，拖入 Apple 销售日报（TSV、TXT 或 gzip）或 Google Play 安装概览（CSV），每批解压后最多 16 MB。也可以先试用并下载样例。选择应用，核对新增、重复和有变化的日期，再决定是否保存。
+1. 打开[本地导入](https://tnt-likely.github.io/AppDials/#/demo/import)，拖入 Apple 销售日报（TSV、TXT 或 gzip）或 Google Play 安装概览（CSV），每批解压后最多 16 MB。
+2. 选好应用，点击**生成成绩单**。预览只统计本次文件。要合并历史数据，先核对重叠日期，保存当前应用，再从已保存的报表生成。
+3. 检查统计日期和覆盖天数，按需隐藏应用名称或具体数值，下载 PNG 并复制配套文案。导出图片无需保存报表。
 
 文件在浏览器中解析。保存后，当前浏览器会保留应用名称、标识和每日汇总。演示站和自托管看板分别保存这些数据，清除网站数据会删除对应的本地记录。请保留原件。需要自动采集时，按[使用指南](https://tnt-likely.github.io/AppDials/#/guide)部署并连接账号。
 
@@ -30,7 +34,7 @@
 ```yaml
 services:
   appdials:
-    image: ghcr.io/tnt-likely/appdials:0.9.0
+    image: ghcr.io/tnt-likely/appdials:0.9.1
     ports:
       - "${APPDIALS_BIND:-127.0.0.1}:${APPDIALS_PORT:-8080}:8080"
     environment:
@@ -48,12 +52,12 @@ docker compose up -d
 docker compose logs appdials
 ```
 
-同一个镜像也发布在 Docker Hub：`sunxiao0721/appdials:0.9.0`。服务器访问 Docker Hub 更方便时，把 `image` 一行换成它即可。每个[版本](https://github.com/TNT-Likely/AppDials/releases/latest)的发布页也会附带固定版本的 `compose.yml`。
+同一个镜像也发布在 Docker Hub：`sunxiao0721/appdials:0.9.1`。服务器访问 Docker Hub 更方便时，把 `image` 一行换成它即可。每个[版本](https://github.com/TNT-Likely/AppDials/releases/latest)的发布页也会附带固定版本的 `compose.yml`。
 
 不用 Compose 时：
 
 ```sh
-docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.9.0
+docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.9.1
 ```
 
 ### 一键部署
@@ -96,7 +100,11 @@ docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appd
 
 ## 分享成绩单和公开主页
 
-用[成绩单](https://tnt-likely.github.io/AppDials/#/demo/recap)制作月度、年度、版本、里程碑、开源项目或全部应用的回顾。选择主指标、语言和图片比例，可以隐藏具体数值，单独决定是否展示 iOS 收益。预览后下载 PNG 并复制分享文案。
+[![使用样例商店报表生成的 Orbit Notes 年度回顾](docs/images/recap-zh.png)](https://tnt-likely.github.io/AppDials/#/demo/import)
+
+[本地成绩单](https://tnt-likely.github.io/AppDials/#/demo/import)支持年度、月度和里程碑。图片标注实际报表起止日期，缺报处留空，活跃设备取最近一次上报的数量。可选择中英文和四种图片比例。
+
+[看板成绩单](https://tnt-likely.github.io/AppDials/#/demo/recap)还可以回顾某次发版、开源项目或名下全部应用。若要展示 iOS 收益，请在自托管实例接入 App Store Connect，再在生成时勾选收益。
 
 希望读者持续关注应用进展时，可以先[预览公开主页](https://tnt-likely.github.io/AppDials/#/demo/profile)。在自托管实例里勾选要公开的指标和近期版本，检查访客视图后发布。持有链接的人可以看到所选数据及后续更新。复制动态徽章的 Markdown 即可放进项目 README，服务器需能被外网访问。撤销发布会停用主页和徽章，第三方缓存可能暂时保留旧图。
 

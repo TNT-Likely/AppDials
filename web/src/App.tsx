@@ -419,8 +419,14 @@ function DashboardShell() {
         {error && <div className="alert critical">{error}</div>}
         {!apps && !error && <p className="empty">{t("Loading apps…", "正在读取应用…")}</p>}
         {demo && <div className="demo-notice">
-          <span>{t("Live demo · Fictional apps", "在线演示 · 虚构应用")}</span>
-          <a href={site ? "#/guide?section=docker" : "#/setup"}>{t("Get started", "开始使用")} →</a>
+          <span>{location.pathname === "/import"
+            ? t("Local reports · No uploads", "本地报表 · 文件不会上传")
+            : t("Live demo · Fictional apps", "在线演示 · 虚构应用")}</span>
+          {location.pathname === "/recap"
+            ? <Link to="/import">{t("Use your own report", "用自己的报表生成")} →</Link>
+            : location.pathname === "/import" && site
+            ? <a href="#/guide?section=import">{t("Report guide", "导入指南")} →</a>
+            : <a href={site ? "#/guide?section=docker" : "#/setup"}>{t("Get started", "开始使用")} →</a>}
           <a href="#/">{t("Exit demo", "退出演示")}</a>
         </div>}
         {location.pathname === "/import" && <ImportPage demo={demo} />}

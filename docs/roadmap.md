@@ -2,7 +2,7 @@
 
 English · [简体中文](roadmap.zh-CN.md) · [Project overview](../README.md)
 
-**Updated December 27, 2026 · AppDials 0.9.0**
+**Updated December 27, 2026 · AppDials 0.9.1**
 
 ## What should a developer be able to decide?
 
@@ -14,8 +14,13 @@ English · [简体中文](roadmap.zh-CN.md) · [Project overview](../README.md)
 | 0.7.0 | Compare apps over a common week and receive a daily brief |
 | 0.8.0 | Investigate revenue and acquisition, triage reviews, repair missing data, export rows and control report access |
 | 0.9.0 | Try the dashboard online, import reports locally, investigate acquisition changes and share recaps, profiles and badges |
+| 0.9.1 | Create a yearly, monthly or milestone recap straight from local store reports |
 | 0.9.x · Candidate | Tune alerts by app and extend coverage using verified store samples |
 | 1.0 · Candidate | Verify upgrades, recovery and sustained operation across both supported architectures |
+
+## 0.9.1 · From a store file to a shareable image
+
+[Choose a report or sample](https://tnt-likely.github.io/AppDials/#/demo/import) and export a bilingual recap without signing in or saving the file. The preview and saved history stay separate until you choose to merge them. Cards show the actual dates, skip missing days and use the last observed active device count. [Coverage and comparison tests](../web/src/recap/local.test.mjs)
 
 ## 0.9.0 · From a first chart to a public update
 

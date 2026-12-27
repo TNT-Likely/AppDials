@@ -28,6 +28,7 @@
 .recap-actions .primary svg { transform: rotate(180deg); }
 .recap-preview p, .recap-editor p { color: var(--ink-3); font-size: 12px; margin: 0; }
 .recap p[role="alert"] { color: var(--critical); }
+.recap-feedback a { color: var(--accent); }
 .recap-preview textarea {
   font: inherit; resize: vertical; font-size: 13px; width: 100%; border-radius: 10px;
   background: var(--surface-sunk); color: var(--ink); border: 1px solid var(--rule-strong); padding: 10px;
@@ -36,6 +37,7 @@
 .recap-editor h2 { margin: 0; }
 .recap-editor h2:not(:first-child) { border-top: 1px solid var(--rule); padding-top: 17px; margin-top: 4px; }
 .recap-editor > label { display: flex; align-items: center; cursor: pointer; gap: 9px; font-size: 13px; }
+.recap-editor > .recap-alias { display: grid; gap: 5px; color: var(--ink-3); font-size: 12px; cursor: text; }
 .recap-buttons, .recap-style { display: flex; align-items: center; gap: 6px; }
 .recap-buttons { background: var(--surface-sunk); border-radius: 99px; padding: 4px; }
 .recap-buttons button, .recap-style button {
@@ -75,6 +77,7 @@
   .recap-toolbar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
   .recap-dates { grid-column: 1 / -1; justify-content: space-between; }
   .recap-dates .ui-date { flex: 1; }
+  .recap-metric:nth-child(odd) { grid-column: 1 / -1; }
   .recap-toolbar .ui-field { padding: 5px 8px; gap: 3px; font-size: 12px; }
   .recap-preview { gap: 9px; }
   .recap-stage { padding: 8px; }
