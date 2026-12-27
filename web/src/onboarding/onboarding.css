@@ -1,9 +1,8 @@
 .onboarding-wrap { max-width: 880px; margin-inline: auto; }
-.onboarding-demo { max-width: 1320px; margin-inline: auto; }
 .onboarding-nav { flex-wrap: wrap; row-gap: 6px; }
 .onboarding-nav a:hover, .login-demo:hover { color: var(--accent); }
 .login-demo { display: block; text-align: center; margin: 12px 0 3px; font-size: 13px; }
-.onboarding-header, .onboarding-demo-title, .onboarding-demo-toolbar {
+.onboarding-header {
   display: flex;
   flex-wrap: wrap;
   gap: 14px;
@@ -16,22 +15,6 @@
   margin-bottom: 24px;
 }
 .onboarding-header .brand { text-decoration: none; }
-.onboarding-demo-title { margin-bottom: 15px; }
-.onboarding-demo-toolbar { margin-bottom: 14px; }
-.onboarding-demo-toolbar .primary-nav {
-  flex-direction: row;
-  flex-wrap: wrap;
-  gap: 3px;
-  padding: 4px;
-  border-radius: 99px;
-  background: var(--surface);
-}
-.onboarding-demo-toolbar .primary-nav a {
-  padding: 7px 13px;
-  text-decoration: none;
-  color: inherit;
-}
-.onboarding-demo-toolbar .primary-nav a.active { color: var(--paper); }
 .onboarding-heading h1 { margin: 0 0 6px; font-size: clamp(27px, 5vw, 36px); letter-spacing: -.04em; }
 .onboarding-heading p, .onboarding-first > p { margin: 0; color: var(--ink-3); }
 .onboarding-main { display: grid; gap: 14px; }
@@ -45,7 +28,7 @@
 .onboarding-step .admin-field input[type="checkbox"] { width: auto; }
 .onboarding-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 12px; }
 .onboarding-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.onboarding-actions .btn, .onboarding-demo-title .btn { text-decoration: none; }
+.onboarding-actions .btn { text-decoration: none; }
 .onboarding-first .onboarding-actions { margin-top: 16px; }
 .onboarding-checks, .onboarding-jobs { padding: 0; margin: 12px 0 0; list-style: none; }
 .onboarding-checks li { color: var(--ink-2); padding-block: 4px; }
@@ -59,7 +42,4 @@
 @media (max-width: 480px) {
   .onboarding-header { gap: 8px; margin-bottom: 14px; }
   .onboarding-header .btn { padding-inline: 8px; }
-  .onboarding-demo-toolbar .primary-nav { font-size: 12px; }
-  .onboarding-demo-toolbar .primary-nav a { gap: 5px; padding-inline: 7px; }
-  .onboarding-demo-toolbar .primary-nav svg { width: 15px; }
 }

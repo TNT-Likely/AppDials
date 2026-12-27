@@ -1,0 +1,86 @@
+.recap { container: recap / inline-size; }
+.recap-toolbar, .recap-dates, .recap-actions, .recap-upload, .recap-swatches {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 9px;
+}
+.recap-toolbar { margin: 0 0 var(--gap); }
+.recap-toolbar .ui-select:first-child .ui-field { font-weight: 650; }
+.recap-toolbar .ui-field { border-radius: 12px; }
+.recap-dates { gap: 5px; color: var(--ink-3); }
+.recap-grid {
+  display: grid; align-items: start; gap: var(--gap);
+  grid-template-columns: minmax(0, 1fr) clamp(290px, 30%, 342px);
+}
+.recap-grid > section.card { min-width: 0; margin: 0; }
+.recap-preview { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.recap-preview .empty, .recap-preview > [role="alert"] { padding: 18% 18px; text-align: center; }
+.recap-stage {
+  display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; min-width: 0;
+  border-radius: 13px; background-color: var(--surface-sunk);
+  background-image: radial-gradient(var(--rule-strong) .8px, transparent .9px);
+  background-size: 15px 15px; padding: clamp(20px, 3cqw, 45px);
+}
+.recap-stage canvas {
+  display: block; width: 100%; min-width: 0; height: auto; border-radius: 6px;
+  box-shadow: 0 3px 5px -3px #16152620, 0 15px 34px -9px #1615262b;
+}
+.recap-actions small { margin-right: auto; color: var(--ink-3); font-size: 12px; }
+.recap .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.recap-actions .primary svg { transform: rotate(180deg); }
+.recap-preview p, .recap-editor p { color: var(--ink-3); font-size: 12px; margin: 0; }
+.recap p[role="alert"] { color: var(--critical); }
+.recap-preview textarea {
+  font: inherit; resize: vertical; font-size: 13px; width: 100%; border-radius: 10px;
+  background: var(--surface-sunk); color: var(--ink); border: 1px solid var(--rule-strong); padding: 10px;
+}
+.recap-editor { display: grid; gap: 14px; }
+.recap-editor h2 { margin: 0; }
+.recap-editor h2:not(:first-child) { border-top: 1px solid var(--rule); padding-top: 17px; margin-top: 4px; }
+.recap-editor > label { display: flex; align-items: center; cursor: pointer; gap: 9px; font-size: 13px; }
+.recap-buttons, .recap-style { display: flex; align-items: center; gap: 6px; }
+.recap-buttons { background: var(--surface-sunk); border-radius: 99px; padding: 4px; }
+.recap-buttons button, .recap-style button {
+  flex: 1; padding: 0; min-width: 0; border: none; background: none;
+  color: var(--ink-3); font-size: 12.5px; font-weight: 520; border-radius: 10px;
+}
+.recap-buttons button { padding: 7px 3px; border-radius: 99px; }
+.recap-buttons button[aria-pressed="true"] { background: var(--ink); color: var(--surface); }
+.recap-buttons button[aria-pressed="false"]:hover, .recap-style button:hover,
+.recap-style button[aria-pressed="true"] { color: var(--ink); }
+.recap-style button span { display: block; border-radius: 9px; height: 48px; margin: 3px 3px 7px; overflow: hidden; }
+.recap-style .light { background: #fff; box-shadow: inset 0 0 0 1px #191e371c; }
+.recap-style .dark { background: #141621; }
+.recap-style .gradient { background: linear-gradient(125deg, #fff 10%, color-mix(in srgb, currentColor 29%, white)); }
+.recap-style button span::before, .recap-style button span::after {
+  content: ""; height: 6px; width: 48%; display: block;
+  margin: 15px 0 0 15%; background: #141621; border-radius: 4px;
+}
+.recap-style .dark::before { background: white; }
+.recap-style button span::after { width: 28%; margin-top: 5px; background: currentColor; height: 4px; }
+.recap-style button[aria-pressed="true"] span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.recap-swatches { flex-wrap: nowrap; justify-content: space-between; gap: 8px; }
+.recap-swatches button { flex: 0 1 21px; height: auto; aspect-ratio: 1; border: none; border-radius: 100%; padding: 0; }
+.recap-swatches button[aria-pressed="true"] { outline: 1.5px solid var(--ink); outline-offset: 2px; }
+.recap-swatches input { padding: 3px 6px; width: 77px; font-size: 12px; min-height: 31px; margin-left: 3px; text-align: center; }
+.recap-upload label { cursor: pointer; position: relative; overflow: hidden; }
+.recap-upload label:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.recap-upload input { cursor: pointer; position: absolute; inset: 0; opacity: 0; width: 100%; }
+@container recap (max-width: 780px) {
+  .recap-grid { grid-template-columns: minmax(0, 1fr); }
+  .recap-editor { gap: 13px; }
+  .recap-swatches { justify-content: start; gap: 11px; }
+  .recap-swatches input { margin-left: auto; }
+  .recap-stage { padding: 15px; }
+}
+@container recap (max-width: 510px) {
+  .recap-toolbar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  .recap-dates { grid-column: 1 / -1; justify-content: space-between; }
+  .recap-dates .ui-date { flex: 1; }
+  .recap-toolbar .ui-field { padding: 5px 8px; gap: 3px; font-size: 12px; }
+  .recap-preview { gap: 9px; }
+  .recap-stage { padding: 8px; }
+  .recap-actions { gap: 6px; }
+  .recap-actions small { width: 100%; }
+  .recap-actions .btn { flex: auto; padding: 9px 5px; font-size: 12px; gap: 4px; }
+  .recap-buttons button { padding-block: 9px; }
+  .recap-swatches { gap: 8px; }
+}

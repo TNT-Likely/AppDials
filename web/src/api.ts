@@ -1,3 +1,4 @@
+import { demo, site } from "./demo/mode";
 import { t, displayText } from "./i18n";
 /**
  * API 访问层。cookie 鉴权（same-origin），统一解析后端的 error envelope。
@@ -18,6 +19,10 @@ export function setUnauthorizedHandler(fn: () => void) {
 }
 
 export async function api<T = unknown>(path: string, init?: RequestInit): Promise<T> {
+  if (demo || site) {
+    const { sampleRequest } = await import("./demo/sample");
+    return await sampleRequest(path, init) as T;
+  }
   const res = await fetch(path, {
     credentials: "same-origin",
     headers: init?.body ? { "Content-Type": "application/json" } : undefined,

@@ -1,0 +1,35 @@
+.insight-quiet {
+  color: var(--ink-2);
+  font-size: 13px;
+  margin: 0 0 var(--gap);
+  line-height: 1.55;
+}
+
+.insights .panel-heading {
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+
+.insight-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  padding-top: 10px;
+  font-size: 13px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.insight-row + .insight-row {
+  margin-top: 10px;
+  border-top: 1px solid var(--rule);
+}
+
+.insight-row > div { flex: 1 1 380px; min-width: 0; }
+.insight-row strong { font-weight: 600; color: var(--ink); }
+.insight-row p { margin: 2px 0 0; color: var(--ink-2); }
+.insight-row a { color: var(--accent); text-decoration: none; }
+.insight-row a:hover { text-decoration: underline; }

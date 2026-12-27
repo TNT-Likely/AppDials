@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { demo } from "../demo/mode";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, del, post, put } from "../api";
 import { changePercent, ComparisonChart, Delta } from "./ComparisonChart";
@@ -290,11 +291,10 @@ function CoverageValue({ window, count, days, metric, unit }: {
   </span>;
 }
 
-export function ReleaseObservation({ app, selected, nextVersion, demoObservation }: {
+export function ReleaseObservation({ app, selected, nextVersion }: {
   app: string;
   selected: Retrospective;
   nextVersion: (version: string) => void;
-  demoObservation?: (release: Retrospective, days: number) => Observation;
 }) {
   const [params, setParams] = useSearchParams();
   const requested = Number(params.get("window") ?? params.get("days"));
@@ -305,18 +305,16 @@ export function ReleaseObservation({ app, selected, nextVersion, demoObservation
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<{ path: string; data?: Observation; error?: string }>();
   const refresh = () => setRevision(i => i + 1);
-  const sample = useMemo(() => demoObservation?.(selected, horizon), [demoObservation, selected, horizon]);
   useEffect(() => {
-    if (demoObservation) return;
     const controller = new AbortController();
     api<Observation>(path, { signal: controller.signal }).then(
       data => { if (!controller.signal.aborted) setResult({ path, data }); },
       error => { if (!controller.signal.aborted) setResult({ path, error: errorText(error) }); },
     );
     return () => controller.abort();
-  }, [path, revision, demoObservation]);
+  }, [path, revision]);
   const current = result?.path === path ? result : undefined;
-  const data = sample ?? current?.data;
+  const data = current?.data;
   const evidenceParam = params.get("evidence");
   const view = ["acquisition", "crashes", "reviews", "daily"].includes(evidenceParam ?? "") ? evidenceParam : null;
   const focusDay = params.get("day");
@@ -350,7 +348,7 @@ export function ReleaseObservation({ app, selected, nextVersion, demoObservation
       <button className="btn" onClick={refresh}>{t("Retry", "重试")}</button></div>;
   } else if (data) {
     content = <ObservationResults data={data} selection={selection} horizon={horizon} focusedDay={focusDay}
-      nextVersion={nextVersion} refresh={refresh} focus={focus} readOnly={!!sample} />;
+      nextVersion={nextVersion} refresh={refresh} focus={focus} readOnly={demo} />;
   } else {
     content = <p className="empty" role="status">{t("Loading release evidence…", "正在载入发版数据…")}</p>;
   }

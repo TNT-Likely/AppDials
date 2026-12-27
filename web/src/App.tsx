@@ -1,3 +1,4 @@
+import { demo, site } from "./demo/mode";
 import { t, LanguageSwitch, SourceLink } from "./i18n";
 import { lazy, Suspense, useEffect, useReducer, useRef, useState, type ReactElement } from "react";
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useSearchParams } from "react-router-dom";
@@ -26,6 +27,15 @@ import Health from "./boards/Health";
 import PortfolioPage, { PortfolioStatus } from "./portfolio/PortfolioPage";
 import type { Portfolio } from "./portfolio/types";
 import { FirstRun, SetupPage } from "./onboarding/SetupPage";
+
+const RecapPage = lazy(() => import("./recap/RecapPage"));
+const ProfilesPage = lazy(() => import("./profiles/ProfilesPage"));
+const ImportPage = lazy(() => import("./importer/ImportPage"));
+const tools = [
+  { path: "/recap", name: t("Growth recap", "增长成绩单"), icon: "reports" },
+  { path: "/profile", name: t("Public profile", "公开主页"), icon: "open" },
+  { path: "/import", name: t("Local import", "本地导入"), icon: "apps" },
+] as const;
 
 const Acquisition = lazy(() => import("./boards/Acquisition"));
 const Revenue = lazy(() => import("./boards/Revenue"));
@@ -111,7 +121,7 @@ function ThemeToggle() {
 
 const PORTFOLIO = "/portfolio";
 const INBOX = "/inbox";
-const isGlobal = (path: string) => path === PORTFOLIO || path === INBOX;
+const isGlobal = (path: string) => path === PORTFOLIO || path === INBOX || path === "/import";
 const mainLinks = [
   { path: PORTFOLIO, name: t("All apps", "全部应用"), icon: "apps" },
   { path: "/overview", name: t("Overview", "数据总览"), icon: "overview" },
@@ -123,6 +133,12 @@ const mainLinks = [
 const primaryLinks = (allApps: boolean) =>
   allApps ? mainLinks : mainLinks.filter(item => item.path !== PORTFOLIO);
 
+function LogoutButton() {
+  const { logout } = useAuth();
+  const label = t("Sign out", "退出登录");
+  return <button className="icon-btn" title={label} aria-label={label} onClick={logout}><Icon name="logout" /></button>;
+}
+
 function DashboardNav({ groups, app, link, home, sidebar, allApps }: {
   groups: GroupDef[];
   app?: BoardApp;
@@ -132,7 +148,6 @@ function DashboardNav({ groups, app, link, home, sidebar, allApps }: {
   allApps: boolean;
 }) {
   const { pathname } = useLocation();
-  const { logout } = useAuth();
   const [opened, setOpened] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -191,6 +206,11 @@ function DashboardNav({ groups, app, link, home, sidebar, allApps }: {
             <nav className="source-nav" aria-label={t("Browse by platform", "按来源查看")} onClick={event => {
               if ((event.target as Element).closest("a")) setOpened(false);
             }}>
+              {tools.filter(item => app || item.path === "/import").map(item =>
+                <NavLink key={item.path} to={isGlobal(item.path) ? item.path : link(item.path)}>
+                  <Icon name={item.icon} />{item.name}
+                </NavLink>
+              )}
               {groups.filter(g => g.src).map(group => {
                 const active = group.boards.some(b => b.path === pathname);
                 const source = <><i className={`g-dot ${group.src}`} />{group.label}</>;
@@ -224,14 +244,17 @@ function DashboardNav({ groups, app, link, home, sidebar, allApps }: {
                 ))}
               </div>
             )}
-            <div className="nav-links onboarding-nav">
+            {demo ? <div className="nav-links onboarding-nav">
+              <a href={site ? "#/guide?section=docker" : "#/setup"}>{t("Connect your app", "接入你的应用")} ↗</a>
+            </div> : <div className="nav-links onboarding-nav">
               <Link to={app ? `/setup?app=${encodeURIComponent(app.key)}` : "/setup"}>{t("Connect an app", "接入应用")}</Link>
               <Link to="/demo/overview">{t("Try demo", "体验演示")}</Link>
-            </div>
+            </div>}
             <div className="nav-settings">
-              <Link to="/admin/connections"><Icon name="settings" />{t("Settings", "管理")}</Link>
+              {demo ? <a href="#/">{t("Exit demo", "退出演示")} ↗</a> :
+                <Link to="/admin/connections"><Icon name="settings" />{t("Settings", "管理")}</Link>}
               <ThemeToggle />
-              <button className="icon-btn" title={t("Sign out", "退出登录")} aria-label={t("Sign out", "退出登录")} onClick={logout}><Icon name="logout" /></button>
+              {!demo && <LogoutButton />}
             </div>
             <div className="nav-links"><SourceLink /><LanguageSwitch /></div>
           </div>
@@ -316,6 +339,7 @@ function DashboardShell() {
       });
     };
     refresh();
+    if (demo) return () => { active = false; };
     const timer = window.setInterval(refresh, 30000);
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
@@ -326,7 +350,7 @@ function DashboardShell() {
       document.removeEventListener("visibilitychange", refresh);
     };
   }, []);
-  const selected = params.get("app") ?? localStorage.getItem("appdials-app");
+  const selected = params.get("app") ?? (demo ? null : localStorage.getItem("appdials-app"));
   const app = apps?.find(a => a.key === selected) ?? apps?.[0];
   const appKey = app?.key;
   const link = (path: string) => appKey ? `${path}?app=${encodeURIComponent(appKey)}` : path;
@@ -340,7 +364,7 @@ function DashboardShell() {
   const group = groups.find(g => g.boards.some(b => b.path === location.pathname));
   const allApps = (apps?.length ?? 0) > 1;
   const primary = primaryLinks(allApps).find(item => item.path === location.pathname);
-  const title = primary?.name ?? boards.find(b => b.path === location.pathname)?.name;
+  const title = primary?.name ?? tools.find(item => item.path === location.pathname)?.name ?? boards.find(b => b.path === location.pathname)?.name;
   const globalPage = isGlobal(location.pathname);
   // 有多个应用时首页是「全部应用」
   const home = allApps ? PORTFOLIO : link("/overview");
@@ -348,7 +372,7 @@ function DashboardShell() {
   useEffect(() => {
     // The fallback route owns navigation until we have a valid board.
     if (globalPage || !appKey || !title) return;
-    localStorage.setItem("appdials-app", appKey);
+    if (!demo) localStorage.setItem("appdials-app", appKey);
     if (params.get("app") !== appKey) {
       const next = new URLSearchParams(params);
       next.set("app", appKey);
@@ -391,13 +415,26 @@ function DashboardShell() {
         {globalPage && !sidebar && title && (
           <div className="board-title-row"><h1 className="board-title">{title}</h1>{status}</div>
         )}
-        {!sidebar && !primary && title && <h1 className="board-title">{group?.label && `${group.label} · `}{title}</h1>}
+        {!sidebar && !globalPage && !primary && title && <h1 className="board-title">{group?.label && `${group.label} · `}{title}</h1>}
         {error && <div className="alert critical">{error}</div>}
         {!apps && !error && <p className="empty">{t("Loading apps…", "正在读取应用…")}</p>}
-        {apps?.length === 0 && <FirstRun />}
-        {app && apps && (
+        {demo && <div className="demo-notice">
+          <span>{t("Live demo · Fictional apps", "在线演示 · 虚构应用")}</span>
+          <a href={site ? "#/guide?section=docker" : "#/setup"}>{t("Get started", "开始使用")} →</a>
+          <a href="#/">{t("Exit demo", "退出演示")}</a>
+        </div>}
+        {location.pathname === "/import" && <ImportPage demo={demo} />}
+        {apps?.length === 0 && location.pathname !== "/import" && <FirstRun />}
+        {app && apps && location.pathname !== "/import" && (
           <AppsContext value={apps}>
             <Routes>
+              <Route path="/recap" element={<RecapPage appKey={app.key} demo={demo} />} />
+              <Route path="/profile" element={<ProfilesPage appKey={app.key} demo={demo} />} />
+              {demo && <Route path="/admin/runs" element={<p className="empty">
+                {t("Sample collection failed for Hex Notes. Check the GitHub connection and retry in a self-hosted instance.",
+                   "Hex Notes 示例采集失败。在自托管实例中可检查 GitHub 连接后重试。")}
+                {" "}<Link to="/health?app=hex-notes">{t("Data health", "数据健康")} →</Link>
+              </p>} />}
               <Route path={INBOX} element={<ReviewInbox />} />
               <Route path={PORTFOLIO} element={allApps
                 ? <PortfolioPage onStatus={setPortfolioStatus} />
@@ -469,8 +506,8 @@ export default function App() {
     <ControlsProvider>
       <Suspense fallback={<p className="empty">{t("Loading…", "加载中…")}</p>}>
         <Routes>
-          <Route path="/admin/*" element={<AdminShell />} />
-          <Route path="/setup" element={<SetupPage key={search} />} />
+          {!demo && <Route path="/admin/*" element={<AdminShell />} />}
+          {!demo && <Route path="/setup" element={<SetupPage key={search} />} />}
           <Route path="/*" element={<DashboardShell />} />
         </Routes>
       </Suspense>

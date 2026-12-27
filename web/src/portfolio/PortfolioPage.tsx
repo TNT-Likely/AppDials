@@ -1,4 +1,6 @@
 /** 全部应用：今天各应用要处理的事，以及每个应用各自最新的一组数字。 */
+import { demo } from "../demo/mode";
+import { PortfolioInsights } from "../insights/Insights";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { get } from "../api";
@@ -96,7 +98,7 @@ export function PortfolioStatus({ data }: { data: Portfolio | null }) {
       </Link>,
     );
   }
-  if (!brief.enabled) {
+  if (!demo && !brief.enabled) {
     parts.push(<Link key="setup" className="setup" to={settings}>{t("Set up daily brief →", "设置每日简报 →")}</Link>);
   }
   return <span className="title-status">{parts}</span>;
@@ -514,6 +516,7 @@ export default function PortfolioPage({ onStatus }: { onStatus?: (data: Portfoli
   return (
     <div className="portfolio">
       <DigestCard digest={data.digest} apps={apps} appCount={data.apps.length} generatedAt={data.generated_at} />
+      <PortfolioInsights data={data} />
       <AppsCard apps={data.apps} ranking={data.ranking} />
     </div>
   );

@@ -286,7 +286,8 @@ def seed(args) -> None:
                         trigger="schedule", status="failed", started_at=now - timedelta(hours=6 * (1 - index)),
                         error="HTTP 403 API rate limit exceeded") for index in (0, 1)])
 
-        orbit_downloads = curve(START, -1, 58, .11, bumps=(-3, -64, -150))
+        orbit_downloads = {name: units + (41 if name >= day(-17) else 0)
+                           for name, units in curve(START, -1, 58, .11, bumps=(-3, -64, -150)).items()}
         # Inkwell has sold fewer copies each day since a rival shipped a similar feature.
         inkwell_downloads = curve(START, -1, 128, .02, bumps=(-150,), slump=-10)
         orbit_installs = {name: units + (16 if name >= day(-3) else 0)

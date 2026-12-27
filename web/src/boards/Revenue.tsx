@@ -3,7 +3,8 @@ import { AreaChart } from "../components/charts";
 import { Coverage, useComparisonPeriod } from "../components/ComparisonPeriod";
 import { Icon } from "../components/Icon";
 import { Card, DataTable, SourceBanner } from "../components/ui";
-import { fmt, useBoardLinkPrefix, useMetrics } from "../data";
+import { demo } from "../demo/mode";
+import { fmt, useMetrics } from "../data";
 import { displayText, locale, t } from "../i18n";
 import type { ProductDay, PurchaseAmounts } from "../types";
 
@@ -92,7 +93,7 @@ function Products({ records }: { records: ProductDay[] }) {
 
 export default function Revenue() {
   const d = useMetrics();
-  const exportApp = useBoardLinkPrefix() ? undefined : d.app.key;
+  const exportApp = demo ? undefined : d.app.key;
   const data = d.purchases;
   const days = data.daily;
   const period = useComparisonPeriod(days);

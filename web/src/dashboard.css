@@ -527,3 +527,16 @@ button.grain {
 @media (max-width: 380px) {
   :lang(en) .metric-label { font-size: 11px; }
 }
+
+.demo-notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-bottom: 16px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.demo-notice span { margin-right: auto; }
+.demo-notice a { color: var(--accent); text-decoration: none; }
+.demo-notice a:hover { text-decoration: underline; }
