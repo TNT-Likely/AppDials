@@ -15,13 +15,44 @@ Did the last release change downloads, conversion or crash counts? AppDials brin
 
 ## Quick start
 
-Download the pinned `compose.yml` from the [latest release](https://github.com/TNT-Likely/AppDials/releases/latest). The image supports Linux amd64 and arm64. Run these commands in the folder containing the file.
+### Docker Compose
+
+Save this as `compose.yml` and run `docker compose up -d` in the same folder. The image supports Linux amd64 and arm64.
+
+```yaml
+services:
+  appdials:
+    image: ghcr.io/tnt-likely/appdials:0.6.0
+    ports:
+      - "${APPDIALS_BIND:-127.0.0.1}:${APPDIALS_PORT:-8080}:8080"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      APPDIALS_REPORT_LANG: ${APPDIALS_REPORT_LANG:-en}
+      APPDIALS_ADMIN_PASSWORD: ${APPDIALS_ADMIN_PASSWORD:-}
+      APPDIALS_SECRET_KEY: ${APPDIALS_SECRET_KEY:-}
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+```
 
 ```sh
-docker compose pull
 docker compose up -d
 docker compose logs appdials
 ```
+
+The same image is on Docker Hub as `sunxiao0721/appdials:0.6.0`. Use it in the `image` line when Docker Hub is easier to reach from your server. Each [release](https://github.com/TNT-Likely/AppDials/releases/latest) also attaches a `compose.yml` with that version pinned.
+
+Without Compose:
+
+```sh
+docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.6.0
+```
+
+### Deploy with one click
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/TNT-Likely/AppDials)
+
+The button reads [`render.yaml`](render.yaml): the published image, a 1 GB disk mounted at `/app/data` and a health check. AppDials has to stay awake and keep its disk, so Render needs a paid instance. The free tier sleeps between requests and cannot store the database.
 
 Open [localhost:8080](http://localhost:8080) and choose **Try demo** to explore synthetic data offline. To connect your own data, sign in with the generated password from the first startup logs or `data/.initial_admin_password`, then change it in **Settings → System**.
 
@@ -51,7 +82,7 @@ The **Overview** compares the last 7, 30 or 90 days with the preceding period. P
 
 ## Run it on your server
 
-The release Compose file binds to `127.0.0.1:8080`. To build from source, clone the repository and run `docker compose up -d --build` from the checkout. To customize either installation, copy [`.env.example`](.env.example) to `.env` and run `docker compose up -d` after editing.
+The Compose file binds to `127.0.0.1:8080`. To build from source, clone the repository and run `docker compose up -d --build` from the checkout. To customize either installation, copy [`.env.example`](.env.example) to `.env` and run `docker compose up -d` after editing. On platforms that deploy from a repository or an image, mount one persistent volume at `/app/data`, set the port to 8080 and keep a single instance running.
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
