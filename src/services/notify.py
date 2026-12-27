@@ -85,8 +85,12 @@ def secret_keys(channel_type: str) -> set[str]:
 
 
 def build_request(channel_type: str, config: dict, title: str, body: str,
-                  url: str | None, *, lang: str = "en") -> tuple[str, bytes, dict]:
-    """→ (请求 URL, POST body, headers)。纯函数，测试直接断言 payload。"""
+                  url: str | None, *, lang: str = "en",
+                  data: dict | None = None) -> tuple[str, bytes, dict]:
+    """→ (请求 URL, POST body, headers)。纯函数，测试直接断言 payload。
+
+    data 只对通用 Webhook 生效：合并进 JSON，给自建服务逐条深链用（如早报的 items）。
+    """
     link_label = "详情" if lang.lower().startswith("zh") else "Details"
     text = f"{title}\n{body}" + (f"\n\n{link_label} → {url}" if url else "")
 
@@ -121,7 +125,7 @@ def build_request(channel_type: str, config: dict, title: str, body: str,
             {"Content-Type": "application/json"}
 
     if channel_type == "webhook":
-        payload = {"title": title, "body": body, "url": url}
+        payload = {"title": title, "body": body, "url": url, **(data or {})}
         return config["url"], json.dumps(payload, ensure_ascii=False).encode(), \
             {"Content-Type": "application/json"}
 
@@ -129,11 +133,11 @@ def build_request(channel_type: str, config: dict, title: str, body: str,
 
 
 def send(channel_type: str, config: dict, title: str, body: str,
-         url: str | None = None, *, timeout: int = 20) -> None:
+         url: str | None = None, *, timeout: int = 20, data: dict | None = None) -> None:
     """发送。失败抛 RuntimeError（带响应摘要），由调用方记录。"""
-    api, data, headers = build_request(channel_type, config, title, body, url,
-                                       lang=get_settings().report_lang)
-    req = urllib.request.Request(api, data=data, headers=headers, method="POST")
+    api, body_bytes, headers = build_request(channel_type, config, title, body, url,
+                                             lang=get_settings().report_lang, data=data)
+    req = urllib.request.Request(api, data=body_bytes, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()[:500].decode("utf-8", "replace")

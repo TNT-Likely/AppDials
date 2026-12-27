@@ -18,7 +18,7 @@ from appdials_providers import COLLECTORS
 
 from ..config import get_settings
 from ..database import SessionLocal
-from ..models import CollectorConfig, Subscription
+from ..models import CollectorConfig, Setting, Subscription
 
 # 默认发送节奏：等每天的采集（11:00~12:30）跑完再发。周报周一发（上周日的数据
 # 周一 11:00 才齐），月报每月 2 日发（1 日的采集覆盖上月末）。
@@ -70,7 +70,7 @@ def _load_jobs() -> None:
     assert _scheduler is not None
     settings = get_settings()
     with SessionLocal() as db:
-        configs = db.query(CollectorConfig).filter(CollectorConfig.enabled.is_(True)).all()
+        configs = [] if Setting.is_sample(db) else db.query(CollectorConfig).filter_by(enabled=True).all()
         for config in configs:
             spec = COLLECTORS.get(config.collector_key)
             if spec is None:
@@ -102,6 +102,11 @@ def _load_jobs() -> None:
         from .release_checkpoints import dispatch as dispatch_release_checkpoints
         _scheduler.add_job(dispatch_release_checkpoints, "interval", minutes=15,
                            id="release-checkpoints", replace_existing=True)
+
+        from . import brief_sender
+        if brief_sender.configured(db):
+            _scheduler.add_job(brief_sender.dispatch, "interval", minutes=15,
+                               id="brief", name="每日简报", replace_existing=True)
 
         # ── 报告订阅 ──
         subs = db.query(Subscription).filter(Subscription.enabled.is_(True)).all()

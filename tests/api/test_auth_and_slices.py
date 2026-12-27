@@ -20,6 +20,7 @@ def client():
 
 def test_api_requires_auth(client):
     for path in ("/api/boards/overview", "/api/boards/reputation/pending?app=example",
+                 "/api/portfolio", "/api/notify/brief",
                  "/api/connections", "/api/runs",
                  "/api/system/doctor"):
         assert client.get(path).status_code == 401, f"{path} 未拦截未登录请求"

@@ -1,4 +1,4 @@
-/** 订阅推送管理：通知渠道（声明驱动表单）、报告订阅、公网地址设置。 */
+/** 订阅推送管理：通知渠道（声明驱动表单）、报告订阅、每日简报、公网地址设置。 */
 
 import { useEffect, useState } from "react";
 import { del, get, patch, post, put } from "../api";
@@ -6,6 +6,7 @@ import { t } from "../i18n";
 import { channelLabel } from "./fields";
 import { adminMessage } from "./messages";
 import { AdminSection, CredentialFields, fmtTime, run, useMessage } from "./shared";
+import DailyBrief from "./DailyBrief";
 import type { AppRow, ChannelRow, ChannelType, SubscriptionRow } from "./types";
 
 const CADENCE_LABEL: Record<string, string> = {
@@ -299,6 +300,8 @@ export default function SubscriptionsPage() {
         ))}
         {!subs.length && <p className="empty">{t("No subscriptions yet.", "还没有订阅。")}</p>}
       </AdminSection>
+
+      <DailyBrief channels={channels} show={show} />
 
       <AdminSection title={t("Delivery settings", "发送设置")}>
         <label className="admin-field">

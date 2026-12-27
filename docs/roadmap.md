@@ -10,7 +10,7 @@ Baseline [0.4.0 · 81ddc41](https://github.com/TNT-Likely/AppDials/tree/81ddc414
 
 **After shipping an update, what changed, what evidence can I trust, and what should I investigate next?** AppDials should answer that question on the developer’s own server, using store reports and GitHub snapshots without an in-app SDK.
 
-The current product has 11 collectors and 16 dashboards across three platforms. Developers can already compare apps, review seven days on either side of a release, schedule reports, receive alerts and verify backups. Keep single-app navigation simple, support English and Simplified Chinese on desktop and mobile, and build on the existing dashboards.
+The current product has 11 collectors and 16 dashboards across three platforms. Developers can already read what needs attention across all apps, compare apps, review seven days on either side of a release, schedule reports, receive alerts and a daily brief, and verify backups. Keep single-app navigation simple, support English and Simplified Chinese on desktop and mobile, and build on the existing dashboards.
 
 | Proposed milestone | Outcome | Estimated effort |
 | --- | --- | --- |
@@ -18,7 +18,8 @@ The current product has 11 collectors and 16 dashboards across three platforms. 
 | 0.4.2 · P0 | Trust release dates, review counts and app selection | 3–5 days |
 | 0.5.0 · P1 | Try a working example, then connect a real app | 5–8 days |
 | 0.6.0 · P1 | Follow a rollout and investigate changes | 8–12 days |
-| 0.7.x · Candidate | Triage reviews and alerts across apps | Validate demand |
+| 0.7.0 · P1 | See what needs attention across all apps | Done |
+| 0.7.x · Candidate | Triage reviews and control alerts | Validate demand |
 | 0.8.x · Candidate | Explain purchase and acquisition changes | Validate source data |
 | 0.9.x → 1.0 · Candidate | Repair, upgrade, restore and share with confidence | Scope after recovery trials |
 
@@ -75,9 +76,22 @@ The Apple allowlist includes App Crashes, while the dashboard still reads a manu
 
 Test a single launch, two patches in 48 hours, a promotion and a delayed report. Moving the start date must update comparisons and notifications. Within 60 seconds a tester should identify a change, its supporting evidence and one limit on interpretation.
 
+## 0.7.0 · All apps and the daily brief
+
+**One screen before the first board.** Notes released 2.4.0 three days ago and has collected three low ratings, two of them on that build. Tracker’s bulk reports are twenty days late. Library’s repository collector keeps failing. The developer opens AppDials on what needs a reply first, then sees which of Tracker’s feeds are late and where to look.
+
+1. **One detector.** [signals.py](../src/services/signals.py) finds what is true now: collectors that failed twice in a row, failed rebuilds and backups, crash and volume changes over the latest complete week, low ratings of the last seven days, and reports later than their platform promises. The instant alerts, the All apps page and the daily brief all read it, so they cannot disagree.
+2. **Read, then open the evidence.** The digest groups lines by collection, backups, crashes, low ratings, delayed data and changes. Low ratings since a release link to that release’s review evidence, a late feed to the app’s Data health page, a failing collector to its filtered run history. One cause is one line: an expired key fails several collectors and one late report delays several feeds, while each part stays reachable.
+3. **Compare like with like.** Each app shows its own latest reported week, because stores publish at different speeds. Sorting by downloads, installs or ratings compares one platform only and, for weekly metrics, the latest week that every ranked app reported in full. Apps without data, with gaps, or more than fourteen days behind are left out, and the reason is shown.
+4. **One push a day.** [brief_sender.py](../src/services/brief_sender.py) sends the digest once the configured time has passed in the server time zone. A failed delivery is retried on later checks, at most four times a day. A delivered brief is not repeated. A line that is still there on later days says how long it has lasted. “Only when needed” keeps quiet days silent.
+
+**Checks.** [Tests](../tests/services/test_portfolio.py) cover an App Store app, a Play-only app, a GitHub-only app and an app on both stores. The two store apps share a version name and review IDs without mixing. Ten similar reviews become one line that still lists each review. Delays are judged on the UTC day, as the dashboards judge them. Replaying 266 days of a real installation through the detector produced low-rating lines on sixteen days and nothing else.
+
+**Not in this release.** A review inbox with tags and fix versions, per-app thresholds and quiet hours, and acknowledging alerts. iOS crash spikes are not detected yet: few installations have the App Crashes report, so there is no real sample to set a threshold by.
+
 ## Later milestones
 
-**0.7.x · Portfolio and feedback.** Build a daily brief for all apps. Show each feed’s latest date, rank only comparable metrics over a common complete window, and explain exclusions. Merge store reviews into a searchable inbox with local tags, status, fix versions and redacted issue drafts. Keep store replies distinct from local actions. Add per-app thresholds, minimum volumes, quiet hours and routing. A mixed iOS, Play and GitHub installation must group related alerts while keeping identical review IDs and versions isolated by app and platform.
+**0.7.x · Review inbox and alert controls.** Build on the All apps page and the daily brief. Merge store reviews into a searchable inbox with local tags, status, fix versions and redacted issue drafts. Keep store replies distinct from local actions. Add per-app thresholds, minimum volumes, quiet hours and routing, and let alerts be acknowledged. A mixed iOS, Play and GitHub installation must group related alerts while keeping identical review IDs and versions isolated by app and platform. Detect iOS crash spikes once real reports show a safe threshold.
 
 **0.8.x · Revenue and acquisition.** Begin with Apple purchases, sales, proceeds, adjustments and CSV export. Rebuild daily product totals from source reports. Keep future transactions out of earlier reports. Explain changes by territory or source without adding overlapping breakdowns. For Play, validate [estimated sales and earnings](https://support.google.com/googleplay/android-developer/answer/6135870/download-and-export-monthly-reports) separately with sanitized samples. Preserve currencies and distinguish refunds and fees. Require lifecycle data before calculating recurring revenue or churn.
 
@@ -89,7 +103,7 @@ Test a single launch, two patches in 48 hours, a promotion and a delayed report.
 
 - Start with five volunteer testers. If fewer than four complete the demo and GitHub setup unaided, fix the most common blocker.
 - Follow three developers through two releases each. If fewer than two use the release review again on their own, simplify the workflow before adding platforms.
-- Move Apple revenue ahead of the portfolio if at least three testers reconcile it manually each week and rarely switch apps. Repeated export requests would justify a read-only CLI or API.
+- Move Apple revenue ahead of the review inbox if at least three testers reconcile it manually each week and rarely switch apps. Repeated export requests would justify a read-only CLI or API.
 - Use locally timed tasks and voluntary feedback. These thresholds are pilot targets. Do not enable telemetry by default.
 
 [Appfigures](https://news.appfigures.com/) covers multi-app analytics, [Appbot](https://appbot.co/features/) organizes feedback and [RevenueCat](https://www.revenuecat.com/docs/dashboard-and-metrics/charts/monthly-recurring-revenue-movement-chart) analyzes subscription movements. AppDials should connect store reports, GitHub releases and a developer’s own timeline on their server. Defer a general dashboard builder, multi-tenancy, keyword scraping, native clients and automatic replies. Revisit AI summaries when users can control data sharing and trace each statement back to evidence.

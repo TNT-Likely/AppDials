@@ -1,6 +1,7 @@
 /** 执行记录：时间线 + 按 trace 串联的日志。回答「昨晚跑成功了吗」「为什么这个数字没变」。 */
 
 import { Fragment, useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { get } from "../api";
 import { t } from "../i18n";
 import { adminMessage } from "./messages";
@@ -18,8 +19,14 @@ const statusLabels: Record<string, string> = {
 interface LogRow { ts: string; level: string; message: string }
 
 export default function RunsPage() {
+  const [params] = useSearchParams();
   const [runs, setRuns] = useState<RunRow[]>([]);
-  const [filter, setFilter] = useState({ collector: "", status: "" });
+  // 地址里的 collector / status 是初始筛选：「全部应用」的依据链接靠它直接落到筛好的列表上。
+  const [filter, setFilter] = useState(() => {
+    const status = params.get("status") ?? "";
+    return { collector: params.get("collector") ?? "",
+             status: Object.hasOwn(statusLabels, status) ? status : "" };
+  });
   const [open, setOpen] = useState<number | null>(null);
   const [logs, setLogs] = useState<Record<number, LogRow[]>>({});
 
@@ -41,7 +48,8 @@ export default function RunsPage() {
     }
   };
 
-  const collectors = [...new Set(runs.map((r) => r.collector_key))].sort();
+  // 当前筛选的采集器也列出来：它可能一条记录都没有，否则下拉框会是空白
+  const collectors = [...new Set([...runs.map((r) => r.collector_key), filter.collector].filter(Boolean))].sort();
 
   return (
     <AdminSection

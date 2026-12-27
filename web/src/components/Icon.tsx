@@ -1,4 +1,5 @@
 const paths = {
+  apps: "M4 9h11v11H4ZM9 4h11v11",
   overview: "M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3ZM14 14h7v7h-7Z",
   releases: "M12 3 2 8l10 5 10-5ZM2 12.5l10 5 10-5M2 17l10 5 10-5",
   reports: "M14 3H6Q4 3 4 5v14q0 2 2 2h12q2 0 2-2V9ZM14 3v6h6M8 13h8m-8 4h5",

@@ -57,6 +57,11 @@ class Setting(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow,
                                                  onupdate=utcnow, nullable=False)
 
+    @classmethod
+    def is_sample(cls, db) -> bool:
+        marker = db.get(cls, "sample_instance")
+        return marker is not None and marker.value == "true"
+
 
 class App(Base):
     __tablename__ = "app"

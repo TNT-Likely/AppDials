@@ -28,7 +28,7 @@ from ..security import (
     mask_credentials,
     merge_credential_update,
 )
-from ..services import notify
+from ..services import brief_sender, notify
 from ..services.scheduler import SUBSCRIPTION_DEFAULT_CRON
 
 router = APIRouter(prefix="/api/notify", tags=["notify"],
@@ -104,6 +104,10 @@ def delete_channel(channel_id: int, db: Session = Depends(get_db)):
         policy.channel_id = None
         automation.write(db, "automation", policy.model_dump())
         automation.write(db, "alert_status", {})
+    if brief_sender.settings(db).channel_id == ch.id:
+        brief = brief_sender.settings(db)
+        brief.channel_id = None
+        automation.write(db, "brief", brief.model_dump())
     db.delete(ch)   # 订阅由外键级联
     db.commit()
     from ..services import scheduler
@@ -214,6 +218,36 @@ def send_now(sub_id: int, background: BackgroundTasks, db: Session = Depends(get
         raise HTTPException(404, "订阅不存在")
     from ..services import report_sender
     background.add_task(report_sender.send_subscription, sub_id, "manual")
+    return {"ok": True, "message": "已开始发送，结果稍后刷新可见"}
+
+
+# ── 每日简报：跨应用的待办摘要 ──
+
+
+@router.get("/brief")
+def get_brief(db: Session = Depends(get_db)):
+    return brief_sender.view(db)
+
+
+@router.put("/brief")
+def put_brief(body: brief_sender.BriefSettings, db: Session = Depends(get_db)):
+    if body.channel_id is not None:
+        channel = db.get(NotifyChannel, body.channel_id)
+        if channel is None or not channel.enabled:
+            raise HTTPException(400, "请选择已启用的通知渠道")
+    brief_sender.save(db, body)
+    db.commit()
+    from ..services import scheduler
+    scheduler.reload()
+    return brief_sender.view(db)
+
+
+@router.post("/brief/send")
+def send_brief(background: BackgroundTasks, db: Session = Depends(get_db)):
+    """立即推送一份简报。后台跑：检测 + 网络请求是秒级的，结果稍后在状态里刷新。"""
+    if brief_sender.settings(db).channel_id is None:
+        raise HTTPException(400, "请先选择通知渠道")
+    background.add_task(brief_sender.send, "manual")
     return {"ok": True, "message": "已开始发送，结果稍后刷新可见"}
 
 

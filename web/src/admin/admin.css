@@ -25,3 +25,44 @@
 .admin-section .cron-input {
   width: 24ch;
 }
+
+/* 每日简报：两个开关各占一行，按钮行独占一行 */
+.brief-controls .af-inline,
+.brief-controls .admin-actions {
+  display: flex;
+}
+
+.brief-controls .admin-actions {
+  margin: 12px 0;
+}
+
+/* 时间和渠道都带一行标签，顶对齐 */
+.brief-controls .admin-inline-form {
+  align-items: flex-start;
+}
+
+.brief-controls input[type="time"] {
+  justify-self: start;
+}
+
+/* 状态行和历史里的渠道错误可能很长、没有空格 */
+.brief-status,
+.brief-history {
+  overflow-wrap: anywhere;
+}
+
+.brief-history ul {
+  margin: 4px 0 12px;
+  padding-left: 18px;
+}
+
+.brief-history a {
+  color: var(--ink-2);
+  text-decoration-color: var(--rule-strong);
+  text-underline-offset: 3px;
+}
+
+.brief-history a:hover {
+  color: var(--ink);
+  text-decoration-color: var(--accent);
+}

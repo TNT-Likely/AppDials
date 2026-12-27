@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from appdials_providers import PROVIDERS, CollectContext
 
 from ..database import get_db
-from ..deps import get_current_admin
+from ..deps import get_current_admin, require_live_instance
 from ..models import Connection, Target
 from ..schemas import ConnectionIn, ConnectionOut, ConnectionPatch, TargetCheckIn, TestResultOut
 from ..security import (
@@ -120,7 +120,7 @@ def delete_connection(conn_id: int, db: Session = Depends(get_db)):
     return {"ok": True}
 
 
-@router.post("/{conn_id}/test", response_model=TestResultOut)
+@router.post("/{conn_id}/test", response_model=TestResultOut, dependencies=[Depends(require_live_instance)])
 def test_connection(conn_id: int, db: Session = Depends(get_db)):
     conn = db.get(Connection, conn_id)
     if conn is None:
@@ -140,7 +140,7 @@ def test_connection(conn_id: int, db: Session = Depends(get_db)):
                          duration_ms=result.duration_ms, detail=result.detail)
 
 
-@router.post("/{conn_id}/test-target", response_model=TestResultOut)
+@router.post("/{conn_id}/test-target", response_model=TestResultOut, dependencies=[Depends(require_live_instance)])
 def test_target(conn_id: int, body: TargetCheckIn, db: Session = Depends(get_db)):
     conn = db.get(Connection, conn_id)
     if conn is None or not conn.enabled:

@@ -18,7 +18,7 @@ from appdials_providers._http import PermissionDenied
 
 from ..config import get_settings
 from ..database import SessionLocal
-from ..models import App, CollectorConfig, Connection, Run, Target
+from ..models import App, CollectorConfig, Connection, Run, Setting, Target
 from ..trace import current_run
 from .credentials import credentials_for
 from .stores import DbStateStore, FsRawStore, ProviderRunLogger
@@ -88,6 +88,8 @@ def execute(config_id: int, trigger: str = "manual", *, offline_replay: bool = F
     """跑一次采集，返回 run.id。永不抛异常（结果都在 Run 行里）。"""
     with SessionLocal() as db:
         db.execute(text("BEGIN IMMEDIATE"))
+        if not offline_replay and Setting.is_sample(db):
+            raise ValueError("Live collection is disabled in sample instances.")
         config = db.get(CollectorConfig, config_id)
         if config is None:
             raise ValueError(f"collector_config {config_id} 不存在")
@@ -200,6 +202,8 @@ def execute_all(trigger: str = "cli", provider: str | None = None,
     apple.sales < apple.analytics 不成立——所以显式排：connection 级在前，
     ratings 依赖 sales 的商店清单）。"""
     with SessionLocal() as db:
+        if Setting.is_sample(db):
+            return []
         rows = db.query(CollectorConfig).filter(CollectorConfig.enabled.is_(True)).all()
         picked = []
         for row in rows:
