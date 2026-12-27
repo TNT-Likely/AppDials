@@ -7,7 +7,7 @@ Nothing here contacts a platform. All apps and numbers are made up.
 
     .venv/bin/python scripts/seed_sample.py --data-dir .cache/sample --serve 8091
 
-The script refuses to touch a database that already contains an app.
+The script requires a new or empty directory.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 HISTORY = 220          # days of reports before today
 START = 1 - HISTORY    # offset of the first day
 SHARES = {"US": .31, "CN": .22, "JP": .12, "GB": .08, "DE": .06, "KR": .05}
-TODAY = date.today()
+TODAY = datetime.now(timezone.utc).date()
 RNG = random.Random(20261227)
 
 
@@ -172,7 +172,12 @@ def github_account(repos: dict[str, int]) -> dict:
 
 def seed(args) -> None:
     data_dir = Path(args.data_dir).resolve()
+    if data_dir.exists() and (not data_dir.is_dir() or any(data_dir.iterdir())):
+        raise SystemExit("Point --data-dir at a new or empty directory.")
     os.environ["APPDIALS_DATA_DIR"] = str(data_dir)
+    # Ignore database and key overrides from a real installation, including .env files.
+    os.environ["APPDIALS_DATABASE_URL"] = ""
+    os.environ["APPDIALS_SECRET_KEY"] = ""
     os.environ["APPDIALS_ADMIN_PASSWORD"] = args.password
     for name in list(os.environ):
         if name.startswith(("ASC_", "PLAY_", "GITHUB_", "BEEMETRICS_")):
@@ -182,16 +187,14 @@ def seed(args) -> None:
 
     from src import bootstrap
     from src.database import SessionLocal
-    from src.models import App, CollectorConfig, Connection, NotifyChannel, Run, Series, Target
+    from src.models import App, CollectorConfig, Connection, NotifyChannel, Run, Series, Setting, Target
     from src.security import encrypt_credentials
     from src.services.dashboard.rebuild import rebuild_app
 
     for step in (bootstrap.ensure_master_key, bootstrap.ensure_db, bootstrap.ensure_admin):
         step()
     with SessionLocal() as db:
-        if db.query(App).first() is not None:
-            raise SystemExit("This database already has apps. Point --data-dir at a new directory.")
-
+        db.add(Setting(key="sample_instance", value="true"))
         store = Connection(provider="apple", key="orbit", name="App Store Connect", credentials_enc="")
         studio = Connection(provider="apple", key="studio", name="Studio Account", credentials_enc="")
         google = Connection(provider="play", key="orbit", name="Google Play", credentials_enc="")
@@ -215,14 +218,12 @@ def seed(args) -> None:
             db.add(NotifyChannel(type="webhook", name="Local receiver",
                                  config_enc=encrypt_credentials({"url": args.webhook})))
         db.commit()
-        # Collector schedules exist so the pages can list them, but they are switched off:
-        # a sample instance must never contact a platform, even after running for days.
+        # The sample marker blocks live collection across restarts. Keep the simulated
+        # failure enabled so it appears in the same detector as a real incident.
         bootstrap.reconcile_collectors()
         db.query(CollectorConfig).update({CollectorConfig.enabled: False})
-        # Only a scheduled collector counts as failing, so the one meant to fail stays
-        # enabled, on a date that practically never comes (February 29).
         failing = db.query(CollectorConfig).filter_by(connection_id=side.id).one()
-        failing.enabled, failing.cron = True, "0 0 29 2 *"
+        failing.enabled = True
         db.commit()
         failed = db.query(Target).filter_by(app_id=hexnotes.id).one().connection_id
         now = datetime.now(timezone.utc)
@@ -266,7 +267,7 @@ def seed(args) -> None:
         for app in apps:
             rebuild_app(db, app)
     print(f"Seeded {len(apps)} fictional apps into {data_dir}")
-    print("Collectors stay disabled, so nothing contacts a platform.")
+    print("Live collection and connection tests are disabled in this sample.")
     if args.serve:
         import uvicorn
         print(f"Sample instance: http://127.0.0.1:{args.serve}")

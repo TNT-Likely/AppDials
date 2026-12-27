@@ -1,0 +1,159 @@
+/* ── 全部应用 ───────────────────────────────────────────────────────── */
+
+/* 只给读屏软件看的文字 */
+.sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+
+/* 标题行右侧的安静状态。两种导航布局都由外壳放在页面标题旁边。 */
+.title-status {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px 5px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--ink-3);
+  text-align: right;
+}
+.title-status > * { display: inline-block; white-space: nowrap; }
+/* 分隔点跟着后一段走，换行时不会孤零零留在行首 */
+.title-status > * + *::before { content: "· "; }
+.title-status a { color: inherit; text-decoration: none; }
+.title-status a:hover { color: var(--ink); text-decoration: underline; }
+.title-status a.setup { color: var(--accent); }
+.title-status a.failed { color: var(--warning); }
+
+.board-title-row {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  gap: 4px 12px; margin-bottom: 12px;
+}
+.board-title-row .board-title { margin: 0; }
+.board-title-row .title-status { margin-left: auto; }
+/* 侧栏布局下标题前面没有应用名，左侧那道竖线也就没有可分的东西 */
+.workspace-title.title-only h1 { border-left: 0; padding-left: 0; }
+
+/* ── 今日简报 ───────────────────────────────────────────────────────── */
+
+.digest-counts { display: inline-flex; align-items: center; font-weight: 600; white-space: nowrap; }
+.digest-counts > * + *::before { content: "·"; margin: 0 7px; color: var(--ink-3); font-weight: 400; }
+.digest-counts .alert-count { color: var(--critical); }
+.digest-counts .notice-count { color: var(--ink-3); }
+
+.digest-group { margin-top: 14px; }
+.digest-label {
+  display: flex; align-items: center; gap: 7px; margin: 0 0 1px;
+  font-size: 12px; font-weight: 600; color: var(--ink-2); letter-spacing: .02em;
+}
+.digest-label .count { color: var(--ink-3); font-weight: 500; }
+.digest-list { list-style: none; margin: 0; padding: 0; }
+.digest-row {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 10px;
+  align-items: start; padding: 11px 0; border-top: 1px solid var(--rule);
+}
+/* 级别只靠行首的状态点区分，整行不染色 */
+.digest-row > .g-dot { margin-top: 5px; }
+.digest-row.level-alert > .g-dot { background: var(--critical); }
+.digest-row.level-notice > .g-dot { background: var(--ink-3); }
+.digest-row > .icon-btn { position: relative; margin-top: -5px; }
+.digest-row > .icon-btn::after { content: ""; position: absolute; inset: -7px; }
+
+/* 应用和来源的徽章排在句子前面；窄屏放不下时句子另起一行 */
+.digest-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 8px; margin: 0; }
+.digest-text > .sentence { flex: 1 1 16ch; min-width: 0; overflow-wrap: anywhere; }
+.app-chip {
+  display: inline-block; max-width: 100%; padding: 0 7px;
+  border: 1px solid var(--rule-strong); border-radius: 5px;
+  font-size: 11px; font-weight: 550; line-height: 17px; color: var(--ink-2);
+  white-space: nowrap; text-decoration: none; overflow: hidden; text-overflow: ellipsis;
+}
+a.app-chip:hover { border-color: var(--accent); color: var(--accent); }
+
+.digest-detail { margin-top: 5px; }
+.digest-detail > summary { padding: 2px 0; font-size: 12px; color: var(--ink-3); cursor: pointer; }
+.digest-detail > summary:hover { color: var(--ink); }
+.digest-children { list-style: none; margin: 4px 0 2px; padding: 0 0 0 18px; }
+.digest-children li {
+  display: flex; align-items: start; gap: 8px; padding: 3px 0;
+  font-size: 12.5px; color: var(--ink-2);
+}
+.digest-children .sentence { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.digest-children .icon-btn { width: 24px; height: 24px; margin-top: -1px; }
+.digest-detail .feedback-list details:first-child { padding-top: 4px; }
+.digest-detail .feedback-list details:last-child { border-bottom: 0; }
+.digest-more {
+  margin-top: 12px; padding: 0; border: 0; background: none;
+  color: var(--ink-3); font: inherit; font-size: 12px; cursor: pointer;
+}
+.digest-more:hover { color: var(--ink); }
+.digest-empty { padding: 4px 0 2px; }
+
+/* ── 全部应用 ───────────────────────────────────────────────────────── */
+
+.apps-toolbar { flex-wrap: wrap; }
+.sort-by {
+  display: inline-flex; align-items: center; gap: 7px;
+  font-size: 12px; color: var(--ink-3); white-space: nowrap;
+}
+.sort-by select {
+  min-width: 0; max-width: 100%; padding: 5px 8px;
+  border: 1px solid var(--rule-strong); border-radius: 7px;
+  background: var(--surface); color: var(--ink); font: inherit; font-size: 12.5px;
+}
+.apps-caption { margin-bottom: 0; }
+.apps-caption .excluded { display: block; }
+
+/* 分开的边框：吸顶/吸左的单元格会带着自己的边框一起走，合并边框不会 */
+.apps-table { border-collapse: separate; border-spacing: 0; }
+.apps-table :is(th, td) { white-space: nowrap; vertical-align: top; }
+.apps-table a { color: inherit; text-decoration: none; }
+.apps-table a:hover { color: var(--accent); }
+
+/* 首列吸左：窄屏横向滚动时，应用名一直留着。它要自带不透明的底色，行悬停时跟着变 */
+.apps-table tbody tr:hover { --row-bg: var(--surface-sunk); }
+.apps-table tbody :is(th, td) { background: var(--row-bg, var(--surface)); }
+.apps-table :is(th, td):first-child { position: sticky; left: 0; z-index: 1; }
+.apps-table tbody th { color: var(--ink); font-size: 13px; font-weight: 500; }
+/* 被排序的那一列淡淡地衬一层，和应用内「选中」用的是同一种底色 */
+.apps-table :is(th, td).sorted { background: color-mix(in srgb, var(--accent) 5%, var(--row-bg, var(--surface))); }
+.apps-table .week-range { display: block; margin-top: 1px; font-size: 11px; font-weight: 500; color: var(--ink-3); }
+
+.app-name {
+  display: inline-flex; align-items: center; gap: 7px; max-width: 100%;
+  font-weight: 550; color: var(--ink);
+}
+.app-name .name { max-width: min(220px, 40cqi); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.app-icon { flex: none; font-size: 15px; line-height: 1; }
+.attention { display: block; margin-top: 2px; font-size: 11.5px; font-weight: 600; }
+.attention.alert-count { color: var(--critical); }
+.attention.notice-count { color: var(--ink-3); }
+
+/* 数值和环比是一组、日期是另一组：表格挤的时候日期换到下一行，不至于为了几个字符横向滚动 */
+.week {
+  display: inline-flex; flex-wrap: wrap; justify-content: flex-end;
+  column-gap: 6px; row-gap: 2px; max-width: 100%; vertical-align: top;
+}
+.week-value { white-space: nowrap; }
+.week .change { margin-left: 6px; }
+.week-end { color: var(--ink-3); }
+.apps-table .muted { color: var(--ink-3); }
+/* 被排除在排名之外的应用：数值照给，但压暗并带 †，提示里写原因 */
+.apps-table .unranked { color: var(--ink-3); }
+.apps-table .unranked .week-end { color: inherit; }
+.apps-table .mark { margin-left: 4px; cursor: help; }
+
+.reviews a { display: block; }
+.data-line { display: flex; flex-wrap: wrap; justify-content: flex-end; column-gap: 4px; }
+.data-line .platform { color: var(--ink-2); }
+.data-line .late { color: var(--warning); font-weight: 600; }
+
+@container workspace (max-width: 1100px) {
+  .apps-table :is(th, td) { padding-inline: 8px; }
+  /* 这个宽度以下表格开始横向滚动，给吸左的首列加一道边 */
+  .apps-table :is(th, td):first-child { box-shadow: 1px 0 0 var(--rule); }
+}
+@container workspace (max-width: 640px) {
+  .digest-row { padding: 10px 0; }
+  .apps-table :is(th, td) { padding-inline: 6px; }
+}

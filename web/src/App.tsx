@@ -30,6 +30,8 @@ import RunsPage from "./admin/RunsPage";
 import SubscriptionsPage from "./admin/SubscriptionsPage";
 import SystemPage from "./admin/SystemPage";
 import ReportsPage, { PublicReportShell, shareParamsFromHash } from "./reports/ReportsPage";
+import PortfolioPage, { PortfolioStatus } from "./portfolio/PortfolioPage";
+import type { Portfolio } from "./portfolio/types";
 import { DemoPage, FirstRun, SetupPage } from "./onboarding";
 
 interface BoardDef {
@@ -102,17 +104,24 @@ function ThemeToggle() {
   );
 }
 
+const PORTFOLIO = "/portfolio";
 const mainLinks = [
+  { path: PORTFOLIO, name: t("All apps", "全部应用"), icon: "apps" },
   { path: "/overview", name: t("Overview", "数据总览"), icon: "overview" },
   { path: "/releases", name: t("Releases", "版本复盘"), icon: "releases" },
   { path: "/reports", name: t("Reports", "周报月报"), icon: "reports" },
 ] as const;
+/** 「全部应用」要凑够两个应用才有东西可比；只有一个应用时不出现，该地址直接跳到总览。 */
+const primaryLinks = (allApps: boolean) =>
+  allApps ? mainLinks : mainLinks.filter(item => item.path !== PORTFOLIO);
 
-function DashboardNav({ groups, app, link, sidebar }: {
+function DashboardNav({ groups, app, link, home, sidebar, allApps }: {
   groups: GroupDef[];
   app?: BoardApp;
   link: (path: string) => string;
+  home: string;
   sidebar: boolean;
+  allApps: boolean;
 }) {
   const { pathname } = useLocation();
   const { logout } = useAuth();
@@ -154,17 +163,17 @@ function DashboardNav({ groups, app, link, sidebar }: {
 
   return (
     <header className="dashboard-nav">
-      <Link to={link("/overview")} className="brand"><span className="dial-mark" />AppDials</Link>
+      <Link to={home} className="brand"><span className="dial-mark" />AppDials</Link>
       <nav className="primary-nav" aria-label={t("Analytics", "运营看板")}>
-        {mainLinks.map(item => (
-          <NavLink to={link(item.path)} key={item.path}>
+        {primaryLinks(allApps).map(item => (
+          <NavLink to={item.path === PORTFOLIO ? item.path : link(item.path)} key={item.path}>
             <Icon name={item.icon} />{item.name}
           </NavLink>
         ))}
       </nav>
       <div className="more-nav" ref={menu}>
         {!sidebar && (
-          <button aria-expanded={opened} aria-controls="more-boards" aria-label={t("More boards and settings", "更多看板和设置")}
+          <button ref={trigger} aria-expanded={opened} aria-controls="more-boards" aria-label={t("More boards and settings", "更多看板和设置")}
             className="icon-btn" onClick={() => setOpened(!opened)}>
             <Icon name={opened ? "close" : "more"} />
           </button>
@@ -279,6 +288,8 @@ function DashboardShell() {
   const location = useLocation();
   const [apps, setApps] = useState<BoardApp[] | null>(null);
   const [error, setError] = useState("");
+  // 「全部应用」页交上来的数据，只用来在标题旁画那行状态
+  const [portfolioStatus, setPortfolioStatus] = useState<Portfolio | null>(null);
   useEffect(() => {
     let active = true;
     let sequence = 0;
@@ -316,28 +327,35 @@ function DashboardShell() {
   const groups = GROUPS.filter(group => enabled(group.src));
   const boards = groups.flatMap(group => group.boards);
   const group = groups.find(g => g.boards.some(b => b.path === location.pathname));
-  const primary = mainLinks.find(item => item.path === location.pathname);
+  const allApps = (apps?.length ?? 0) > 1;
+  const primary = primaryLinks(allApps).find(item => item.path === location.pathname);
   const title = primary?.name ?? boards.find(b => b.path === location.pathname)?.name;
+  const portfolio = location.pathname === PORTFOLIO;
+  // 有多个应用时首页是「全部应用」
+  const home = allApps ? PORTFOLIO : link("/overview");
+  const status = portfolio ? <PortfolioStatus data={portfolioStatus} /> : null;
   useEffect(() => {
     // The fallback route owns navigation until we have a valid board.
-    if (!appKey || !title) return;
+    // 「全部应用」不属于任何一个应用，不补 ?app=。
+    if (portfolio || !appKey || !title) return;
     localStorage.setItem("appdials-app", appKey);
     if (params.get("app") !== appKey) {
       const next = new URLSearchParams(params);
       next.set("app", appKey);
       setParams(next, { replace: true });
     }
-  }, [appKey, title, params, setParams]);
+  }, [appKey, title, portfolio, params, setParams]);
 
   const dateText = meta?.data_through_oldest && meta.data_through_oldest !== meta.data_through
     ? t(`${meta.data_through_oldest} – ${meta.data_through}`, `${meta.data_through_oldest} 至 ${meta.data_through}`) : meta?.data_through;
 
   return (
     <div className={`dashboard ${sidebar ? "side" : "horizontal"}`}>
-      <DashboardNav groups={groups} app={app} link={link} sidebar={sidebar} />
+      <DashboardNav groups={groups} app={app} link={link} home={home} sidebar={sidebar} allApps={allApps} />
       <div className="workspace-tools">
-        <div className="workspace-title">
-          {apps && apps.length > 1 ? (
+        <div className={portfolio ? "workspace-title title-only" : "workspace-title"}>
+          {/* 「全部应用」不属于某个应用：不显示应用切换器，标题也不带应用名 */}
+          {!portfolio && (apps && apps.length > 1 ? (
             <select aria-label={t("Select app", "选择应用")} className="app-picker" value={appKey}
               onChange={event => {
                 const q = new URLSearchParams(location.search);
@@ -351,9 +369,10 @@ function DashboardShell() {
               }}>
               {apps.map(a => <option key={a.key} value={a.key}>{a.name}</option>)}
             </select>
-          ) : <strong title={app?.name}>{app?.name}</strong>}
+          ) : <strong title={app?.name}>{app?.name}</strong>)}
           {sidebar && <h1>{group?.label && `${group.label} · `}{title}</h1>}
         </div>
+        {sidebar && status}
         {location.pathname === "/overview" && (meta?.apple_id || meta?.play_package) && <OverviewPeriod />}
         {width >= 711 && (
           <button className="icon-btn layout-toggle" title={layoutLabel} aria-label={layoutLabel}
@@ -361,6 +380,9 @@ function DashboardShell() {
         )}
       </div>
       <main className="workspace">
+        {portfolio && !sidebar && title && (
+          <div className="board-title-row"><h1 className="board-title">{title}</h1>{status}</div>
+        )}
         {!sidebar && !primary && title && <h1 className="board-title">{group?.label && `${group.label} · `}{title}</h1>}
         {error && <div className="alert critical">{error}</div>}
         {!apps && !error && <p className="empty">{t("Loading apps…", "正在读取应用…")}</p>}
@@ -368,19 +390,23 @@ function DashboardShell() {
         {app && apps && (
           <AppsContext value={apps}>
             <Routes>
+              <Route path={PORTFOLIO} element={allApps
+                ? <PortfolioPage onStatus={setPortfolioStatus} />
+                : <Navigate to={link("/overview")} replace />} />
               {boards.map(b => (
                 <Route key={b.path} path={b.path}
                   element={<BoardData key={`${app.key}/${b.path}/${app.built_at}`} app={app}
                     boardKey={b.path.slice(1)}>{b.el}</BoardData>} />
               ))}
               <Route path="/reports" element={<ReportsPage key={app.key} selectedApp={app.key} revision={app.built_at} />} />
-              <Route path="*" element={<Navigate to={link("/overview")} replace />} />
+              <Route path="*" element={<Navigate to={home} replace />} />
             </Routes>
           </AppsContext>
         )}
 
         <footer className="foot">
-          {dateText && <Link to={link("/health")}>{t("Data through", "各指标数据截至")} {dateText}</Link>}
+          {/* 「数据截至」说的是某一个应用；全部应用页不指定应用，日期在表格的「数据」列里 */}
+          {dateText && !portfolio && <Link to={link("/health")}>{t("Data through", "各指标数据截至")} {dateText}</Link>}
           <span>AppDials v{__APP_VERSION__}</span>
         </footer>
       </main>

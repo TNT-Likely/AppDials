@@ -82,11 +82,11 @@ The **Overview** compares the last 7, 30 or 90 days with the preceding period. P
 
 ## All apps and the daily brief
 
-ALL_APPS_IMAGE_EN
+[![Today's brief and the latest store and GitHub metrics for four sample apps](docs/images/all-apps.png)](docs/images/all-apps.png)
 
 **All apps** is the home screen when you track more than one app. Its digest lists what needs attention across every app: failing collectors, crash spikes, new low ratings, delayed reports and notable changes. Each line opens its evidence, such as the reviews that followed a release or the feeds that are late. One installation with a single app goes straight to its overview.
 
-The table shows each app on its own latest reported week, because stores publish at different speeds. When you sort by downloads, installs or ratings, apps are compared on one platform over one week that every ranked app reported in full. Apps that cannot join are listed with the reason.
+The table shows each app’s latest reported week. Sort by downloads or installs to compare apps on one platform over a shared week with complete reports. Ratings and stars use the latest available values. The table explains any exclusions.
 
 A **daily brief** sends the digest once a day to Telegram, Bark, Feishu, DingTalk, WeCom or a webhook, with a link to the page. Lines that are still there on later days say how long they have lasted. Set the time, the channel and whether quiet days stay silent under **Settings → Subscriptions**.
 

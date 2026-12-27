@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from appdials_providers import COLLECTORS
 
 from ..database import get_db
-from ..deps import get_current_admin
+from ..deps import get_current_admin, require_live_instance
 from ..models import CollectorConfig, Connection, Run, Target
 from ..schemas import CollectorConfigOut, CollectorConfigPatch
 
@@ -88,7 +88,7 @@ def update_collector(config_id: int, body: CollectorConfigPatch,
     return {"ok": True}
 
 
-@router.post("/{config_id}/run")
+@router.post("/{config_id}/run", dependencies=[Depends(require_live_instance)])
 def run_now(config_id: int, background: BackgroundTasks,
             db: Session = Depends(get_db)):
     if db.get(CollectorConfig, config_id) is None:

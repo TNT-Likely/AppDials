@@ -51,6 +51,7 @@ const messages: Record<string, string> = {
   "已开始发送，结果稍后刷新可见": "Sending report. Delivery status will update shortly.",
   "公网地址必须以 http:// 或 https:// 开头": "The public URL must start with http:// or https://.",
   "请选择已启用的通知渠道": "Choose an enabled notification channel.",
+  "请先选择通知渠道": "Choose a notification channel first.",
   "请选择单独的备份目录": "Choose a dedicated backup directory.",
   "备份目录应放在数据卷外": "Choose a backup directory outside the data volume.",
   "请使用已配置的 rclone 目录或挂载卷的绝对路径": "Use an rclone remote or an absolute path on a mounted volume.",

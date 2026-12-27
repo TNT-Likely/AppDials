@@ -4,9 +4,16 @@ from __future__ import annotations
 
 from fastapi import Cookie, Depends, HTTPException
 
+from .database import get_db
+from .models import Setting
 from .security import verify_token
 
 COOKIE_NAME = "appdials_token"
+
+
+def require_live_instance(db=Depends(get_db)) -> None:
+    if Setting.is_sample(db):
+        raise HTTPException(403, "Platform requests are disabled in sample instances.")
 
 
 def session_cookie(appdials_token: str | None = Cookie(default=None),

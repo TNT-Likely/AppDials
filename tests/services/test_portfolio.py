@@ -553,3 +553,27 @@ def test_brief_settings_api(db, monkeypatch, portfolio_apps, brief_settings):
     settings = client.get("/api/notify/brief").json()["settings"]
     assert settings["channel_id"] is None and settings["enabled"] is True
     assert brief_sender.configured(db) is False
+
+
+def test_sample_keeps_failure_visible_without_platform_requests(db, portfolio_apps):
+    from fastapi.testclient import TestClient
+    from src.main import app as api
+    from src.models import Setting
+    from src.services import runner, scheduler
+
+    marker = Setting(key="sample_instance", value="true")
+    db.add(marker)
+    db.commit()
+    try:
+        with TestClient(api) as client:
+            client.post("/api/auth/login", json={"password": "test-password-123"})
+            assert not scheduler.next_runs()
+            assert runner.execute_all() == []
+            collector = db.query(CollectorConfig).filter_by(collector_key="github.repos").first()
+            assert client.post(f"/api/collectors/{collector.id}/run").status_code == 403
+            assert client.post(f"/api/connections/{collector.connection_id}/test").status_code == 403
+            groups = client.get("/api/portfolio").json()["digest"]["groups"]
+            assert any(group["category"] == "collection" for group in groups)
+    finally:
+        db.delete(marker)
+        db.commit()
