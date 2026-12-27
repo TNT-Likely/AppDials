@@ -107,7 +107,17 @@ def send(trigger: str = "manual", now: datetime | None = None) -> dict | None:
             if scheduled and (not config.enabled or local < _due(config, local) or settled(state, day)):
                 return None
             lang = "zh" if get_settings().report_lang.lower().startswith("zh") else "en"
-            digest = signals.digest(signals.collect(db, day), limit=signals.MAX_LINES)
+            # Reports are judged on the UTC day, like the dashboards; the local day
+            # only names the brief and decides when it is due.
+            digest = signals.digest(signals.collect(db, local.astimezone(timezone.utc).date()),
+                                    limit=signals.MAX_LINES)
+            # Unlike the instant alerts, a brief repeats what is still true. Saying for
+            # how long keeps a problem that is already known from reading as new.
+            ages = _ages({item["key"] for group in digest["groups"] for item in group["items"]},
+                         read(db, "brief_history", []), day)
+            for group in digest["groups"]:
+                for item in group["items"]:
+                    item["days"] = ages[item["key"]]
             title, text = signals.render(digest, lang, day)
             attempts = state.get("attempts", 0) + 1 if state.get("date") == day.isoformat() else 1
             entry = {"date": day.isoformat(), "time": local.isoformat(timespec="seconds"),
@@ -144,9 +154,29 @@ def send(trigger: str = "manual", now: datetime | None = None) -> dict | None:
         _lock.release()
 
 
+def _ages(keys: set[str], history: list[dict], today: date) -> dict[str, int]:
+    """Days in a row a line has been in a brief, today included. 1 means it is new."""
+    ages = dict.fromkeys(keys, 1)
+    today_key = today.isoformat()
+    seen, expected = set(), today - timedelta(days=1)
+    for entry in history:                       # newest first; several sends may share a day
+        day = entry.get("date")
+        if not isinstance(day, str) or day >= today_key or day in seen:
+            continue                            # earlier briefs of today are not earlier days
+        if day != expected.isoformat():
+            break                               # a day without a brief ends the streak
+        seen.add(day)
+        previous = {item["key"] for item in entry.get("items") or []}
+        for key in keys:
+            if ages[key] == len(seen) and key in previous:
+                ages[key] += 1
+        expected -= timedelta(days=1)
+    return ages
+
+
 def _record(item: dict) -> dict:
     """History keeps the sentences and where they point, not whole review texts."""
-    keys = ("key", "category", "apps", "level", "text_zh", "text_en", "href", "count", "release")
+    keys = ("key", "category", "apps", "level", "text_zh", "text_en", "href", "count", "release", "days")
     record = {key: item[key] for key in keys if item.get(key) is not None}
     if item.get("children"):
         record["children"] = [child["key"] for child in item["children"]]

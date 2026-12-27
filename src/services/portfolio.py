@@ -136,7 +136,7 @@ def _app_row(app, boards: dict[str, dict]) -> dict:
 
 
 def build(db, today: date | None = None) -> dict:
-    today = today or date.today()
+    today = today or signals.utc_today()
     apps = signals.ordered_apps(db)
     slices = signals.load_slices(db)
     rows = [_app_row(app, slices.get(app.id, {})) for app in apps]

@@ -21,7 +21,7 @@ window ends on a reported day instead of on today.
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlencode
 
 from ..models import App, BoardPayload, CollectorConfig, Connection, Run, Setting, Target
@@ -72,6 +72,17 @@ MAX_LINES = 8
 
 def _store(source: str) -> str:
     return "App Store" if source == "ios" else "Google Play"
+
+
+def utc_today() -> date:
+    """The clock every "how late is this report" check uses.
+
+    Report dates and the dashboards' own lag figures are counted in UTC days. A
+    server west of UTC would otherwise call every report late for a few hours
+    after local midnight, and call the GitHub snapshot late before 08:00 in
+    Asia/Shanghai, where its UTC day key still says yesterday.
+    """
+    return datetime.now(timezone.utc).date()
 
 
 def _signal(key, category, text_zh, text_en, href, *, apps=(), order=-1, source=None,
@@ -266,7 +277,7 @@ def ordered_apps(db) -> list[App]:
 
 def delay_signals(db, today: date | None = None) -> list[dict]:
     """Only the delayed reports; the doctor and the monitor ask for these alone."""
-    today = today or date.today()
+    today = today or utc_today()
     slices = load_slices(db, ("health",))
     return [signal for index, app in enumerate(ordered_apps(db))
             for signal in _delay_signals(app, slices.get(app.id, {}).get("health"), today, index)]
@@ -274,7 +285,7 @@ def delay_signals(db, today: date | None = None) -> list[dict]:
 
 def collect(db, today: date | None = None, *, apps=None, slices=None) -> list[dict]:
     """Every signal that is true right now, in brief reading order."""
-    today = today or date.today()
+    today = today or utc_today()
     apps = apps if apps is not None else ordered_apps(db)
     order = {app.id: index for index, app in enumerate(apps)}
     slices = slices if slices is not None else load_slices(db)
@@ -331,12 +342,16 @@ def _merge(signals: list[dict]) -> list[dict]:
             continue
         buckets.setdefault(cause, []).append(signal)
     for (name, owner, *_), group in buckets.items():
+        # One name per cause whether it has one part or several today, so a line that
+        # grows from one late feed to three is still recognised as the same line tomorrow.
         first = group[0]
+        key = (f"collectors:{owner}:{first['kind']}" if name == "collectors"
+               else f"delays:{owner}")
         if len(group) == 1:
-            out.append(first)
+            out.append({**first, "key": key})
         elif name == "collectors":
             keys = "、".join(signal["collector"] for signal in group)
-            out.append({**first, "key": f"collectors:{owner}:{first['kind']}", "children": group,
+            out.append({**first, "key": key, "children": group,
                         "size": sum(signal["size"] for signal in group),
                         "text_zh": f"{first['connection_name']} · {len(group)} 个采集器连续失败：{keys}",
                         "text_en": (f"{first['connection_name']} · {len(group)} collectors failing: "
@@ -344,7 +359,7 @@ def _merge(signals: list[dict]) -> list[dict]:
         else:
             # Name the feed that is the most overdue beyond what its platform promises.
             worst = max(group, key=lambda signal: (signal["size"], signal["lag_days"]))
-            out.append({**worst, "key": f"delays:{first['apps'][0]}", "children": group,
+            out.append({**worst, "key": key, "children": group,
                         "size": sum(signal["size"] for signal in group),
                         "text_zh": (f"{first['app_name']} · {len(group)} 项数据延迟 · {worst['metric_name']} "
                                     f"滞后 {worst['lag_days']} 天（预期 {worst['expected']} 天）"),
@@ -380,7 +395,10 @@ def render(summary: dict, lang: str, today: date) -> tuple[str, str]:
     lines = []
     for group in summary["groups"]:
         lines.append(f"{group['label_zh' if zh else 'label_en']} · {len(group['items'])}")
-        lines += [f"· {signal['text_zh' if zh else 'text_en']}" for signal in group["items"]]
+        for signal in group["items"]:
+            days = signal.get("days", 1)        # set by the sender from earlier briefs
+            suffix = (f"（第 {days} 天）" if zh else f" (day {days})") if days > 1 else ""
+            lines.append(f"· {signal['text_zh' if zh else 'text_en']}{suffix}")
     if summary["hidden"]:
         lines.append(f"另有 {summary['hidden']} 项，详见 AppDials" if zh
                      else f"And {summary['hidden']} more in AppDials")

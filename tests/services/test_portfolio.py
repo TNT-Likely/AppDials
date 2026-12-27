@@ -133,7 +133,8 @@ def portfolio_apps(db):
     for app in apps:
         rebuild_app(db, app, as_of=TODAY)
     db.expire_all()
-    yield {app.key: app for app in apps} | {"github_config": github_config.id}
+    yield {app.key: app for app in apps} | {"github_config": github_config.id,
+                                           "github_connection": config}
     db.expire_all()
     db.query(Run).filter(Run.collector_key == "github.repos", Run.connection_id == config).delete()
     for key in ("apple:portfolio:sales_daily", "apple:second-team:sales_daily", "github:portfolio:repos"):
@@ -301,9 +302,9 @@ def test_portfolio_page_data(db, monkeypatch, portfolio_apps):
     from fastapi.testclient import TestClient
 
     from src.main import app as api
-    from src.services import portfolio
+    from src.services import signals
 
-    monkeypatch.setattr(portfolio, "date", FrozenDate)
+    monkeypatch.setattr(signals, "utc_today", lambda: TODAY)
     client = TestClient(api)
     assert client.get("/api/portfolio").status_code == 401
     assert client.post("/api/auth/login", json={"password": "test-password-123"}).status_code == 200
@@ -311,6 +312,7 @@ def test_portfolio_page_data(db, monkeypatch, portfolio_apps):
     assert set(payload) == {"generated_at", "today", "apps", "digest", "ranking", "brief"}
     assert payload["today"] == "2026-12-27" and payload["brief"]["enabled"] is False
     rows = {row["key"]: row for row in payload["apps"]}
+    duet_id = portfolio_apps["duet"].id
     assert [row["key"] for row in payload["apps"]] == ["notes", "tracker", "library", "duet"]
     assert rows["notes"]["platforms"] == {"ios": True, "play": False, "github": False}
     assert rows["tracker"]["platforms"] == {"ios": False, "play": True, "github": False}
@@ -324,7 +326,9 @@ def test_portfolio_page_data(db, monkeypatch, portfolio_apps):
     assert rows["library"]["stars"] == 42 and rows["library"]["through"] == {"github": "2026-12-27"}
     assert rows["duet"]["attention"] == {"alerts": 2, "notices": 1}
     assert rows["tracker"]["attention"] == {"alerts": 0, "notices": 1}
-    assert rows["library"]["signals"] == [f"collector:{portfolio_apps['github_config']}"]
+    # One line per cause whether it has one part or several: its name stays the same on later days.
+    assert rows["library"]["signals"] == [f"collectors:{portfolio_apps['github_connection']}:failed"]
+    assert rows["duet"]["signals"] == [f"{duet_id}:crashes", f"reviews:{duet_id}:ios", "delays:duet"]
     late = [feed for feed in rows["tracker"]["feeds"] if feed["late"]]
     assert [feed["key"] for feed in late] == ["installs_daily", "store_traffic_daily", "crashes_daily"]
     # Every line of the digest points at a page of the app it names.
@@ -407,10 +411,25 @@ def test_brief_is_sent_once_a_day_and_retries_after_failure(db, monkeypatch, por
     assert brief_sender.next_run(db, later) == datetime(2026, 12, 28, 14, 0, tzinfo=ZONE).isoformat()
     # Sending by hand does not consume the day's scheduled delivery.
     assert brief_sender.send("manual", later)["status"] == "sent" and len(sent) == 3
+    tomorrow = NOW + timedelta(days=1)
+    brief_sender.dispatch(tomorrow - timedelta(minutes=1))
+    assert len(sent) == 3, "tomorrow's brief waits for its time"
+    brief_sender.dispatch(tomorrow)
+    lines = sent[3][1].splitlines()
+    assert len(sent) == 4 and sent[3][0] == "AppDials · 每日简报 · 12月28日"
+    # Still-true problems say how long they have lasted; new and stale ones do not pretend.
+    assert "· Tracker · 3 项数据延迟 · 崩溃 滞后 19 天（预期 5 天）（第 2 天）" in lines
+    assert "· Duet · 3 项数据延迟 · 装机 / 活跃设备 滞后 18 天（预期 16 天）（第 2 天）" in lines
+    assert "· Library · 仓库快照 滞后 1 天（预期 0 天）" in lines and "数据延迟 · 3" in lines
+    assert "崩溃异常 · 1" not in lines, "a week that is now too old to act on is dropped"
     history = automation.read(db, "brief_history", [])
-    assert [entry["status"] for entry in history] == ["sent", "sent", "failed"]
-    assert history[0]["trigger"] == "manual" and len(history[1]["items"]) == 6
-    assert history[1]["items"][0]["href"] == "/admin/runs?collector=github.repos"
+    assert [entry["status"] for entry in history] == ["sent", "sent", "sent", "failed"]
+    assert history[1]["trigger"] == "manual" and len(history[2]["items"]) == 6
+    assert history[2]["items"][0]["href"] == "/admin/runs?collector=github.repos"
+    ages = {item["text_zh"]: item["days"] for item in history[0]["items"]}
+    assert ages["Library · 仓库快照 滞后 1 天（预期 0 天）"] == 1
+    assert all(days == 2 for text, days in ages.items() if "仓库快照" not in text)
+    assert brief_sender.next_run(db, tomorrow) == datetime(2026, 12, 29, 14, 0, tzinfo=ZONE).isoformat()
 
 
 def test_brief_gives_up_after_four_attempts_and_can_stay_quiet(db, monkeypatch, portfolio_apps, brief_settings):
@@ -447,6 +466,26 @@ def test_brief_gives_up_after_four_attempts_and_can_stay_quiet(db, monkeypatch, 
     monkeypatch.setattr(brief_sender.notify, "send", lambda *args, **kwargs: calls.append(args))
     entry = brief_sender.send("manual", NOW)
     assert entry["status"] == "sent" and entry["count"] == 0 and len(calls) == 5
+
+
+def test_repeated_lines_say_how_long_they_have_lasted():
+    from src.services import brief_sender, signals
+
+    def entry(day, *keys):
+        return {"date": day.isoformat(), "items": [{"key": key} for key in keys]}
+
+    history = [entry(TODAY, "a", "b", "c"), entry(TODAY, "a", "b"),            # a resend today
+               entry(TODAY - timedelta(1), "a", "b"), entry(TODAY - timedelta(2), "a", "x"),
+               entry(TODAY - timedelta(4), "a")]                                # a gap ends the streak
+    assert brief_sender._ages({"a": 1, "b": 1, "c": 1}, history, TODAY) == {"a": 3, "b": 2, "c": 1}
+    line = {"key": "late:1:downloads", "text_zh": "Notes · 每日下载 滞后 3 天",
+            "text_en": "Notes · Daily downloads 3 days behind"}
+    summary = {"groups": [{"label_zh": "数据延迟", "label_en": "Delayed data", "items": [dict(line, days=4)]}],
+               "hidden": 0}
+    assert signals.render(summary, "zh", TODAY)[1] == "数据延迟 · 1\n· Notes · 每日下载 滞后 3 天（第 4 天）"
+    assert signals.render(summary, "en", TODAY)[1] == "Delayed data · 1\n· Notes · Daily downloads 3 days behind (day 4)"
+    summary["groups"][0]["items"] = [line]                  # a line the sender has not dated reads as new
+    assert signals.render(summary, "en", TODAY)[1].endswith("days behind")
 
 
 def test_brief_settings_api(db, monkeypatch, portfolio_apps, brief_settings):
