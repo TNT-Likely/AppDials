@@ -75,6 +75,16 @@
 .import-toolbar { padding-bottom: 15px; margin-bottom: 16px; border-bottom: 1px solid var(--rule); }
 .import-toolbar h2 { margin: 0 auto 0 0; }
 .import-toolbar .ui-select { max-width: min(100%, 320px); }
+.import-toolbar .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+.import-recap { gap: 12px; }
+.import-recap h2 { font-size: 17px; letter-spacing: -.35px; }
+.import-recap p { color: var(--ink-3); font-size: 12px; }
+.import-recap > div:not(.ui-select) { margin-right: auto; }
 .import-plan {
   justify-content: space-between;
   padding: 12px 14px;
@@ -128,5 +138,8 @@
   .import-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .import-metrics button { padding: 10px; }
   .import-toolbar .ui-select { order: 1; width: 100%; max-width: 100%; }
+  .import-toolbar .btn.primary { order: 2; width: 100%; min-height: 42px; }
+  .import-chart .import-toolbar h2 { width: 100%; }
+  .import-chart .import-toolbar .btn:not(.primary) { flex: auto; }
   .import-page .btn { white-space: normal; }
 }

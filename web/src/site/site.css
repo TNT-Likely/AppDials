@@ -56,6 +56,7 @@ footer.ad-bar { border-top: 1px solid var(--rule); padding: 28px 0; font-size: 1
 .ad-site:lang(zh) :is(h1, h2) { letter-spacing: -.025em; line-height: 1.24; }
 .ad-hero > p, .ad-host > p { max-width: 660px; margin: auto; font-size: clamp(16px, 1.5vw, 19px); text-wrap: pretty; }
 .ad-actions { justify-content: center; margin-top: 28px; gap: 14px; flex-wrap: wrap; }
+.ad-hero .ad-recap-note { margin-top: 14px; font-size: 14px; line-height: 1.5; text-wrap: balance; }
 .ad-hero figure { margin: clamp(38px, 4.5vw, 70px) auto 30px; }
 .ad-hero figure a {
   display: block;
@@ -160,8 +161,7 @@ footer.ad-bar { border-top: 1px solid var(--rule); padding: 28px 0; font-size: 1
   .ad-bar { gap: 12px; padding: 18px 0; }
   .ad-bar nav { gap: 14px; }
   .ad-bar .language-switch { min-height: 34px; }
-  .ad-bar .ad-button { display: none; }
-  .ad-site:has(.ad-docs) .ad-bar .ad-button { display: inline-flex; padding: 7px 10px; }
+  .ad-bar .ad-button { padding: 7px 10px; }
   .ad-site:has(.ad-docs) .ad-bar nav > a:first-child { display: none; }
   .ad-hero h1 { font-size: clamp(40px, 11.7vw, 60px); }
   .ad-actions { font-size: 14px; gap: 10px; }
@@ -169,4 +169,11 @@ footer.ad-bar { border-top: 1px solid var(--rule); padding: 28px 0; font-size: 1
   .ad-hero figcaption { font-size: 12px; }
   .ad-example img { border-radius: 10px; }
   footer.ad-bar > :first-child { width: 100%; }
+}
+
+@media (max-width: 420px) {
+  .ad-bar nav > a:first-child { display: none; }
+  .ad-hero { padding-top: 26px; }
+  .ad-hero .ad-actions { display: grid; grid-template-columns: min(100%, 320px); margin-top: 22px; }
+  .ad-hero .ad-recap-note { font-size: 13px; }
 }

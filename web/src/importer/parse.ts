@@ -146,12 +146,15 @@ function parseReport(text: string, filename: string) {
       throw new Error(t("Record ", "记录 ") + line + " · " + (err as Error).message);
     }
   }
-  if (!apps.size) throw new Error(t("No supported download or install rows found.", "报表没有可用的下载或安装记录。"));
+  // An Apple daily file may contain only in-app purchases. Keep the other
+  // days in a yearly batch without treating this file as zero downloads.
+  if (!apps.size && !ignored) throw new Error(noRows);
   return { apps, platform: apple ? "ios" as const : "play" as const, ignored };
 }
 
 // Use a bounded stream for compressed Sales & Trends downloads as well as plain text.
 const sizeLimit = 16 * 1024 * 1024;
+const noRows = t("No supported download or install rows found.", "报表没有可用的下载或安装记录。");
 async function readFile(file: File, remaining: number) {
   const limit = t("Select up to 16 MB of uncompressed data at a time.", "单次请选择解压后不超过 16 MB 的报表。");
   if (file.size > sizeLimit) throw new Error(limit);
@@ -216,6 +219,7 @@ export async function parseFiles(files: File[]) {
       throw new Error(file.name + " · " + detail);
     }
   }
+  if (!apps.size) throw new Error(noRows);
   const reports = Array.from(apps.values(), ({ app, daily }) => ({
     ...app, days: [...daily.values()].sort(chronological),
   }));

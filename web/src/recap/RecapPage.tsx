@@ -4,8 +4,10 @@ import { DateField, Select } from "../components/controls";
 import { Icon } from "../components/Icon";
 import { AppsContext } from "../data";
 import { isEnglish, t } from "../i18n";
+import type { LocalReport } from "../importer/parse";
 import type { BoardApp } from "../types";
 import { draw, formats, type Design, type Format } from "./artwork";
+import { localMetrics, localPeriod, localPeriods } from "./local";
 import {
   caption, formatStat, metrics, milestone, period, releases, series, shift, stories, titles, today,
   type Card, type Field, type Language, type Story,
@@ -48,11 +50,14 @@ function Preview({ card, design }: { card: Card; design: Design }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [feedback, setFeedback] = useState("");
   const [manual, setManual] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [downloaded, setDownloaded] = useState(false);
   const text = caption(card);
   const [width, height] = formats[design.format];
   useLayoutEffect(() => {
     const target = canvas.current!;
     draw(target, card, design);
+    if (document.fonts.status === "loaded") return;
     let active = true;
     document.fonts.ready.then(() => { if (active) draw(target, card, design); });
     return () => { active = false; };
@@ -68,7 +73,14 @@ function Preview({ card, design }: { card: Card; design: Design }) {
   }
 
   function download() {
-    canvas.current?.toBlob(blob => {
+    const target = canvas.current;
+    if (!target || exporting) return;
+    setFeedback("");
+    setExporting(true);
+    target.toBlob(blob => {
+      // A change of app, caption or privacy options replaces the preview.
+      if (target !== canvas.current) return;
+      setExporting(false);
       if (!blob) {
         setFeedback(t("PNG export failed. Please retry.", "导出失败，请重试。"));
         return;
@@ -78,6 +90,7 @@ function Preview({ card, design }: { card: Card; design: Design }) {
       link.download = `appdials-${design.format.replace(":", "x")}.png`;
       link.href = url;
       link.click();
+      setDownloaded(true);
       setTimeout(() => URL.revokeObjectURL(url), 30000);
     }, "image/png");
   }
@@ -89,13 +102,20 @@ function Preview({ card, design }: { card: Card; design: Design }) {
     <div className="recap-actions">
       <small>{width} × {height} px</small>
       <button className="btn" onClick={copy}>{t("Copy caption", "复制文案")}</button>
-      <button className="btn primary" onClick={download}>
-        {t("Download PNG", "下载 PNG")} <Icon name="upload" size={15} />
+      <button className="btn primary" onClick={download} disabled={exporting} aria-busy={exporting}>
+        {exporting ? t("Exporting…", "导出中…") : t("Download PNG", "下载 PNG")} <Icon name="upload" size={15} />
       </button>
     </div>
     {manual && <textarea readOnly aria-label={t("Caption", "分享文案")} rows={6}
       value={text} onFocus={e => e.target.select()} />}
     {feedback && <p role="status">{feedback}</p>}
+    {downloaded && <p className="recap-feedback">
+      <a href="https://github.com/TNT-Likely/AppDials/issues/new?template=recap-feedback.yml"
+        target="_blank" rel="noreferrer">
+        {t("Give feedback on GitHub", "在 GitHub 反馈使用体验")} ↗
+      </a>
+      {" "}{t("Keep your reports and private figures out of public issues.", "请勿在公开反馈中附上报表或敏感数字。")}
+    </p>}
   </>;
 }
 
@@ -165,19 +185,31 @@ function Appearance({ design, update, identity }: {
   </>;
 }
 
-interface Props { appKey: string; demo?: boolean }
+type EditorProps = { demo: boolean } & (
+  | { app: BoardApp; apps: BoardApp[]; report?: never }
+  | { report: LocalReport; app?: never; apps?: never }
+);
 
-function Editor({ app, apps, demo }: { app: BoardApp; apps: BoardApp[]; demo: boolean }) {
-  const now = demo ? app.built_at?.slice(0, 10) ?? today() : today();
-  const [story, setStory] = useState<Story>("month");
-  const [month, setMonth] = useState((app.app?.data_through || now).slice(0, 7));
+function Editor({ app, apps, demo, report }: EditorProps) {
+  const months = useMemo(() => report && localPeriods(report), [report]);
+  const earliest = report?.days[0]?.date ?? "2008-01-01";
+  const now = report?.days.at(-1)?.date ?? (demo ? app?.built_at?.slice(0, 10) ?? today() : today());
+  const [story, setStory] = useState<Story>(report ? "year" : "month");
+  const [month, setMonth] = useState((app?.app?.data_through || now).slice(0, 7));
   const [year, setYear] = useState(now.slice(0, 4));
-  const [from, setFrom] = useState(shift(now, -89));
+  const [from, setFrom] = useState(() => {
+    const initial = shift(now, report ? -365 : -89);
+    return initial < earliest ? earliest : initial;
+  });
   const [through, setThrough] = useState(now);
   const [releaseId, setReleaseId] = useState("");
   const [language, setLanguage] = useState<Language>(uiLanguage);
   const [primary, setPrimary] = useState<Field>("ios_downloads");
   const [identity, setIdentity] = useState(true);
+  // A Play CSV often only identifies the app by its package. Never use an
+  // identifier as the default public name, or write the alias to local storage.
+  const [alias, setAlias] = useState(() => report && report.name !== report.id
+    ? Array.from(report.name.replace(/\s+/g, " ")).slice(0, 64).join("") : "");
   const [totals, setTotals] = useState(true);
   const [revenue, setRevenue] = useState(false);
   const [credit, setCredit] = useState(true);
@@ -188,8 +220,8 @@ function Editor({ app, apps, demo }: { app: BoardApp; apps: BoardApp[]; demo: bo
   const yearly = story === "year";
   const openSource = story === "github";
   const en = language === "en";
-  const releaseData = useRequest(useMemo(() => releaseStory
-    ? (signal: AbortSignal) => releases(app.key, demo, signal) : null, [releaseStory, app.key, demo]));
+  const releaseData = useRequest(useMemo(() => app && releaseStory
+    ? (signal: AbortSignal) => releases(app.key, demo, signal) : null, [releaseStory, app, demo]));
   const options = (releaseData.data ?? []).filter(item => item.date <= now).map(item => ({
     ...item, value: item.source + "/" + item.version,
     label: `${item.source === "ios" ? "iOS" : "Play"} · ${item.version} · ${item.date}`,
@@ -200,16 +232,25 @@ function Editor({ app, apps, demo }: { app: BoardApp; apps: BoardApp[]; demo: bo
   const monthEnd = new Date(Date.UTC(monthYear, number, 0)).toISOString().slice(0, 10);
   const boundary = custom ? through : yearly ? year + "-12-31"
     : releaseStory && start ? shift(start, 6) : monthEnd;
-  const lastReport = app.app?.data_through;
+  const lastReport = app?.app?.data_through;
   const limit = story === "month" && lastReport && lastReport.startsWith(month) && lastReport < now
     ? lastReport : now;
-  const end = boundary > limit ? limit : boundary;
-  const range = useMemo(() => start && end && start <= end ? period(start, end) : null, [start, end]);
-  const valid = range && range.length <= 366 && start >= "2008-01-01";
-  const data = useRequest(useMemo(() => valid
+  // Keep a full calendar denominator even if only a few days were imported.
+  // Plot and label only the actual interval, with gaps for missing days inside.
+  const end = !report && boundary > limit ? limit : boundary;
+  const requested = useMemo(() => start && end && start <= end ? period(start, end) : null, [start, end]);
+  const valid = requested && requested.length <= 366 &&
+    (report && !custom || requested.start >= earliest && requested.end <= now);
+  const range = useMemo(() => report && valid
+    ? localPeriod(report, requested.start, requested.end) : requested, [report, requested, valid]);
+  const data = useRequest(useMemo(() => app && valid && range
     ? (signal: AbortSignal) => series(portfolio ? apps : [app], range, demo, signal)
     : null, [valid, portfolio, apps, app, range, demo]));
-  const available = useMemo(() => data.data && range ? metrics(data.data, range) : [], [data.data, range]);
+  const available = useMemo(() => {
+    if (!valid || !range) return [];
+    if (report) return localMetrics(report, range);
+    return data.data ? metrics(data.data, range) : [];
+  }, [report, data.data, range, valid]);
   const visible = available.filter(item => {
     if (openSource) return item.field === "github_stars";
     if (releaseStory) {
@@ -219,21 +260,34 @@ function Editor({ app, apps, demo }: { app: BoardApp; apps: BoardApp[]; demo: bo
   });
   const lead = visible.find(item => item.field === primary) ?? visible[0];
   function makeCard(): Card | null {
-    if (!lead || !range) return null;
-    const stat = (metric: typeof lead) => formatStat(metric, range.length, language, totals);
+    if (!lead || !range || !requested) return null;
+    const stat = (metric: typeof lead) => formatStat(metric, requested.length, language, totals);
     const primaryStat = stat(lead);
     const goal = custom ? milestone(lead, range, language, totals) : null;
     if (goal) primaryStat.delta = "";
     const details = custom ? [] : visible.filter(item => item !== lead).map(stat)
       .filter(item => item.amount || item.delta).slice(0, 3);
     const compared = [primaryStat, ...details].some(item => item.delta);
-    const comparison = compared
+    let comparison = compared
       ? (en ? `vs. preceding ${range.length} days` : `对比前 ${range.length} 天`)
       : (en ? "Reported dates only" : "按已收报表统计");
+    if (report && !custom && lead.covered < requested.length) {
+      const date = today();
+      const current = range.start === requested.start && lead.covered === range.length
+        && range.end >= shift(date, -1) && range.end <= date && requested.end >= date;
+      const partial = current
+        ? yearly ? (en ? "Year to date" : "年初至今") : (en ? "Month to date" : "月初至今")
+        : yearly ? (en ? "Partial year" : "年度数据不完整") : (en ? "Partial month" : "月度数据不完整");
+      const coverage = lead.covered + "/" + requested.length + (en ? " days" : " 天");
+      comparison = partial + " · " + (compared ? comparison : coverage);
+    }
     let title = stories[story][language];
+    if (report && yearly) title = year + (en ? " in review" : " 年度回顾");
     if (releaseStory && release && identity) title += " · " + release.version;
+    const name = report ? alias.trim() || (en ? "My app" : "我的应用")
+      : portfolio ? (en ? "My portfolio" : "我的应用") : app.name;
     return {
-      name: identity ? (portfolio ? (en ? "My portfolio" : "我的应用") : app.name) : "",
+      name: identity ? name : "",
       title, dates: range.start + " — " + range.end,
       primary: primaryStat, details, points: goal?.points ?? lead.points, comparison: goal?.note ?? comparison,
       attribution: credit ? (en ? "Made with AppDials" : "由 AppDials 生成") : "",
@@ -241,9 +295,10 @@ function Editor({ app, apps, demo }: { app: BoardApp; apps: BoardApp[]; demo: bo
     };
   }
   const card = makeCard();
-  const periods = Array.from({ length: Number(now.slice(0, 4)) - 2007 }, (_, i) =>
-    String(Number(now.slice(0, 4)) - i));
+  const periods = months ? [...new Set(months.map(value => value.slice(0, 4)))]
+    : Array.from({ length: Number(now.slice(0, 4)) - 2007 }, (_, i) => String(Number(now.slice(0, 4)) - i));
   const choices = (Object.keys(stories) as Story[]).filter(key => {
+    if (report) return key === "year" || key === "month" || key === "milestone";
     if (key === "portfolio") return apps.length > 1;
     if (key === "github") return !!app.app?.main_repo;
     if (key === "release") return !!(app.app?.apple_id || app.app?.play_package);
@@ -251,9 +306,15 @@ function Editor({ app, apps, demo }: { app: BoardApp; apps: BoardApp[]; demo: bo
   });
   const failure = releaseStory && releaseData.error || data.error;
   const noRelease = releaseStory && releaseData.data && !release;
-  const loading = releaseStory && !releaseData.data || valid && !data.data;
+  const loading = !report && (releaseStory && !releaseData.data || valid && !data.data);
   const appLabel = portfolio ? t("Portfolio name", "作品集名称") : t("App name and icon", "应用名称与图标");
-  const subtitle = custom
+  const subtitle = report && custom
+    ? t("Counts accumulate on reported days. Active devices show the latest reported balance.",
+      "仅累计有报表的日期。活跃设备按最近一次上报的数量展示。")
+    : report
+    ? t("Dates span the first and last reports. Coverage counts days in the full calendar period. Gaps indicate missing reports.",
+      "图中显示首尾报表日期，覆盖天数按完整自然年或自然月计算。缺报处留空。")
+    : custom
     ? t("Counts accumulate from the start date. Stars and active devices show balances. Milestones use reported days only.",
       "从开始日期累计，Star 和活跃设备按当日存量展示。里程碑仅依据已报日期计算。")
     : portfolio
@@ -273,13 +334,17 @@ function Editor({ app, apps, demo }: { app: BoardApp; apps: BoardApp[]; demo: bo
       {releaseStory ? <Select aria-label={t("Release", "版本")} value={release?.value ?? ""}
         disabled={!options.length} options={options} onChange={setReleaseId} />
         : custom ? <div className="recap-dates">
-          <DateField aria-label={t("Start date", "开始日期")} value={from} min="2008-01-01" max={through || now} onChange={setFrom} />
+          <DateField aria-label={t("Start date", "开始日期")} value={from} min={earliest} max={through || now} onChange={setFrom} />
           <span>–</span>
-          <DateField aria-label={t("End date", "结束日期")} value={through} min={from || "2008-01-01"} max={now} onChange={setThrough} />
+          <DateField aria-label={t("End date", "结束日期")} value={through} min={from || earliest} max={now} onChange={setThrough} />
         </div> : <>
           <Select aria-label={t("Year", "年份")} value={yearly ? year : String(monthYear)}
             options={periods.map(value => ({ value, label: value }))} onChange={value => {
-              if (yearly) setYear(value);
+              if (months) {
+                setYear(value);
+                const next = value + month.slice(4);
+                setMonth(months.includes(next) ? next : months.find(entry => entry.startsWith(value))!);
+              } else if (yearly) setYear(value);
               else {
                 const next = value + month.slice(4);
                 setMonth(next > now.slice(0, 7) ? now.slice(0, 7) : next);
@@ -290,9 +355,10 @@ function Editor({ app, apps, demo }: { app: BoardApp; apps: BoardApp[]; demo: bo
               value: i + 1,
               label: new Date(monthYear, i, 1).toLocaleDateString(t("en-US", "zh-CN"), { month: "long" }),
               disabled: Date.UTC(monthYear, i, 1) > Date.parse(now),
-            }))} onChange={v => setMonth(monthYear + "-" + v.padStart(2, "0"))} />}
+            })).filter(({ value }) => !months || months.includes(monthYear + "-" + String(value).padStart(2, "0")))}
+            onChange={v => setMonth(monthYear + "-" + v.padStart(2, "0"))} />}
         </>}
-      {visible.length > 1 && <Select aria-label={t("Main metric", "主指标")} value={lead.field}
+      {visible.length > 1 && <Select className="recap-metric" aria-label={t("Main metric", "主指标")} value={lead.field}
         options={visible.map(({ field }) => ({ value: field, label: titles[field][uiLanguage] }))}
         onChange={v => setPrimary(v as Field)} />}
     </div>
@@ -300,7 +366,9 @@ function Editor({ app, apps, demo }: { app: BoardApp; apps: BoardApp[]; demo: bo
       <section className="card recap-preview">
         {failure || (loading ? <p className="empty">{t("Preparing recap…", "正在生成成绩单…")}</p>
           : noRelease ? <p className="empty">{t("No published versions yet.", "暂无已发布版本。")}</p>
-          : !valid ? <p role="alert">{t("Choose up to 366 days through today.", "请选择截至今天、最多 366 天的区间。")}</p>
+          : !valid ? <p role="alert">{report
+            ? t("Choose up to 366 days within the report dates.", "请在报表范围内选择最多 366 天。")
+            : t("Choose up to 366 days through today.", "请选择截至今天、最多 366 天的区间。")}</p>
           : card ? <Preview key={caption(card)} card={card} design={design} />
           : <p className="empty">{t("No visible metrics for these dates. Try another period or check your sharing options.",
             "所选日期暂无可显示指标，请更改周期或检查分享选项。")}</p>)}
@@ -314,9 +382,14 @@ function Editor({ app, apps, demo }: { app: BoardApp; apps: BoardApp[]; demo: bo
         </div>
         <h2>{t("Include on card", "展示内容")}</h2>
         <label><input type="checkbox" checked={identity} onChange={e => setIdentity(e.target.checked)} />{appLabel}</label>
+        {report && identity && <label className="recap-alias">
+          {t("Display name on this card", "本次成绩单显示名")}
+          <input className="ui-field" autoComplete="off" spellCheck={false} value={alias} maxLength={64}
+            placeholder={en ? "My app" : "我的应用"} onChange={e => setAlias(e.target.value)} />
+        </label>}
         <label><input type="checkbox" checked={totals} onChange={e => setTotals(e.target.checked)} />
           {t("Exact figures", "具体数值")}</label>
-        {!openSource && (portfolio || app.app?.apple_id) && (!releaseStory || release?.source === "ios") &&
+        {!openSource && (portfolio || app?.app?.apple_id) && (!releaseStory || release?.source === "ios") &&
           <label><input type="checkbox" checked={revenue} onChange={e => setRevenue(e.target.checked)} />
             {t("iOS proceeds in USD", "iOS 开发者收益（美元）")}</label>}
         <label><input type="checkbox" checked={credit} onChange={e => setCredit(e.target.checked)} />
@@ -327,6 +400,12 @@ function Editor({ app, apps, demo }: { app: BoardApp; apps: BoardApp[]; demo: bo
     </div>
   </section>;
 }
+
+export function LocalRecap({ report, sample }: { report: LocalReport; sample: boolean }) {
+  return <Editor key={`${sample}:${report.platform}:${report.id}`} report={report} demo={sample} />;
+}
+
+interface Props { appKey: string; demo?: boolean }
 
 export default function RecapPage({ appKey, demo = false }: Props) {
   const linked = useContext(AppsContext);

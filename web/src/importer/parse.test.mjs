@@ -37,6 +37,15 @@ test("aggregate daily Apple categories per app, preserve signed units and skip p
   assert.equal(reports[1].days[0].installs, 0);
 });
 
+test("a purchase-only day does not block a batch or invent zero downloads", async () => {
+  const purchase = sales(["515\tPremium\t1/2/2026\t1/2/2026\tIA1\t2"]);
+  const result = await parseFiles([sales(["42\tA\t1/1/2026\t1/1/2026\t1\t7"]), purchase]);
+  assert.equal(result.ignored, 1);
+  assert.equal(result.reports.length, 1);
+  assert.deepEqual(result.reports[0].days.map(day => day.date), ["2026-01-01"]);
+  await assert.rejects(parseFiles([purchase]), /No supported/);
+});
+
 test("merge UTF-16 Play overviews with gaps, changed counts and absent optional values", async () => {
   const first = '2026-02-01,com.example,"1,234",0';
   const { reports: [saved] } = await parseFiles([installs(["2026-02-03,com.example,1,", first])]);

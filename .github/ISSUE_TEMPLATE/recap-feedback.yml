@@ -1,0 +1,36 @@
+name: Recap feedback / 成绩单反馈
+description: Share how the import and image export went. 反馈报表导入和图片导出体验。
+title: "[Recap] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is public. Please omit reports, app identifiers, credentials and private figures.
+        此处公开可见。请勿附上报表、应用标识、密钥或敏感数字。
+  - type: dropdown
+    id: source
+    attributes:
+      label: Data source / 数据来源
+      options:
+        - Apple daily sales / Apple 销售日报
+        - Google Play installs overview / Google Play 安装概览
+        - Built-in sample / 内置样例
+        - Connected dashboard / 已接入的看板
+        - Other / 其他
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: How far did you get? / 进行到了哪一步？
+      options:
+        - Selecting files / 选择文件
+        - Checking the report / 核对报表
+        - Editing the card / 编辑成绩单
+        - Downloaded an image / 已下载图片
+        - Shared the result / 已分享
+  - type: textarea
+    id: experience
+    attributes:
+      label: What worked, or what got in the way? / 哪一步好用，或遇到了什么困难？
+      description: If something failed, include your browser and device type. 如果操作失败，请注明浏览器和设备类型。
+    validations:
+      required: true

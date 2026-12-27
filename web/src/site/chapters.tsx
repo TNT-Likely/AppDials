@@ -3,7 +3,7 @@ import { t } from "../i18n";
 
 const compose = `services:
   appdials:
-    image: ghcr.io/tnt-likely/appdials:0.9.0
+    image: ghcr.io/tnt-likely/appdials:${__APP_VERSION__}
     ports:
       - "\${APPDIALS_BIND:-127.0.0.1}:\${APPDIALS_PORT:-8080}:8080"
     environment:
@@ -19,15 +19,16 @@ export const chapters = [
   {
     id: "start", title: t("Getting started", "快速开始"),
     content: <>
-      <p>{t("AppDials reads platform reports on your server. You can follow a release across iOS, Android and GitHub without shipping a new build or integrating an SDK.",
-        "AppDials 在你的服务器上读取平台报表。无需集成 SDK 或重新打包上架，就能跟踪同一款应用在 iOS、Android 和 GitHub 上的表现。")}</p>
+      <h2>{t("Create a free yearly recap", "免费生成年度成绩单")}</h2>
+      <p><Link to="/demo/import">{t("Open the report importer", "打开报表导入页")}</Link>{t(" and choose an Apple daily sales report, a Google Play installs overview or a sample. Select your app and choose Create recap. Your files stay in your browser. You can download the image without an account or server.",
+        "，选择 Apple 销售日报、Google Play 安装概览或内置样例。选好应用，点击「生成成绩单」即可预览和下载图片。报表仅在本机浏览器中处理，无需注册或部署。")}</p>
       <h2>{t("Try a release review", "从一次版本复盘开始")}</h2>
       <p><Link to="/demo/overview">{t("Open the live demo", "打开在线演示")}</Link>{t(" and pick a metric. Select a bar to see which days account for the change. Check the latest report date before drawing a conclusion. The demo uses fictional apps and synthetic data.",
         "，选择一项指标，点柱子查看哪些日期带来了变化。判断趋势前先核对最新报表日期。演示使用虚构应用和合成数据。")}</p>
-      <h2>{t("Bring your own data", "接入自己的数据")}</h2>
+      <h2>{t("Collect reports on a schedule", "在自己的服务器上定时采集")}</h2>
       <ol>
         <li><Link to="?section=docker">{t("Deploy AppDials", "部署 AppDials")}</Link>{t(" and sign in to your own instance.", "，登录自己的实例。")}</li>
-        <li>{t("For a single file, start with ", "已有报表文件时，选择")}<Link to="?section=import">{t("report import", "导入报表")}</Link>{t(". For scheduled collection, use the setup wizard to verify a platform account and select an app.", "。需要定时采集时，按接入向导验证平台账号并选择应用。")}</li>
+        <li>{t("Use the setup wizard to verify a platform account and select an app.", "按接入向导验证平台账号并选择应用。")}</li>
         <li>{t("In Settings → Apps, link the store IDs and repositories for the same product to one app. Reuse a connection for other apps on the account. Adjust the schedule in Settings → Collectors.",
           "在「管理 → 应用」下，将同一产品的商店标识与仓库绑定到同一款应用。同一账号下的多款应用可以共用连接。在「管理 → 采集器」调整运行时间。")}</li>
       </ol>
@@ -35,20 +36,19 @@ export const chapters = [
     </>,
   },
   {
-    id: "new", title: t("New in 0.9.0", "0.9.0 新功能"),
+    id: "new", title: t(`New in ${__APP_VERSION__}`, `${__APP_VERSION__} 新功能`),
     content: <>
-      <h2>{t("Start with one report", "用一份报表起步")}</h2>
-      <p>{t("Explore the dashboard online before deploying. Drop a report into the local importer to explore your numbers in the browser before setting up API access.",
-        "部署前可以在线体验看板。直接在浏览器中导入一份本地报表，就能查看自己的数据，随后再配置 API 权限。")}</p>
-      <Link to="?section=import">{t("Import a report", "导入报表")} →</Link>
-      <h2>{t("Follow a change in acquisition", "追查获客变化")}</h2>
-      <p>{t("In Acquisition insights, check iOS downloads or Play installs against the previous period. Follow the link to the daily figures and check both periods for gaps.",
-        "在「获客洞察」对比 iOS 下载量或 Play 安装量与上一周期的变化。点开明细，核对每天的数字和两个周期的报表覆盖情况。")}</p>
-      <Link to="/demo/overview">{t("See the overview", "查看数据总览")} →</Link>
-      <h2>{t("Share your progress", "分享应用进展")}</h2>
-      <p>{t("Export a monthly or yearly recap as an image, or choose what visitors see on a public profile and share a badge in your README.",
-        "把月度或年度成绩单导出为图片，也可以选择在公开主页上展示的内容，并在 README 中分享徽章。")}</p>
-      <Link to="?section=recap">{t("Create a recap", "制作成绩单")}</Link> · <Link to="?section=profile">{t("Publish a profile", "发布公开主页")}</Link>
+      <h2>{t("Turn a store report into a recap", "用自己的商店报表生成成绩单")}</h2>
+      <p>{t("Select a report preview, a saved report or a sample and click Create recap. AppDials opens a year in review for the selected app. Switch to a month or mark a milestone, then check which dates the report covers.",
+        "在导入预览、已保存的报表或内置样例中点击「生成成绩单」，即可看到所选应用的年度回顾。也可以切换到月度回顾或里程碑，核对实际覆盖的日期。")}</p>
+      <p>{t("Hide the app name or exact figures, choose a language and download a high-resolution PNG. Copy the matching caption to share alongside it. Everything runs in your browser.",
+        "按需隐藏应用名或具体数值，选择语言，下载高清 PNG 并复制配套文案。整个过程在本机浏览器中完成。")}</p>
+      <Link to="/demo/import">{t("Create a yearly recap", "生成年度成绩单")} →</Link>
+      <p><a href={t("./images/recap.png", "./images/recap-zh.png")}>
+        <img width="1280" height="720" loading="lazy" src={t("./images/recap.png", "./images/recap-zh.png")}
+          alt={t("See a full-size yearly recap created with sample data", "查看用样例数据生成的年度成绩单原图")} />
+      </a></p>
+      <p><Link to="?section=import">{t("Supported files", "支持的报表格式")}</Link> · <Link to="?section=recap">{t("Recap options", "成绩单设置")}</Link></p>
     </>,
   },
   {
@@ -57,8 +57,8 @@ export const chapters = [
       <p>{t("Use Docker with Compose on Linux amd64 or arm64. Create a folder for the installation and save this file as compose.yml.",
         "镜像支持 Linux amd64 和 arm64。安装 Docker 和 Compose 后，新建部署目录，将下面的内容保存为 compose.yml。")}</p>
       <pre><code>{compose}</code></pre>
-      <p>{t("To pull from Docker Hub, use sunxiao0721/appdials:0.9.0 in the image field. Run these commands from the installation folder.",
-        "如需从 Docker Hub 拉取，将 image 改为 sunxiao0721/appdials:0.9.0。在部署目录运行以下命令。")}</p>
+      <p>{t(`To pull from Docker Hub, use sunxiao0721/appdials:${__APP_VERSION__} in the image field. Run these commands from the installation folder.`,
+        `如需从 Docker Hub 拉取，将 image 改为 sunxiao0721/appdials:${__APP_VERSION__}。在部署目录运行以下命令。`)}</p>
       <pre><code>{"docker compose up -d\ndocker compose logs appdials"}</code></pre>
       <h2>{t("First sign-in", "首次登录")}</h2>
       <p>{t("On the Docker host, open ", "在 Docker 主机上打开 ")}<a href="http://localhost:8080">localhost:8080</a>{t(". Find the generated administrator password in the first startup logs or data/.initial_admin_password. Change it in Settings → System.",
@@ -77,14 +77,22 @@ export const chapters = [
   {
     id: "import", title: t("Import a report", "导入报表"),
     content: <>
-      <p>{t("You can import without installing AppDials. Files are parsed in the browser. The browser stores daily results separately for the demo and your self-hosted dashboard. Keep the originals, since clearing site data removes local results and server backups cover only server data.", "无需部署即可导入。文件在浏览器中解析，每日结果保存在浏览器本地，演示站和自托管看板各自独立。请保留原文件，清除网站数据会删除本地结果，服务器备份仅覆盖服务端数据。")}</p>
+      <p><Link to="/demo/import">{t("Open the report importer", "打开报表导入页")}</Link>{t(" to work with your own files or try a sample. You can preview a report and export a recap without saving anything to the site.",
+        "，选择自己的文件或试用内置样例。无需保存报表即可预览数据、导出成绩单。")}</p>
       <ol>
-        <li>{t("Choose an Apple daily sales TSV or Google Play installs overview CSV. Keep the original headers. Each batch can contain up to 16 MB after decompression. If the browser cannot open a gzip file, decompress it first.", "选择 Apple 销售日报 TSV 或 Google Play 安装概览 CSV，保留原始表头。单次导入解压后最多 16 MB。若浏览器无法读取 gzip 文件，请先解压。")}</li>
-        <li>{t("Drop the file into the import area or choose it from your device. Check the app and dates in the preview before confirming.", "拖入文件或从设备选择文件，在预览中核对应用和日期后确认导入。")}</li>
-        <li>{t("Check which days will be added or replaced. If two files disagree about the same day for one app, keep the corrected file and try again. For scheduled updates, connect the platform on your own server.", "核对新增和将被替换的日期。多份文件中同一应用同一天的数据冲突时，保留修正后的文件重试。如需定时更新，请在自己的服务器上连接平台。")}</li>
+        <li>{t("Drop in Apple daily sales reports (TSV or TXT) or Google Play installs overview files (CSV). Keep the original headers. Each batch can contain up to 16 MB after decompression. If the browser cannot open a gzip file, decompress it first.",
+          "拖入 Apple 销售日报（TSV 或 TXT）或 Google Play 安装概览（CSV），保留原始表头。每批解压后最多 16 MB。若浏览器无法读取 gzip 文件，请先解压。")}</li>
+        <li>{t("Select an app and check its dates. Choose Create recap to use only the files in the current preview.",
+          "选择应用，核对日期。此时点击「生成成绩单」只会使用本次预览中的文件。")}</li>
+        <li>{t("To include earlier imports, check which days will be added or replaced. Save the selected app, then open its saved report to create a recap with the combined history.",
+          "如需合并以往导入的数据，先核对新增和将被替换的日期，点击「保存当前应用」。再从已保存的报表生成包含历史数据的成绩单。")}</li>
       </ol>
-      <p>{t("If detection fails, check the column headings and file format. Spreadsheet software can change separators, dates and numeric IDs when saving a file.", "若识别失败，请检查表头和文件格式。电子表格软件重新保存文件时可能改变分隔符、日期和数字 ID。")}</p>
-      <Link to="/demo/import">{t("Explore the import demo", "体验报表导入")} →</Link>
+      <h2>{t("Where reports are saved", "报表保存在哪里？")}</h2>
+      <p>{t("Files stay on your device. Saving keeps app identifiers and daily totals in this browser. The demo site and your own dashboard store separate copies. Keep the originals. Clearing site data removes saved reports and server backups cover only server data.",
+        "文件只在本机解析。选择保存后，应用标识与每日汇总会留在当前浏览器中，演示站和自托管看板各自独立。请保留原文件。清除网站数据会删除本地记录，服务器备份仅覆盖服务端数据。")}</p>
+      <h2>{t("If an import fails", "导入失败怎么办？")}</h2>
+      <p>{t("Check the headers and file format. Spreadsheet software can change separators, dates and numeric IDs. If two files disagree about the same day for one app, keep the corrected file and try again.",
+        "检查表头和文件格式。电子表格软件可能改变分隔符、日期和数字 ID。若同一应用同一天的数据冲突，请保留修正后的文件重试。")}</p>
     </>,
   },
   {
@@ -184,14 +192,19 @@ export const chapters = [
   {
     id: "recap", title: t("Recaps & images", "成绩单与分享图片"),
     content: <>
-      <p>{t("Use a monthly recap for a progress update or a yearly recap for a longer view. First check Data health for delayed feeds during that period.",
-        "按月生成一份近况更新，或用年度成绩单回顾一整年。先在「数据健康」核对这段时间是否有延迟的报表。")}</p>
+      <h2>{t("From files on your device", "用本机报表制作")}</h2>
       <ol>
-        <li>{t("Choose a month or year with reports. You can also tell the story of a release, milestone, open-source project or your entire portfolio.", "选择有报表的月份或年份，也可以围绕一次发版、一个里程碑、开源项目或全部应用制作回顾。")}</li>
-        <li>{t("Review the preview and decide which figures to include. Check the app name, date range and visible amounts before sharing.", "查看预览，选择要展示的数据。分享前核对应用名、日期范围和可见金额。")}</li>
-        <li>{t("Download the image. To update a figure after a late report arrives, generate a fresh image for the same period.", "下载图片。延迟报表到齐后，如需更新数字，重新生成同一周期的图片。")}</li>
+        <li><Link to="/demo/import">{t("Choose a report or sample", "选择报表或样例")}</Link>{t(" and select Create recap. The recap opens on the latest year in the selected report. You can also pick a month or a milestone.",
+          "，点击「生成成绩单」。默认展示所选报表中最近一年的数据，也可以切换到月度回顾或里程碑。")}</li>
+        <li>{t("Check the dates and days covered. Totals include only reported days. Local recaps show download and install metrics. To include iOS proceeds, use a dashboard connected to App Store Connect.",
+          "核对日期范围与覆盖天数。合计仅包含有报表的日期。本地成绩单展示下载、安装等指标。如需展示 iOS 收益，请使用接入 App Store Connect 的看板。")}</li>
+        <li>{t("Pick a language and image size. Change the display name for this card or hide the app name and icon. To keep counts private, turn off Exact figures. Check the preview, download the PNG and copy the caption.",
+          "选择语言和图片尺寸。可以为本次成绩单修改显示名，或隐藏应用名和图标。若不想公开数量，取消勾选「具体数值」。核对预览后下载 PNG，复制分享文案。")}</li>
       </ol>
-      <Link to="/demo/recap">{t("Try a recap", "体验成绩单")} →</Link>
+      <h2>{t("From a connected dashboard", "用已接入的看板制作")}</h2>
+      <p>{t("In Growth recap, you can also highlight a release, open-source project or your entire portfolio. Check Data health for delayed reports before you export. If more reports arrive, generate a fresh image for the same period.",
+        "在「增长成绩单」中还可以回顾一次发版、一个开源项目或全部应用。导出前在「数据健康」核对迟报情况，后续报表到齐后可重新生成同一周期的图片。")}</p>
+      <Link to="/demo/recap">{t("Explore dashboard templates", "体验看板成绩单模板")} →</Link>
     </>,
   },
   {

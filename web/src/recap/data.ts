@@ -17,16 +17,25 @@ export const stories = {
   portfolio: { en: "All apps", zh: "全部应用" },
 };
 
-export const titles = {
-  ios_downloads: { en: "iOS downloads", zh: "iOS 首次下载" },
-  play_installs: { en: "Play installs", zh: "Play 安装" },
+const boardTitles = {
+  ios_downloads: { en: "iOS first-time downloads", zh: "iOS 首次下载" },
+  play_installs: { en: "Play device installs", zh: "Play 设备安装" },
   github_stars: { en: "GitHub stars", zh: "GitHub Star" },
   ios_proceeds_usd: { en: "iOS proceeds · USD", zh: "iOS 收益 · 美元" },
   ios_sessions: { en: "iOS sessions", zh: "iOS 会话" },
   play_active_devices: { en: "Play active devices", zh: "Play 活跃设备" },
 };
 
-export const fields = Object.keys(titles) as Field[];
+// Keep the connected dashboard's selection independent of local import fields.
+export const fields = Object.keys(boardTitles) as (keyof typeof boardTitles)[];
+export const titles = {
+  ...boardTitles,
+  ios_redownloads: { en: "iOS redownloads", zh: "iOS 重新下载" },
+  ios_updates: { en: "iOS updates", zh: "iOS 更新" },
+  play_uninstalls: { en: "Play uninstalls", zh: "Play 卸载" },
+  play_updates: { en: "Play updates", zh: "Play 更新" },
+};
+
 export const today = () => new Date().toISOString().slice(0, 10);
 const dayMs = 86_400_000;
 export const shift = (date: string, n: number) =>
@@ -101,29 +110,34 @@ function dailyValue(sources: Source[], field: Field, date: string) {
   return total;
 }
 
-function measure(sources: Source[], field: Field, range: Period): Metric | null {
-  const selected = selectedSources(sources, field);
-  if (!selected.length) return null;
+export function measure(field: Field, range: Period, read: (date: string) => number | null,
+  comparison: "default" | "complete" | "none" = "default"): Metric | null {
   const values = (start: string) => Array.from({ length: range.length },
-    (_, i) => dailyValue(selected, field, shift(start, i)));
+    (_, i) => read(shift(start, i)));
   const points = values(range.start);
   const observed = points.filter(v => v !== null);
   if (!observed.length) return null;
 
   const snapshot = field === "github_stars" || field === "play_active_devices";
-  const previous = values(range.previous);
   const sum = (numbers: number[]) => numbers.reduce((total, value) => total + value, 0);
   const value = snapshot ? observed.at(-1)! : sum(observed);
   const last = shift(range.start, points.lastIndexOf(observed.at(-1)!));
   let prior: number | null = null;
-  if (snapshot && last === range.end) prior = previous.at(-1) ?? null;
-  if (!snapshot && observed.length === range.length && previous.every(v => v !== null)) prior = sum(previous);
+  if (comparison === "default" && snapshot && last === range.end) {
+    prior = read(shift(range.start, -1));
+  } else if (comparison !== "none" && observed.length === range.length) {
+    const previous = values(range.previous);
+    if (previous.every(v => v !== null)) prior = snapshot ? previous.at(-1)! : sum(previous);
+  }
   const change = prior !== null && prior > 0 ? Math.round((value / prior - 1) * 1000) / 10 : null;
   return { field, value, points, change, covered: observed.length, last, snapshot };
 }
 
 export function metrics(sources: Source[], range: Period) {
-  return fields.map(field => measure(sources, field, range)).filter(item => item !== null);
+  return fields.map(field => {
+    const selected = selectedSources(sources, field);
+    return selected.length ? measure(field, range, date => dailyValue(selected, field, date)) : null;
+  }).filter(item => item !== null);
 }
 
 // Only count reports within the selected interval. For point-in-time metrics

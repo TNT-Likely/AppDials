@@ -9,6 +9,8 @@
 
 Did the last release change downloads, conversion or crash counts? AppDials brings store reports and GitHub activity into one dashboard. It runs on your own server and reads the accounts you connect. You can get started without adding an SDK to your app.
 
+**[Create a free yearly recap](https://tnt-likely.github.io/AppDials/#/demo/import)** from your store reports or try a sample. No account or server needed. Your files stay in your browser.
+
 [![AppDials showing download trends, daily comparisons, acquisition sources and dark mode](docs/images/demo.gif)](docs/images/overview.png)
 
 *Orbit Notes is a fictional app. The demo uses 220 days of synthetic data.* [Full-resolution dashboard](docs/images/overview.png)
@@ -17,7 +19,9 @@ Did the last release change downloads, conversion or crash counts? AppDials brin
 
 [Explore four sample apps](https://tnt-likely.github.io/AppDials/#/demo/overview) without signing in. Open a release to compare trends before and after rollout. **Acquisition insights** highlights the day with the biggest change in downloads or installs. For late or incomplete reports, follow the link to **Data health** to check coverage.
 
-Already have store reports? [Open the local importer](https://tnt-likely.github.io/AppDials/#/demo/import) and drop in Apple daily sales reports (TSV, TXT or gzip) or Google Play installs overview files (CSV), up to 16 MB per batch after decompression. You can also try a downloadable sample. Choose an app, review new, repeated and changed dates, then decide whether to save.
+1. [Open the local importer](https://tnt-likely.github.io/AppDials/#/demo/import). Drop in Apple daily sales reports (TSV, TXT or gzip) or Google Play installs overview files (CSV), up to 16 MB per batch after decompression.
+2. Choose an app and select **Create recap**. The preview uses just the selected files. To include earlier imports, check overlapping dates, save the app, then use its saved report.
+3. Review the dates and coverage, hide the app name or exact figures if you like, then download a PNG and copy the caption. You can export without saving.
 
 Files stay on your device. Saving keeps the app name, identifier and daily totals in this browser profile. The demo and your own dashboard store results separately. Keep the originals, since clearing site data removes local results. For scheduled collection, follow the [setup guide](https://tnt-likely.github.io/AppDials/#/guide) to deploy AppDials and connect an account.
 
@@ -30,7 +34,7 @@ Save this as `compose.yml` and run `docker compose up -d` in the same folder. Th
 ```yaml
 services:
   appdials:
-    image: ghcr.io/tnt-likely/appdials:0.9.0
+    image: ghcr.io/tnt-likely/appdials:0.9.1
     ports:
       - "${APPDIALS_BIND:-127.0.0.1}:${APPDIALS_PORT:-8080}:8080"
     environment:
@@ -48,12 +52,12 @@ docker compose up -d
 docker compose logs appdials
 ```
 
-The same image is on Docker Hub as `sunxiao0721/appdials:0.9.0`. Use it in the `image` line when Docker Hub is easier to reach from your server. Each [release](https://github.com/TNT-Likely/AppDials/releases/latest) also attaches a `compose.yml` with that version pinned.
+The same image is on Docker Hub as `sunxiao0721/appdials:0.9.1`. Use it in the `image` line when Docker Hub is easier to reach from your server. Each [release](https://github.com/TNT-Likely/AppDials/releases/latest) also attaches a `compose.yml` with that version pinned.
 
 Without Compose:
 
 ```sh
-docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.9.0
+docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.9.1
 ```
 
 ### Deploy with one click
@@ -96,7 +100,11 @@ Use **App Store → Acquisition** to see which territories or sources drove a ch
 
 ## Share a recap or publish a profile
 
-[Create a recap](https://tnt-likely.github.io/AppDials/#/demo/recap) for a month, year, release, milestone, open-source project or your whole portfolio. Choose a main metric, language and aspect ratio. You can hide exact figures and decide separately whether to include iOS proceeds. Preview the card, download the PNG and copy the caption.
+[![Year in review for Orbit Notes using sample store reports](docs/images/recap.png)](https://tnt-likely.github.io/AppDials/#/demo/import)
+
+[Local recaps](https://tnt-likely.github.io/AppDials/#/demo/import) cover a year, month or milestone. Missing reports leave gaps. The card shows the actual dates, and active devices use the latest reported count. Choose English or Simplified Chinese and one of four image sizes.
+
+The [dashboard templates](https://tnt-likely.github.io/AppDials/#/demo/recap) also cover releases, open-source projects and your portfolio. To share iOS proceeds, connect App Store Connect on your own instance and opt in when creating the card.
 
 For ongoing updates, [preview a public profile](https://tnt-likely.github.io/AppDials/#/demo/profile). On your own instance, choose the metrics and recent releases you want to show, check the visitor view and publish. Anyone with the link can see the selected data and future updates. Copy live badge Markdown into your README using a publicly reachable server. Unpublishing disables the page and badges, though external sites may cache older images.
 
