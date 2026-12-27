@@ -13,7 +13,7 @@ const fields: Record<string, Pick<FieldSpec, "label" | "help">> = {
   },
   ASC_P8: {
     label: "Private key (.p8)",
-    help: "Choose the Admin role for Sales and Trends and Analytics access. The App Manager role may return a 403 error. You can download the key only once. A role change requires a new key.",
+    help: "Use an authorized key to read your reports. An Admin key is required to create missing Analytics requests. You can download the private key only once.",
   },
   ASC_VENDOR_NUMBER: {
     label: "Vendor number",

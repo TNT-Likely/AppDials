@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 import uuid
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -21,7 +22,8 @@ from ..models import App, BoardPayload, CollectorConfig, Connection, NotifyChann
 from ..security import decrypt_credentials
 from . import notify
 from .archive import digest, export_archive
-from .dashboard.insights import LAGS
+from .dashboard.insights import LAGS, review_items
+from .dashboard.reader import StateReader
 
 logger = logging.getLogger("appdials.automation")
 _backup_lock = threading.Lock()
@@ -168,7 +170,8 @@ def collector_states(db):
             continue
         runs = (db.query(Run).filter(Run.collector_key == config.collector_key,
                                     Run.connection_id == conn.id, Run.target_id == config.target_id,
-                                    Run.status.in_(("ok", "failed")))
+                                    Run.trigger != "replay",
+                                    Run.status.in_(("ok", "failed", "partial")))
                 .order_by(Run.id.desc()).limit(2).all())
         scope = f"{target.app.name} · {target.external_id}" if target else conn.name
         yield config.id, f"{scope} · {config.collector_key}", runs
@@ -187,7 +190,7 @@ def late_lines(db, today):
 def _incidents(db, today):
     active = {}
     for key, label, runs in collector_states(db):
-        if len(runs) == 2 and all(r.status == "failed" for r in runs):
+        if len(runs) == 2 and all(r.status in ("failed", "partial") for r in runs):
             active[f"collector:{key}"] = f"{label} 连续失败"
         if runs and runs[0].rebuild_status == "failed":
             active[f"build:{key}"] = f"{label} 看板重建失败"
@@ -217,10 +220,16 @@ def _incidents(db, today):
             if unusual:
                 active[f"{app.id}:{metric}"] = (f"{app.name} · {label} {prev} → {now}"
                                                 f"（7 天对比，截至 {week['end']}）")
-        for review in summary.get("low", []):
-            if review["date"] >= (today - timedelta(days=6)).isoformat():
+    start = (today - timedelta(days=6)).isoformat()
+    end = today.isoformat()
+    for app in db.query(App).filter_by(enabled=True):
+        reader = StateReader(db, app)
+        reviews = review_items(reader.target("apple", "reviews", {}),
+                               reader.target("play", "reviews", {}))
+        for review in reviews:
+            if start <= review["date"] <= end:
                 key = f"review:{app.id}:{review['source']}:{review['id']}"
-                active[key] = f"{app.name} · {review['source']} 新增 {review['rating']} 星评论 · {review['date']}"
+                active[key] = app.name
     return active
 
 
@@ -302,8 +311,20 @@ def monitor():
                 chinese = get_settings().report_lang.lower().startswith("zh")
                 title = "AppDials · 运营提醒" if chinese else "AppDials · Alerts"
                 recovered = "恢复" if chinese else "Resolved"
-                lines = [text if chinese else _english_alert(text)
-                         for key, text in active.items() if key not in old]
+                lines = []
+                groups = Counter()
+                for key, text in active.items():
+                    if key in old:
+                        continue
+                    if key.startswith("review:"):
+                        _, app_id, source, _ = key.split(":", 3)
+                        groups[app_id, text, source] += 1
+                    else:
+                        lines.append(text if chinese else _english_alert(text))
+                for (_, app_name, source), count in groups.items():
+                    store = "App Store" if source == "ios" else "Google Play"
+                    label = f"{count} 条新增低分评论" if chinese else f"{count} new low-rated reviews"
+                    lines.append(f"{app_name} · {store} · {label}")
                 for key, text in old.items():
                     if key not in active and not key.startswith("review:"):
                         lines.append(f"{recovered} · {text if chinese else _english_alert(text)}")

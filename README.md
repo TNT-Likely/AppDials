@@ -4,7 +4,7 @@
 <h1 align="center">AppDials</h1>
 <p align="center"><strong>Self-hosted app analytics for the App Store, Google Play and GitHub</strong></p>
 <p align="center">
-  English · <a href="README.zh-CN.md">简体中文</a> · <a href="#quick-start">Quick start</a> · <a href="LICENSE">AGPL-3.0-only</a>
+  English · <a href="README.zh-CN.md">简体中文</a> · <a href="#quick-start">Quick start</a> · <a href="docs/roadmap.md">Roadmap</a> · <a href="LICENSE">AGPL-3.0-only</a>
 </p>
 
 Did the last release change downloads, conversion or crash counts? AppDials brings store reports and GitHub activity into one dashboard. It runs on your own server and reads the accounts you connect. You can get started without adding an SDK to your app.
@@ -15,22 +15,17 @@ Did the last release change downloads, conversion or crash counts? AppDials brin
 
 ## Quick start
 
-With Git and Docker Compose installed, run these commands in a terminal.
+Download the pinned `compose.yml` from the [latest release](https://github.com/TNT-Likely/AppDials/releases/latest). The image supports Linux amd64 and arm64. Run these commands in the folder containing the file.
 
 ```sh
-git clone https://github.com/TNT-Likely/AppDials.git
-cd AppDials
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 docker compose logs appdials
 ```
 
-Open [localhost:8080](http://localhost:8080). Sign in with the generated password from the first startup logs or `data/.initial_admin_password`. Change it in **Settings → System**.
+Open [localhost:8080](http://localhost:8080) and choose **Try demo** to explore synthetic data offline. To connect your own data, sign in with the generated password from the first startup logs or `data/.initial_admin_password`, then change it in **Settings → System**.
 
-**Try a public repository first.** You can explore the dashboard with just GitHub.
-
-1. In **Settings → Connections**, add a GitHub connection and give it a name. Leave the token blank for a public repository.
-2. In **Apps**, create an app with a key and display name. Select **Add target**, choose that connection and enter `TNT-Likely/AppDials` or another `owner/repo`.
-3. In **Collectors**, select **Run now** for the repository snapshot. Check **Run history**, then return to the dashboard and select **GitHub**.
+Start with a GitHub repository URL such as `https://github.com/TNT-Likely/AppDials` in the setup wizard. Public repositories can use anonymous requests.
 
 If GitHub reports a rate limit, wait for the quota to reset or add a token to the connection and run the collector again.
 
@@ -48,15 +43,15 @@ The **Overview** compares the last 7, 30 or 90 days with the preceding period. P
 
 ## Review a release
 
-[![AppDials comparing downloads, conversion and updates before and after an iOS release](docs/images/release-review.png)](docs/images/release-review.png)
+[![AppDials displaying an iOS rollout timeline and seven-day comparison with partial report coverage](docs/images/release-review.png)](docs/images/release-review.png)
 
-**Releases** compares seven days before and seven days starting on the selected date. For iOS the date comes from the App Store version record. For Google Play it is the first day the build appears in active-device reports. Rollout dates can differ. The view shows coverage and flags overlapping releases.
+**Releases** compares 1, 3, 7, or 14 days at the same stage of a rollout. Confirm the start date, mark a campaign or store change on the timeline, and inspect the daily reports behind each metric. AppDials labels platform date estimates, overlapping releases, and missing data. Set optional checkpoint reminders under **Rollout date and reminders**.
 
 **Reports** creates weekly and monthly summaries. Share a signed link for one app and period, or schedule delivery through Telegram, Bark, Feishu, DingTalk, WeCom or a webhook. Anyone with a signed link can read that summary.
 
 ## Run it on your server
 
-Compose builds from this checkout and binds to `127.0.0.1:8080`. To customize it, copy [`.env.example`](.env.example) to `.env`, edit your settings and run `docker compose up -d`.
+The release Compose file binds to `127.0.0.1:8080`. To build from source, clone the repository and run `docker compose up -d --build` from the checkout. To customize either installation, copy [`.env.example`](.env.example) to `.env` and run `docker compose up -d` after editing.
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
@@ -79,6 +74,16 @@ docker compose exec appdials python cli.py verify-archive /app/data/backup.tar.g
 ```
 
 Back up `data/.master_key` separately. Standard exports exclude it. If you supplied `APPDIALS_SECRET_KEY`, preserve that value instead. You can also schedule verified backups to a mounted directory or a configured rclone remote.
+
+Before upgrading, keep a verified backup and the Compose file or image tag of the running version. Apply the new release file with `docker compose pull` and `docker compose up -d`. To roll back a database migration, restore the pre-upgrade backup with its original key and start the old version against that restored volume.
+
+### Rebuild Apple Analytics from downloaded reports
+
+After an upgrade, you can reprocess previously downloaded Apple Analytics reports for an app. This uses the raw files under `data/` and records the outcome in **Run history**.
+
+```sh
+docker compose exec appdials python cli.py replay-apple --app your-app-key
+```
 
 ## Development
 

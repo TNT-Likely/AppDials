@@ -9,6 +9,7 @@ import type { RunRow } from "./types";
 
 const statusLabels: Record<string, string> = {
   ok: t("Success", "成功"),
+  partial: t("Partial success", "部分成功"),
   failed: t("Failed", "失败"),
   skipped: t("Skipped", "跳过"),
   running: t("Running", "执行中"),

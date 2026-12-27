@@ -1,7 +1,8 @@
 /** 应用与 Target：一个 App 横跨多个平台（Apple App ID / Play 包名 / GitHub 仓库）。 */
 
 import { useEffect, useState } from "react";
-import { del, get, post } from "../api";
+import { Link } from "react-router-dom";
+import { del, get, patch, post } from "../api";
 import { t } from "../i18n";
 import { localField } from "./fields";
 import { AdminSection, run, useMessage } from "./shared";
@@ -48,6 +49,18 @@ export default function AppsPage() {
     run(show, async () => { await del(`/api/apps/targets/${id}`); await reload(); }, t("Deleted", "已删除"));
   };
 
+  const setTargetEnabled = (id: number, enabled: boolean) =>
+    run(show, async () => {
+      await patch(`/api/apps/targets/${id}`, { enabled });
+      await reload();
+    }, enabled ? t("Target resumed", "已恢复目标") : t("Target paused. History is preserved.", "目标已停用，历史数据仍保留。"));
+
+  const setAnalyticsRequests = (id: number, allowed: boolean) =>
+    run(show, async () => {
+      await patch(`/api/apps/targets/${id}`, { create_analytics_requests: allowed });
+      await reload();
+    });
+
   const removeApp = (app: AppRow) => {
     if (!window.confirm(t(
       `Delete “${app.name}” and its dashboard and derived data? Raw files in raw/ will be retained.`,
@@ -64,6 +77,7 @@ export default function AppsPage() {
   return (
     <>
       {msgNode}
+      <p><Link className="btn primary" to="/setup">{t("Connect an app", "接入应用")}</Link></p>
       {apps.map((app) => (
         <AdminSection
           key={app.id}
@@ -75,6 +89,14 @@ export default function AppsPage() {
             </span>
           }
         >
+          {["apple", "play"].filter(key => app.targets.filter(row =>
+            row.provider === key && row.enabled && connections.some(conn => conn.id === row.connection_id && conn.enabled)).length > 1
+          ).map(key => (
+            <div className="alert" key={key}>{t(
+              `More than one active ${providerName(key)} target. The dashboard uses the oldest active binding. Pause the others to select a different target and keep their history.`,
+              `${providerName(key)} 有多个目标启用。看板会读取最早启用的绑定。停用其余目标可切换取数对象并保留历史。`,
+            )}</div>
+          ))}
           <div className="scroll-x">
             <table className="data">
               <thead>
@@ -92,8 +114,21 @@ export default function AppsPage() {
                     <td>{providerName(row.provider)}</td>
                     <td>{row.connection_name}</td>
                     <td><code>{row.external_id}</code></td>
-                    <td>{row.config.main ? t("Primary", "主仓") : ""}</td>
                     <td>
+                      {!row.enabled && <span className="hint">{t("Paused", "已停用")}</span>}
+                      {row.enabled && row.config.main ? t("Primary", "主仓") : ""}
+                      {row.provider === "apple" && (
+                        <label className="af-inline">
+                          <input type="checkbox" checked={row.config.create_analytics_requests !== false}
+                            onChange={e => setAnalyticsRequests(row.id, e.target.checked)} />
+                          {t("Create missing Analytics requests", "创建缺少的 Analytics 请求")}
+                        </label>
+                      )}
+                    </td>
+                    <td className="admin-actions">
+                      <button className="btn" onClick={() => setTargetEnabled(row.id, !row.enabled)}>
+                        {row.enabled ? t("Pause", "停用") : t("Resume", "恢复")}
+                      </button>
                       <button className="btn danger" onClick={() => removeTarget(row.id)}>{t("Delete", "删除")}</button>
                     </td>
                   </tr>

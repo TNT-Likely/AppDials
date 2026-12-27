@@ -1,0 +1,106 @@
+.release-editor > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.release-form {
+  display: grid;
+  gap: 14px;
+  margin-top: 14px;
+  max-width: 640px;
+}
+.release-form > label, .release-fields > label {
+  display: grid;
+  gap: 5px;
+}
+.release-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.release-form :where(input:not([type="checkbox"]), textarea, select) {
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--rule-strong);
+  border-radius: 8px;
+}
+.release-form fieldset {
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
+.release-form > button {
+  justify-self: start;
+}
+.release-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.release-options label {
+  white-space: nowrap;
+}
+.release-timeline {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 14px;
+}
+.release-timeline li {
+  border-bottom: 1px solid var(--rule);
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  gap: 12px;
+  padding: 10px 0;
+  align-items: start;
+  overflow-wrap: anywhere;
+}
+.release-timeline :where(p, small) {
+  display: block;
+  margin: 2px 0 0;
+  color: var(--ink-3);
+}
+.release-summary button.card {
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.release-summary button.card:hover {
+  border-color: var(--series-1);
+}
+.coverage-value, .date-range {
+  display: block;
+}
+.coverage-value small, .date-range {
+  display: block;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.release-deliveries {
+  color: var(--ink-3);
+  padding-left: 19px;
+}
+.release-deliveries li + li {
+  margin-top: 4px;
+}
+.release-contributions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+}
+.release-contributions dd {
+  margin: 3px 0 0;
+  font-size: 20px;
+  font-weight: 650;
+}
+
+@media (max-width: 500px) {
+  .release-fields { grid-template-columns: 1fr; }
+  .release-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .release-timeline li { gap: 8px; }
+}

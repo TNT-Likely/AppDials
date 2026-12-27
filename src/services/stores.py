@@ -17,12 +17,12 @@ class FsRawStore:
     """原始件落 data/raw/<prefix>/。只追加、永不修改删除——这是唯一的真相来源。"""
 
     def __init__(self, base: Path):
-        self.base = base
+        self.base = base.resolve()
 
     def _path(self, key: str) -> Path:
         p = (self.base / key).resolve()
         # 防御 key 里带 ../ 逃出前缀——key 来自采集器代码不来自用户，但白捡的保险不要省
-        if not str(p).startswith(str(self.base.resolve())):
+        if not p.is_relative_to(self.base):
             raise ValueError(f"raw key 越界: {key}")
         return p
 

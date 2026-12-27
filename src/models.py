@@ -8,11 +8,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -186,7 +187,7 @@ class Run(Base):
         ForeignKey("target.id", ondelete="SET NULL"))
     trace_id: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
     trigger: Mapped[str] = mapped_column(Text, nullable=False)   # schedule|manual|startup|cli
-    status: Mapped[str] = mapped_column(Text, nullable=False)    # running|ok|failed|skipped
+    status: Mapped[str] = mapped_column(Text, nullable=False)    # running|ok|partial|failed|skipped
     started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
     duration_ms: Mapped[int | None] = mapped_column(Integer)
@@ -244,6 +245,58 @@ class Subscription(Base):
 
 
 # ── 指标组（可从 raw/ 完全重建）─────────────────────────────────────────
+
+
+class ReleaseWatch(Base):
+    """Manual rollout metadata and opt-in checkpoint preferences."""
+
+    __tablename__ = "release_watch"
+    __table_args__ = (UniqueConstraint("app_id", "source", "external_id", "version"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    app_id: Mapped[int] = mapped_column(ForeignKey("app.id", ondelete="CASCADE"), nullable=False)
+    source: Mapped[str] = mapped_column(Text, nullable=False)
+    external_id: Mapped[str] = mapped_column(Text, nullable=False)
+    version: Mapped[str] = mapped_column(Text, nullable=False)
+    rollout_date: Mapped[date | None] = mapped_column(Date)
+    timezone: Mapped[str] = mapped_column(Text, nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False)
+    channel_id: Mapped[int | None] = mapped_column(ForeignKey("notify_channel.id", ondelete="SET NULL"))
+    checkpoint_days: Mapped[str] = mapped_column(Text, nullable=False)
+    send_correction: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    enabled_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class ReleaseEvent(Base):
+    """A local timeline annotation, separate from collected reports."""
+
+    __tablename__ = "release_event"
+    __table_args__ = (Index("ix_release_event_window", "app_id", "source", "event_date"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    app_id: Mapped[int] = mapped_column(ForeignKey("app.id", ondelete="CASCADE"), nullable=False)
+    source: Mapped[str] = mapped_column(Text, nullable=False)
+    event_date: Mapped[date] = mapped_column(Date, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class ReleaseDelivery(Base):
+    """A durable claim keyed by watch, rollout anchor, and checkpoint."""
+
+    __tablename__ = "release_delivery"
+    __table_args__ = (UniqueConstraint("watch_id", "anchor_date", "days", "correction"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    watch_id: Mapped[int] = mapped_column(ForeignKey("release_watch.id", ondelete="CASCADE"),
+                                         nullable=False)
+    anchor_date: Mapped[date] = mapped_column(Date, nullable=False)
+    days: Mapped[int] = mapped_column(Integer, nullable=False)
+    correction: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    waiting_for: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
 class Series(Base):

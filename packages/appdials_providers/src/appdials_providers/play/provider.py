@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from urllib.parse import quote, urlencode
 
 from .._http import PermissionDenied, http_get
 from ..types import CollectContext, CollectorSpec, DataLine, Field, ProviderSpec, TestResult
@@ -42,16 +43,24 @@ def test_connection(ctx: CollectContext) -> TestResult:
                           int((time.monotonic() - started) * 1000))
     bucket = ctx.cred.get("PLAY_GCS_BUCKET")
     if not bucket:
+        if ctx.external_id:
+            return TestResult(False, "Enter the Play Console bulk reports bucket.",
+                              int((time.monotonic() - started) * 1000))
         return TestResult(True, "token 获取成功（未填桶名，批量报告不可用）",
                           int((time.monotonic() - started) * 1000))
+    prefix = f"stats/installs/installs_{ctx.external_id}_" if ctx.external_id else "stats"
+    query = urlencode({"prefix": prefix, "maxResults": 1, "fields": "items(name)"})
     try:
         body = json.loads(http_get(
-            f"https://storage.googleapis.com/storage/v1/b/{bucket}/o"
-            f"?prefix=stats&maxResults=1&fields=items(name)",
-            {"Authorization": f"Bearer {token}"}))
+            f"https://storage.googleapis.com/storage/v1/b/{quote(bucket, safe='')}/o?{query}",
+            {"Authorization": f"Bearer {token}"}, retries=1, timeout=20))
     except (PermissionDenied, RuntimeError) as exc:
         return TestResult(False, explain_denied(exc), int((time.monotonic() - started) * 1000))
     n = len(body.get("items") or [])
+    if ctx.external_id:
+        detail = {"reports": "available" if n else "waiting"}
+        return TestResult(True, "Play reports bucket is readable.", int((time.monotonic() - started) * 1000),
+                          detail)
     return TestResult(True, "连接成功，批量报告桶可读" + ("" if n else "（桶暂时是空的）"),
                       int((time.monotonic() - started) * 1000))
 

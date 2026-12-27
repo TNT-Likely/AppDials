@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from appdials_providers import COLLECTORS
@@ -25,11 +28,20 @@ def _scope_label(db: Session, config: CollectorConfig) -> str:
 
 
 @router.get("", response_model=list[CollectorConfigOut])
-def list_collectors(db: Session = Depends(get_db)):
+def list_collectors(db: Session = Depends(get_db), target_id: int | None = None):
     from ..services import scheduler
     next_map = scheduler.next_runs()
     out = []
-    for config in db.query(CollectorConfig).order_by(CollectorConfig.collector_key).all():
+    configs = db.query(CollectorConfig)
+    if target_id is not None:
+        selected = db.get(Target, target_id)
+        if selected is None:
+            raise HTTPException(404, "Target not found.")
+        configs = configs.filter(or_(
+            CollectorConfig.target_id == target_id,
+            and_(CollectorConfig.target_id.is_(None), CollectorConfig.connection_id == selected.connection_id),
+        ))
+    for config in configs.order_by(CollectorConfig.collector_key).all():
         spec = COLLECTORS.get(config.collector_key)
         if spec is None:
             continue
@@ -39,17 +51,20 @@ def list_collectors(db: Session = Depends(get_db)):
                 .filter(Run.collector_key == config.collector_key,
                         Run.connection_id == conn_id,
                         Run.target_id == config.target_id)
-                .order_by(Run.started_at.desc()).first())
+                .order_by(Run.id.desc()).first())
         out.append(CollectorConfigOut(
             id=config.id, collector_key=config.collector_key, provider=spec.provider,
             name=spec.name, scope_label=_scope_label(db, config),
             cron=config.cron, effective_cron=config.cron or spec.default_cron,
             enabled=config.enabled,
             next_run_at=next_map.get(config.id),
+            last_run_id=last.id if last else None,
             last_run_at=last.started_at if last else None,
             last_status=last.status if last else None,
             last_fetched=last.fetched if last else None,
             last_error=last.error if last else None,
+            last_rebuild_status=last.rebuild_status if last else None,
+            last_stats=json.loads(last.stats) if last and last.stats else {},
         ))
     return out
 

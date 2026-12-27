@@ -2,6 +2,7 @@ import { t, LanguageSwitch, SourceLink } from "./i18n";
 /** 登录态与登录页。JWT 在 httpOnly cookie 里，前端只知道「在/不在」。 */
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { invalidateBoards } from "./data";
 import { get, post, setUnauthorizedHandler } from "./api";
 
@@ -82,6 +83,7 @@ export function LoginPage() {
         <button type="submit" disabled={busy || !password}>
           {busy ? t("Signing in…", "登录中…") : t("Sign in", "登录")}
         </button>
+        <Link className="login-demo" to="/demo/overview">{t("Try demo", "体验演示")}</Link>
         <div className="login-links"><SourceLink /><span>v{__APP_VERSION__}</span><LanguageSwitch /></div>
       </form>
     </div>

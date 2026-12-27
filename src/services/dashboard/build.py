@@ -17,8 +17,10 @@ import logging
 import re
 from datetime import date, datetime, timedelta, timezone
 
+from appdials_providers.apple.parse import sales_entry_metrics
+
 from .reader import StateReader
-from .insights import LAGS, retrospect, review_items, summary
+from .insights import LAGS, is_release_candidate, retrospect, review_items, summary
 
 logger = logging.getLogger("appdials.dashboard")
 
@@ -64,8 +66,13 @@ def _daily_downloads(S: StateReader, app_apple_id: str) -> list[dict]:
         if app is None and out and entry:
             app = {}
         if isinstance(app, dict):
-            out.append({"date": day, "value": app.get("units", 0),
-                        "updates": app.get("updates", 0)})
+            metrics = sales_entry_metrics(app)
+            out.append({"date": day, "value": metrics.get("units", 0),
+                        "updates": metrics.get("updates", 0),
+                        "redownloads": metrics.get("redownloads") if app else 0,
+                        "unknown_units": metrics.get("unknown_units"),
+                        "unknown_by_type": metrics.get("unknown_by_type"),
+                        "by_country": metrics.get("by_country")})
     return out
 
 
@@ -91,7 +98,7 @@ def _monthly_downloads(S: StateReader, app_apple_id: str, baseline: dict,
             continue
         app = entry.get(app_apple_id)
         if isinstance(app, dict):
-            merged[month] = {"month": month, "value": app.get("units", 0),
+            merged[month] = {"month": month, "value": sales_entry_metrics(app).get("units", 0),
                              "estimated": False, "source": "月报告"}
 
     # 报告尚在重试的日期仍未知，不能把半个月的 subtotal 当整月下载。
@@ -156,9 +163,18 @@ def _moving_average(daily: list[dict], window: int = 7) -> list[dict]:
         if i + 1 < window:
             continue
         chunk = daily[i + 1 - window : i + 1]
-        out.append({"date": row["date"],
-                    "value": round(sum(c["value"] for c in chunk) / window, 1)})
+        elapsed = date.fromisoformat(row["date"]) - date.fromisoformat(chunk[0]["date"])
+        value = round(sum(c["value"] for c in chunk) / window, 1) if elapsed.days == window - 1 else None
+        out.append({"date": row["date"], "value": value})
     return out
+
+
+def _last_calendar_days(rows: list[dict], count: int) -> list[dict]:
+    if not rows:
+        return []
+    end = date.fromisoformat(rows[-1]["date"])
+    start = (end - timedelta(days=count - 1)).isoformat()
+    return [row for row in rows[-count:] if row["date"] >= start]
 
 
 def _period_compare(daily: list[dict]) -> list[dict]:
@@ -185,48 +201,20 @@ def _period_compare(daily: list[dict]) -> list[dict]:
     return rows
 
 
-def _release_impact(daily: list[dict], releases: list[dict], window: int = 7) -> list[dict]:
-    """每个版本发布前后各 window 天的下载量对比——这是"这个版本做得对不对"的直接证据。
-
-    两个必须说清的限制：
-    1. 用的是 appStoreVersions 的 createdDate，比实际放量早一两天，会稀释效果。
-    2. 频繁发版时，前后窗口经常和相邻版本重叠，
-       重叠时归因不可靠，会标 overlapped=true，看板上要标出来别当因果读。
-    """
-    by_date = {d["date"]: d["value"] for d in daily}
-    dates = sorted(by_date)
-    if not dates:
-        return []
-    first, last = dates[0], dates[-1]
-
-    release_days = sorted({r["date"] for r in releases})
+def _release_impact(retrospective: list[dict]) -> list[dict]:
     out = []
-    for r in releases:
-        d0 = date.fromisoformat(r["date"])
-        before_start = (d0 - timedelta(days=window)).isoformat()
-        after_end = (d0 + timedelta(days=window - 1)).isoformat()
-        if before_start < first or after_end > last:
-            continue  # 窗口不完整就不算，别给出半截数据
-
-        if any((d0 + timedelta(days=k)).isoformat() not in by_date for k in range(-window, window)):
+    for row in retrospective:
+        before, after = row["before"]["count"], row["after"]["count"]
+        if row["source"] != "ios" or before is None or after is None:
             continue
-        before = sum(by_date.get((d0 - timedelta(days=k)).isoformat(), 0)
-                     for k in range(1, window + 1))
-        after = sum(by_date.get((d0 + timedelta(days=k)).isoformat(), 0)
-                    for k in range(0, window))
-
-        # 前后窗口里是否还有别的版本发布
-        neighbours = [x for x in release_days
-                      if x != r["date"] and before_start <= x <= after_end]
         out.append({
-            "version": r["version"],
-            "date": r["date"],
+            "version": row["version"],
+            "date": row["date"],
             "before": before,
             "after": after,
             "delta_pct": round((after - before) / before * 100, 1) if before else None,
-            "overlapped": bool(neighbours),
+            "overlapped": bool(row["overlaps"]),
         })
-    out.sort(key=lambda x: x["date"], reverse=True)
     return out
 
 
@@ -248,14 +236,12 @@ def _kpis(main_repo: str, baseline: dict, daily: list[dict], repos: dict,
     window = baseline.get("window_90d", {})
     lifetime = baseline.get("lifetime", {})
 
-    # 有 API 数据就用真实的近 30 天，否则退回基线的 90 天口径
-    last30 = sum(d["value"] for d in daily[-30:]) if daily else None
-    prev30 = sum(d["value"] for d in daily[-60:-30]) if len(daily) >= 60 else None
-    delta30 = None
-    if last30 is not None and prev30 and (
-        date.fromisoformat(daily[-1]["date"]) - date.fromisoformat(daily[-60]["date"])
-    ).days == 59:
-        delta30 = round((last30 - prev30) / prev30 * 100, 1)
+    recent_sales = _last_calendar_days(daily, 60)
+    last30_rows = _last_calendar_days(recent_sales, 30)
+    last30 = sum(d["value"] for d in last30_rows) if last30_rows else None
+    prev30 = sum(d["value"] for d in recent_sales[:30]) if len(recent_sales) == 60 else None
+    delta30 = round((last30 - prev30) / prev30 * 100, 1) if prev30 else None
+    sales_note = f"销售报告 · 覆盖 {len(last30_rows)}/30 天"
 
     listing = (play or {}).get("en-US") or (play or {}).get("zh-CN") or {}
 
@@ -269,8 +255,8 @@ def _kpis(main_repo: str, baseline: dict, daily: list[dict], repos: dict,
         release_note = f"APK / 直装累计 · 约为 iOS 下载的 {release_dl / lifetime_ios:.1f} 倍"
 
     # 主指标带 sparkline——看板每天看一次，"往哪走"比"是多少"更要紧
-    spark_daily = [d["value"] for d in daily[-30:]]
-    spark_updates = [d["updates"] for d in daily[-30:]]
+    spark_daily = [d["value"] for d in last30_rows]
+    spark_updates = [d["updates"] for d in last30_rows]
 
     # 累计量的 sparkline 画累计曲线本身（按周抽样，免得点太密）
     cumulative_spark: list[int] = []
@@ -309,7 +295,7 @@ def _kpis(main_repo: str, baseline: dict, daily: list[dict], repos: dict,
     sessions = analytics.get("sessions_daily") or []
     sess: dict = {}
     if sessions:
-        last7 = sessions[-7:]
+        last7 = _last_calendar_days(sessions, 7)
         total = sum(s.get("sessions", 0) for s in last7)
         dur = sum(s.get("duration", 0) for s in last7)
         sess = {
@@ -321,7 +307,7 @@ def _kpis(main_repo: str, baseline: dict, daily: list[dict], repos: dict,
     ide = analytics.get("install_delete_daily") or []
     churn: dict = {}
     if ide:
-        last7 = ide[-7:]
+        last7 = _last_calendar_days(ide, 7)
         dele = sum(x.get("delete", 0) for x in last7)
         inst = sum(x.get("install", 0) for x in last7)
         churn = {"delete": dele,
@@ -333,19 +319,18 @@ def _kpis(main_repo: str, baseline: dict, daily: list[dict], repos: dict,
         lifetime_value = sum(d["value"] for d in daily)
         lifetime_note = f"自 {daily[0]['date']} 起 · 已覆盖 {len(daily)} 天"
 
-    # 收入：0.2.1 起有 Purchases 报告逐日实测，取代人工基线的 90 天快照。
-    # 近 90 天按 daily 的最后一天为锚（本地/NAS 数据新鲜度不同，别用墙钟）
     income90: dict = {}
     pu = analytics.get("purchases_daily") or []
-    if pu and daily:
-        hi = daily[-1]["date"]
+    purchase_dates = {r["date"] for r in pu}
+    delivered = set(analytics.get("purchases_complete_days", purchase_dates))
+    if purchase_dates or delivered:
+        hi = max(purchase_dates | delivered)
         lo = (date.fromisoformat(hi) - timedelta(days=89)).isoformat()
         cnt = sum(r.get("purchases") or 0 for r in pu if lo <= (r.get("date") or "") <= hi)
         amt = round(sum(r.get("proceeds_usd") or 0 for r in pu
                         if lo <= (r.get("date") or "") <= hi), 2)
-        income90 = {"proceeds": amt, "count": cnt,
-                    "life_count": sum(r.get("purchases") or 0 for r in pu),
-                    "life_proceeds": round(sum(r.get("proceeds_usd") or 0 for r in pu), 2)}
+        income90 = {"proceeds": amt, "count": cnt, "date": hi,
+                    "coverage": sum(lo <= d <= hi for d in delivered)}
 
     # 转化率：近 90 天首次下载 ÷ 展示，前 90 天做环比
     cvr90: dict = {}
@@ -366,13 +351,13 @@ def _kpis(main_repo: str, baseline: dict, daily: list[dict], repos: dict,
     tiles = [
         {"label": "近 30 天下载", "platform": "iOS", "value": last30, "delta": delta30, "primary": True,
          "spark": spark_daily,
-         "note": "销售报告口径" if last30 is not None else "待 API 打通",
+         "note": sales_note,
          "source": "api" if last30 is not None else "pending"},
         {"label": "累计首次下载", "platform": "iOS", "value": lifetime_value, "primary": True,
          "spark": cumulative_spark, "note": lifetime_note,
          "source": "api" if daily else "baseline"},
         {"label": "近 30 天更新次数", "platform": "iOS", "value": sum(spark_updates) if spark_updates else None, "primary": True,
-         "spark": spark_updates, "note": "存量用户换版速度",
+         "spark": spark_updates, "note": sales_note,
          "source": "api" if spark_updates else "pending"},
         {"label": "近 90 天展示次数", "platform": "iOS",
          "value": disc90.get("impressions", window.get("impressions")),
@@ -431,8 +416,7 @@ def _kpis(main_repo: str, baseline: dict, daily: list[dict], repos: dict,
          "source": "api" if release_dl else "pending"},
         {"label": "近 90 天收入", "platform": "iOS",
          "value": income90.get("proceeds", window.get("proceeds_usd")), "unit": " USD",
-         "note": (f"打赏 {income90['count']} 笔 · 累计 {income90['life_count']} 笔 "
-                  f"${income90['life_proceeds']}（Purchases 报告实测）"
+         "note": (f"{income90['count']} 笔购买 · 已完成 {income90['coverage']}/90 天 · {income90['date']}"
                   if income90 else
                   f"内购 {window.get('iap_count')} 笔 · 人工基线"),
          "source": "api" if income90 else "baseline"},
@@ -448,7 +432,7 @@ def _territories(S: StateReader, baseline: dict, top: int = 10) -> list[dict]:
     for entry in days.values():
         app = entry.get(app_id) if isinstance(entry, dict) else None
         if isinstance(app, dict):
-            for country, units in (app.get("by_country") or {}).items():
+            for country, units in (sales_entry_metrics(app).get("by_country") or {}).items():
                 agg[country] = agg.get(country, 0) + units
 
     if not agg:
@@ -542,12 +526,12 @@ def _referrers(rows: list[dict]) -> list[dict]:
 def _purchases(analytics: dict) -> dict:
     """汇总内购的累计笔数、收入、商品和支付方式。"""
     daily = analytics.get("purchases_daily") or []
+    dates = {r["date"] for r in daily} | set(analytics.get("purchases_complete_days") or [])
     return {
         "lifetime_purchases": sum(r.get("purchases") or 0 for r in daily),
         "lifetime_proceeds_usd": round(sum(r.get("proceeds_usd") or 0 for r in daily), 2),
-        "lifetime_paying_users": sum(r.get("paying_users") or 0 for r in daily),
-        "first_date": min((r["date"] for r in daily), default=None),
-        "last_date": max((r["date"] for r in daily), default=None),
+        "first_date": min(dates, default=None),
+        "last_date": max(dates, default=None),
         "items": analytics.get("purchase_items") or [],
         "methods": analytics.get("purchase_methods") or [],
     }
@@ -709,15 +693,27 @@ def _releases(S: StateReader) -> list[dict]:
     看趋势够用；要精确到小时得另外拉 appStoreVersionReleases。
     """
     apps = S.target("apple", "versions", {}).get("apps") or {}
-    out = []
-    for versions in apps.values():
-        for v in versions:
-            created = v.get("created")
-            if not created or not v.get("version"):
-                continue
-            out.append({"date": created[:10], "version": v["version"], "state": v.get("state")})
-    out.sort(key=lambda r: r["date"])
-    return out
+    versions = [version for rows in apps.values() for version in rows]
+    has_ios = any(version.get("platform") == "IOS" for version in versions)
+    releases = {}
+    for row in versions:
+        if has_ios and row.get("platform") not in ("IOS", None):
+            continue
+        created, version, state = row.get("created"), row.get("version"), row.get("state")
+        if not isinstance(created, str) or not version or not is_release_candidate(state):
+            continue
+        try:
+            day = date.fromisoformat(created[:10])
+        except ValueError:
+            continue
+        if not 1900 <= day.year < 9999:
+            continue
+        # A legacy snapshot may contain a second platform with the same version.
+        prior = releases.get(version)
+        if prior is None or created < prior["observed_timestamp"]:
+            releases[version] = {"date": day.isoformat(), "version": version, "state": state,
+                                 "observed_timestamp": created}
+    return sorted(releases.values(), key=lambda row: row["date"])
 
 
 def _source_status(S: StateReader, daily: list[dict], repos: dict) -> dict:
@@ -986,10 +982,9 @@ def bucket_series(rows: list[dict], value_key: str, period: str = "week") -> lis
     return out
 
 
-def _reviews(S: StateReader) -> dict:
-    store = S.target("apple", "reviews", {}).get("reviews", {})
-    if not store:
-        return {"total": 0, "pending": [], "by_rating": {}, "ignored": 0, "source": "pending"}
+def _reviews(S: StateReader, *, offset: int = 0, limit: int = 20) -> dict:
+    state = S.target("apple", "reviews", {})
+    store = state.get("reviews") or {}
 
     # 人工标注的忽略清单（恶意差评等）——评论数据本身不删，只是不进待办
     ignored = S.target("apple", "review_overrides", {}).get("ignored", {})
@@ -1000,21 +995,23 @@ def _reviews(S: StateReader) -> dict:
     for review_id, review in store.items():
         key = str(review.get("rating") or "?")
         by_rating[key] = by_rating.get(key, 0) + 1
-        if review.get("responded") or (review.get("rating") or 5) > 3:
+        if review.get("responded") or not 1 <= (review.get("rating") or 0) <= 3:
             continue
         if review_id in ignored:
             ignored_hit += 1
             continue
         pending.append({
+            "id": review_id,
             "rating": review.get("rating"),
             "title": review.get("title"),
-            "body": (review.get("body") or "")[:280],
+            "body": review.get("body") or "",
             "created": review.get("created"),
             "territory": review.get("territory"),
         })
-    pending.sort(key=lambda r: r.get("created") or "", reverse=True)
-    return {"total": len(store), "by_rating": by_rating, "pending": pending[:20],
-            "ignored": ignored_hit, "source": "api"}
+    pending.sort(key=lambda r: (r["created"] or "", r["id"]), reverse=True)
+    return {"total": len(store), "by_rating": by_rating, "pending": pending[offset:offset + limit],
+            "pending_count": len(pending), "ignored": ignored_hit,
+            "source": "api" if state else "pending"}
 
 
 def build(S: StateReader, *, as_of: date | None = None) -> dict:
@@ -1082,11 +1079,13 @@ def build(S: StateReader, *, as_of: date | None = None) -> dict:
         if value is not None:
             retention.append({"day": day, "value": value})
 
+    linked_repos = {repo for names in S.github_repos.values() for repo in names}
     stars_history = []
     for day, entry in sorted((repos.get("history") or {}).items()):
-        total = sum(v.get("stars") or 0 for v in entry.values())
-        stars_history.append({"date": day, "value": total})
+        if all(entry.get(repo, {}).get("stars") is not None for repo in linked_repos):
+            stars_history.append({"date": day, "value": sum(entry[repo]["stars"] for repo in linked_repos)})
 
+    retrospective = retrospect(releases, daily, analytics, play_series, feedback, S.rollout_dates())
     payload = {
         "generated_at": now_iso(),
         # data_through 必须按实测数据算，不能沿用人工基线里那个写死的日期——
@@ -1124,7 +1123,7 @@ def build(S: StateReader, *, as_of: date | None = None) -> dict:
         "ratings_global": global_rating,
         "summary": summary(daily, analytics, play_series, feedback, freshness, today,
                            stars, global_rating, rating_days),
-        "retrospective": retrospect(releases, daily, analytics, play_series, feedback),
+        "retrospective": retrospective,
         "ratings": {
             "baseline": baseline.get("ratings", {}).get("ios_all_territories", {}),
             "by_country": ratings,
@@ -1169,7 +1168,7 @@ def build(S: StateReader, *, as_of: date | None = None) -> dict:
         "weekly_downloads": _weekly(daily),
         "moving_average_7d": _moving_average(daily),
         "period_compare": _period_compare(daily),
-        "release_impact": _release_impact(daily, releases),
+        "release_impact": _release_impact(retrospective),
         "crashes_by_version": baseline.get("crashes_90d_by_version", {}),
         # 曾有个 weekly_active（活跃设备周对比）——它吃的是基线里 6 天的冻结快照，
         # 卡片上还承诺"报告到位后自动变长"，而滚动 30 天活跃 API 根本不提供，

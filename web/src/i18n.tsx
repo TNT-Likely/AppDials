@@ -123,6 +123,7 @@ const terms: Record<string, string> = {
 };
 
 const patterns: [RegExp, string][] = [
+  [/^销售报告 · 覆盖 (\d+)\/30 天$/, "Sales reports · $1/30 days"],
   [/^(.+) 天实测 · 场均 (.+) 秒$/, "$1 days · $2s per session"],
   [/^同期安装 (.+) · 净增 (.+)$/, "$1 installs · $2 net"],
   [/^人工基线 · (.*)$/, "Manual baseline · $1"],
@@ -150,6 +151,7 @@ const patterns: [RegExp, string][] = [
   [/^Play Console 全量口径 · 人工基线 (.*)$/, "Play Console · manual baseline $1"],
   [/^仅经 Play 安装且仍在 · 人工基线 (.*)$/, "Current Play installs · manual baseline $1"],
   [/^打赏 (.+) 笔 · 累计 (.+) 笔 (.+)（Purchases 报告实测）$/, "$1 purchases · $2 lifetime ($3)"],
+  [/^(\d+) 笔购买 · 已完成 (\d+)\/90 天 · (\d{4}-\d{2}-\d{2})$/, "$1 purchases · $2/90 days finalized · $3"],
   [/^内购 (.+) 笔 · 人工基线$/, "$1 purchases · manual baseline"],
 ];
 

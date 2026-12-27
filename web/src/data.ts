@@ -12,6 +12,11 @@ export function useMetrics(): Metrics {
 }
 
 export const AppsContext = createContext<BoardApp[]>([]);
+export const BoardLinkPrefix = createContext("");
+
+export function useBoardLinkPrefix() {
+  return useContext(BoardLinkPrefix);
+}
 
 // 只复用同一应用、同一次重建的分片，切换页面时不会把旧响应写入新页面。
 const boardCache = new Map<string, { revision: string; request: Promise<Metrics> }>();

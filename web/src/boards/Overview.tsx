@@ -1,7 +1,7 @@
 import { t, displayText } from "../i18n";
 import { useContext } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { AppsContext, fmt, useMetrics } from "../data";
+import { AppsContext, fmt, useBoardLinkPrefix, useMetrics } from "../data";
 import { OverviewPanels } from "../components/OverviewPanels";
 import { FeedbackList } from "./Releases";
 import { AreaChart } from "../components/charts";
@@ -47,6 +47,7 @@ export default function Overview() {
   const daily = d.daily_downloads ?? [];
   const tiles = d.kpi ?? [];
   const apps = useContext(AppsContext);
+  const prefix = useBoardLinkPrefix();
   const summary = d.summary;
   const query = new URLSearchParams({ app: d.app.key ?? "" });
   const metrics = [
@@ -78,17 +79,17 @@ export default function Overview() {
       <OverviewPanels data={d} days={days} query={query.toString()} />
       <Alerts />
       {summary.late.length > 0 && (
-        <Link className="alert critical late-notice" to={`/health?${query}`} title={summary.late.map(displayText).join(t(", ", "、"))}>
+        <Link className="alert critical late-notice" to={`${prefix}/health?${query}`} title={summary.late.map(displayText).join(t(", ", "、"))}>
           <span>{summary.late.length} {t(summary.late.length === 1 ? "delayed data feed" : "delayed data feeds", "项数据更新延迟")}</span>
           <span>{t("View data health →", "查看数据健康 →")}</span>
         </Link>
       )}
       {metrics.some(([, metric]) => metric) && (
         <section className="card">
-          <h2>{t("Last 7 days", "最近 7 天")} <Link className="review-link" to={`/reports?${query}`}>{t("Weekly report →", "查看周报 →")}</Link></h2>
+          <h2>{t("Last 7 days", "最近 7 天")} {!prefix && <Link className="review-link" to={`/reports?${query}`}>{t("Weekly report →", "查看周报 →")}</Link>}</h2>
           <div className="weekly-metrics">
             {metrics.map(([label, metric, path]) => metric && (
-              <Link className="weekly-stat" key={label} to={`${path}?${query}`}>
+              <Link className="weekly-stat" key={label} to={`${prefix}${path}?${query}`}>
                 <span>{label}</span>
                 <strong>{fmt(metric.current)}</strong>
                 <span>{metric.start.slice(5)} {t("to", "至")} {metric.end.slice(5)}</span>
@@ -110,7 +111,7 @@ export default function Overview() {
               <thead><tr><th>{t("Apps", "应用")}</th><th>{t("iOS downloads", "iOS 下载")}</th><th>{t("iOS rating", "iOS 评分")}</th><th>{t("Play installs", "Play 安装")}</th><th>{t("Play rating", "Play 评分")}</th><th>Star</th></tr></thead>
               <tbody>{apps.map(a => (
                 <tr key={a.key}>
-                  <td><Link className="review-link" to={`/overview?app=${encodeURIComponent(a.key)}`}>{a.name}</Link></td>
+                  <td><Link className="review-link" to={`${prefix}/overview?app=${encodeURIComponent(a.key)}`}>{a.name}</Link></td>
                   <td>{fmt(a.summary?.downloads?.current)} · {a.summary?.downloads?.end.slice(5) ?? "—"}</td>
                   <td>{fmt(a.summary?.ios_rating)}</td>
                   <td>{fmt(a.summary?.installs?.current)} · {a.summary?.installs?.end.slice(5) ?? "—"}</td>

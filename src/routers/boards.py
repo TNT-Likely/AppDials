@@ -10,13 +10,15 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..deps import get_current_admin
 from ..models import App, BoardPayload, Target
+from ..services.dashboard.build import _reviews
+from ..services.dashboard.reader import StateReader
 from ..services.dashboard.rebuild import rebuild_app
 from ..services.dashboard.slices import BOARD_KEYS, SLICE_VERSION
 
@@ -58,8 +60,15 @@ def list_board_apps(db: Session = Depends(get_db)):
                        "built_at": meta.built_at.isoformat() if meta else None,
                        "app": info.get("app"),
                        "summary": {k: v for k, v in info.get("summary", {}).items() if k != "low"},
-                       "pending": len((info.get("reviews") or {}).get("pending") or [])})
+                       "pending": (info.get("reviews") or {}).get("pending_count", 0)})
     return result
+
+
+@router.get("/reputation/pending")
+def pending_reviews(app: str, offset: int = Query(0, ge=0),
+                    limit: int = Query(20, ge=1, le=100), db: Session = Depends(get_db)):
+    result = _reviews(StateReader(db, _resolve_app(db, app)), offset=offset, limit=limit)
+    return {"items": result["pending"], "total": result["pending_count"]}
 
 
 @router.get("/{board_key}")

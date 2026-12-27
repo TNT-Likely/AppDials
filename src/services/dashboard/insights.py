@@ -75,73 +75,168 @@ def summary(daily, analytics, play, reviews, freshness, today, stars, ratings, r
     }
 
 
-def retrospect(releases, daily, analytics, play, reviews):
-    """iOS 按版本创建日，Play 按版本首次观测到活跃设备的日期。"""
+# States that are known to precede a public release. Deprecated and future states
+# outside this list remain visible as observations with an estimated date.
+_UNRELEASED = {
+    "PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW", "WAITING_FOR_REVIEW",
+    "IN_REVIEW", "DEVELOPER_REJECTED", "REJECTED", "METADATA_REJECTED",
+    "INVALID_BINARY", "WAITING_FOR_EXPORT_COMPLIANCE", "PENDING_DEVELOPER_RELEASE",
+    "PENDING_APPLE_RELEASE", "ACCEPTED", "PROCESSING_FOR_APP_STORE",
+    "PROCESSING_FOR_DISTRIBUTION", "PREORDER_READY_FOR_SALE",
+    "READY_TO_SUBMIT",
+}
+
+
+def is_release_candidate(state):
+    return state not in _UNRELEASED
+
+
+def release_catalog(releases, play):
+    """Return observed release candidates and the daily version mix from Play."""
     devices = play.get("version_devices") or {
-        r["date"]: r["series"] for r in play.get("version_adoption_daily") or []}
+        r["date"]: {**r["series"], "other": r.get("other", 0)}
+        for r in play.get("version_adoption_daily") or []
+    }
     first_seen = {}
     for day in sorted(devices):
         for code, count in devices[day].items():
-            if count > 0:
-                first_seen.setdefault(code, day)
-    versions = [{"date": day, "version": code} for code, day in first_seen.items()]
-    rows = []
-    for source, entries in (("ios", releases), ("play", versions)):
-        is_ios = source == "ios"
-        installs = daily if is_ios else play.get("installs_daily") or []
-        discovery = (analytics.get("discovery_daily") if is_ios else play.get("store_traffic_daily")) or []
-        volume = {r["date"]: r for r in installs}
-        exposure = {r["date"]: r for r in discovery}
-        crashes = {r["date"]: r for r in play.get("crashes_daily") or []}
-        crash_details = play.get("crash_days_by_dimension") or {}
-        for entry in entries:
-            start = date.fromisoformat(entry["date"])
-            version = entry["version"]
-            dates = days_since(start - timedelta(days=7), 14)
-            points = []
-            for day in dates:
-                v, e = volume.get(day, {}), exposure.get(day, {})
-                count = v.get("value" if is_ios else "installs")
-                denominator = e.get("impressions" if is_ios else "visitors")
-                numerator = count if is_ios else e.get("acquisitions")
-                distribution = devices.get(day) or {}
-                total = sum(distribution.values())
-                share = None
-                if not is_ios and total and version in distribution:
-                    share = round(distribution[version] / total * 100, 1)
-                points.append({"date": day, "count": count, "numerator": numerator,
-                               "denominator": denominator, "share": share,
-                               "updates": v.get("updates" if is_ios else "upgrades"),
-                               "crashes": None if is_ios else crashes.get(day, {}).get("crashes")})
-
-            overlaps = [x["version"] for x in entries if x is not entry
-                        and dates[0] <= x["date"] <= dates[-1]]
-            feedback = [r for r in reviews if r["source"] == source
-                        and dates[0] <= r["date"] <= dates[-1]
-                        and (is_ios or not r["code"] or r["code"] == version)]
-            breakdown = {}
-            if not is_ios:
-                for dim in ("device", "os_version", "app_version"):
-                    counter = Counter()
-                    for day in dates[7:]:
-                        counter.update(crash_details.get(day, {}).get(dim, {}))
-                    breakdown[dim] = counter.most_common(5)
-            rows.append({"source": source, "version": version, "date": entry["date"],
-                         "state": entry.get("state"), "overlaps": overlaps, "days": points,
-                         "before": _period(points[:7]), "after": _period(points[7:]),
-                         "breakdown": breakdown, "reviews": feedback})
-    return sorted(rows, key=lambda r: r["date"], reverse=True)
+            if isinstance(count, (int, float)) and count > 0 and str(code).isdigit():
+                first_seen.setdefault(str(code), day)
+    ios = [row for row in releases if is_release_candidate(row.get("state"))]
+    return {
+        "ios": ios,
+        "play": [{"date": day, "version": code} for code, day in first_seen.items()],
+    }, devices
 
 
-def _period(points):
+class ReleaseSeries:
+    """Daily observations for one platform, indexed once per comparison."""
+
+    def __init__(self, source, daily, analytics, play, devices, reviews, crash_rates=None):
+        self.ios = source == "ios"
+        self.source = source
+        self.volume = {r["date"]: r for r in (daily if self.ios else play.get("installs_daily") or [])}
+        discovery = analytics.get("discovery_daily") if self.ios else play.get("store_traffic_daily")
+        self.discovery = {r["date"]: r for r in discovery or []}
+        crashes = analytics.get("crashes_daily") if self.ios else play.get("crashes_daily")
+        self.crashes = {r["date"]: r.get("crashes") for r in crashes or []}
+        if self.ios:
+            self.crash_details = {
+                d: {"app_version": counts}
+                for d, counts in (analytics.get("crash_days_by_version") or {}).items()
+            }
+        else:
+            self.crash_details = play.get("crash_days_by_dimension") or {}
+        self.crash_rates = crash_rates or {}
+        self.devices = devices if not self.ios else {}
+        self.reviews = [r for r in reviews if r["source"] == source]
+
+    def points(self, start, size, version):
+        rows = []
+        for day in days_since(start, size):
+            volume = self.volume.get(day, {})
+            discovery = self.discovery.get(day, {})
+            distribution = self.devices.get(day) or {}
+            total = sum(distribution.values())
+            count = volume.get("value" if self.ios else "installs")
+            denominator = discovery.get("impressions" if self.ios else "visitors")
+            numerator = count if self.ios else discovery.get("acquisitions")
+            rate, users = self.crash_rates.get(day, (None, None))
+            rows.append({
+                "date": day, "count": count, "numerator": numerator, "denominator": denominator,
+                "updates": volume.get("updates" if self.ios else "upgrades"),
+                "share": round(distribution[version] / total * 100, 1) if total and version in distribution else None,
+                "crashes": self.crashes.get(day),
+                "version_crashes": self.crash_details.get(day, {}).get("app_version", {}).get(version),
+                "crash_rate": rate, "crash_users": users,
+                "active_devices": volume.get("active_devices") if not self.ios else None,
+            })
+        return rows
+
+    def feedback(self, first, last, version):
+        rows = []
+        for review in self.reviews:
+            if not first <= review["date"] <= last:
+                continue
+            identified = review.get("version") if self.ios else review.get("code")
+            if identified is None or identified == "" or str(identified) == version:
+                rows.append({**review, "attribution": "version" if identified else "concurrent"})
+        return rows
+
+    def breakdown(self, points):
+        counts = {}
+        for dim in ("device", "os_version", "app_version"):
+            counter = Counter()
+            for point in points:
+                counter.update(self.crash_details.get(point["date"], {}).get(dim, {}))
+            counts[dim] = counter.most_common(5)
+        return counts
+
+
+def _period(points, *, detailed=False):
     def total(key):
         if all(p[key] is not None for p in points):
             return sum(p[key] for p in points)
 
     numerator = total("numerator")
     denominator = total("denominator")
-    return {"count": total("count"), "updates": total("updates"), "crashes": total("crashes"),
-            "conversion": (round(100 * numerator / denominator, 2)
-                           if numerator is not None and denominator else None),
-            "share": points[-1]["share"],
-            "coverage": sum(r["count"] is not None for r in points)}
+    result = {
+        "count": total("count"), "updates": total("updates"), "crashes": total("crashes"),
+        "conversion": (round(100 * numerator / denominator, 2)
+                       if numerator is not None and denominator else None),
+        "share": points[-1]["share"],
+        "coverage": sum(r["count"] is not None for r in points),
+    }
+    if detailed:
+        keys = {
+            "count": "count", "updates": "updates", "crashes": "crashes",
+            "version_crashes": "version_crashes", "impressions": "denominator",
+            "acquisitions": "numerator", "crash_rate": "crash_rate", "share": "share",
+        }
+        observed = {key: [p[field] for p in points if p[field] is not None]
+                    for key, field in keys.items()}
+        paired = [p for p in points if p["numerator"] is not None and p["denominator"] is not None]
+        weighted = total("crash_users")
+        device_days = total("active_devices")
+        device_coverage = [p for p in points if p["crashes"] is not None and p["active_devices"] is not None]
+        result.update(
+            version_crashes=total("version_crashes"), impressions=denominator, acquisitions=numerator,
+            crash_rate=(round(sum(p["crash_rate"] * p["crash_users"] for p in points) / weighted, 4)
+                        if weighted and total("crash_rate") is not None else None),
+            crashes_per_1000_devices=(round(1000 * result["crashes"] / device_days, 4)
+                                      if device_days and result["crashes"] is not None else None),
+            observed={key: sum(values) if values and key not in ("crash_rate", "share") else None
+                      for key, values in observed.items()},
+            latest={key: next((p["date"] for p in reversed(points) if p[field] is not None), None)
+                    for key, field in keys.items()}
+            | {"conversion": paired[-1]["date"] if paired else None,
+               "crashes_per_1000_devices": device_coverage[-1]["date"] if device_coverage else None},
+            metric_coverage={key: len(values) for key, values in observed.items()}
+            | {"conversion": len(paired), "crashes_per_1000_devices": len(device_coverage)},
+        )
+    return result
+
+
+def retrospect(releases, daily, analytics, play, reviews, overrides=None):
+    """Build the existing seven-day summaries, applying saved rollout anchors."""
+    catalog, devices = release_catalog(releases, play)
+    overrides = overrides or {}
+    rows = []
+    for source, entries in catalog.items():
+        series = ReleaseSeries(source, daily, analytics, play, devices, reviews)
+        adjusted = [{**row, "observed_date": row["date"],
+                     "date": overrides.get((source, row["version"])) or row["date"]}
+                    for row in entries]
+        for row in adjusted:
+            start = date.fromisoformat(row["date"])
+            points = series.points(start - timedelta(days=7), 14, row["version"])
+            first, last = points[0]["date"], points[-1]["date"]
+            overlaps = [other["version"] for other in adjusted if other is not row
+                        and first <= other["date"] <= last]
+            rows.append({
+                **row, "source": source, "state": row.get("state"), "overlaps": overlaps, "days": points,
+                "before": _period(points[:7]), "after": _period(points[7:]),
+                "breakdown": series.breakdown(points[7:]),
+                "reviews": series.feedback(first, last, row["version"]),
+            })
+    return sorted(rows, key=lambda r: r["date"], reverse=True)

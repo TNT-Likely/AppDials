@@ -57,6 +57,7 @@ class RunResult:
     fetched: int = 0            # 真正抓下来的条目数
     skipped: int = 0            # 已是最新而跳过的
     stats: dict = field(default_factory=dict)   # 采集器自定义，展示在 Run 详情
+    partial_error: str | None = None
 
 
 @dataclass(frozen=True)

@@ -16,6 +16,20 @@ def test_connection(ctx: CollectContext) -> TestResult:
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "appdials"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
+    if ctx.external_id:
+        try:
+            repo = json.loads(http_get(f"https://api.github.com/repos/{ctx.external_id}", headers,
+                                       retries=1, timeout=20))
+        except (RuntimeError, ValueError) as exc:
+            if "rate limit" in str(exc).lower() or "HTTP 429" in str(exc):
+                message = "GitHub API rate limit reached. Wait for it to reset or add a token."
+            elif "HTTP 404" in str(exc):
+                message = "Repository not found. Check the URL or provide a token for a private repository."
+            else:
+                message = "GitHub could not read this repository. Check access and retry."
+            return TestResult(False, message, int((time.monotonic() - started) * 1000))
+        return TestResult(True, "Repository access verified.", int((time.monotonic() - started) * 1000),
+                          {"name": repo.get("name"), "repository": repo.get("full_name")})
     try:
         payload = json.loads(http_get("https://api.github.com/rate_limit", headers))
     except Exception as exc:  # noqa: BLE001

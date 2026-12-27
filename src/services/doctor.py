@@ -94,8 +94,9 @@ def run_doctor() -> list[dict]:
                 checks.append(_check(f"采集 · {name}", "warn", "尚未执行", "去采集器页立即运行"))
                 continue
             last = runs[0]
-            if last.status == "failed":
-                checks.append(_check(f"采集 · {name}", "fail", (last.error or "失败")[:160],
+            if last.status in ("failed", "partial"):
+                checks.append(_check(f"采集 · {name}", "fail" if last.status == "failed" else "warn",
+                                     (last.error or "失败")[:160],
                                      f"查看执行记录 #{last.id} 的日志"))
             else:
                 checks.append(_check(f"采集 · {name}", "ok",

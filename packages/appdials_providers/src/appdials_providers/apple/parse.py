@@ -10,17 +10,53 @@ import csv
 import io
 from datetime import date
 
-# Sales Report 的 Product Type Identifier 分类。更新类和内购类之外都算下载，
-# 同时原始 by_type 也会存下来，万一分类有偏差还能从原始数据重算。
-UPDATE_TYPES = {"3", "3F", "3T", "F3", "7", "7F", "7T", "F7"}
+from .crashes import parse_crashes
+
+# App Store Connect Sales and Trends product types. Keep the original codes for replay.
+DOWNLOAD_TYPES = {"1", "1-B", "F1-B", "1E", "1EP", "1EU", "1F", "1T", "F1"}
+REDOWNLOAD_TYPES = {"3", "3F", "3T", "F3"}
+UPDATE_TYPES = {"7", "7F", "7T", "F7"}
 
 # 近多少天内的空记录要反复重试。苹果 T-1 的报告经常要等到当天晚些时候才生成，
 # 更早的日期若仍为空，基本就是真的没有下载。
 RETRY_EMPTY_DAYS = 10
 
 
+def _sales_metric(code: str) -> str:
+    if code in DOWNLOAD_TYPES:
+        return "units"
+    if code in REDOWNLOAD_TYPES:
+        return "redownloads"
+    if code in UPDATE_TYPES:
+        return "updates"
+    if code.startswith("IA") or code == "FI1":
+        return "in_app"
+    return "unknown_units"
+
+
+def sales_entry_metrics(entry: dict) -> dict:
+    """Reclassify a legacy parsed row with its original product codes, when available."""
+    by_type = entry.get("by_type")
+    if not by_type:
+        return entry
+    metrics = dict.fromkeys(("units", "redownloads", "updates", "in_app", "unknown_units"), 0)
+    unknown = {}
+    for code, amount in by_type.items():
+        metric = _sales_metric(code)
+        metrics[metric] += amount
+        if metric == "unknown_units":
+            unknown[code] = amount
+    # A legacy country breakdown could include unclassified codes or Mac purchases.
+    # Once reclassified it can be recovered from the raw TSV, since the old row has
+    # no country-by-product cross-tabulation.
+    countries = entry.get("by_country", {})
+    if "unknown_by_type" not in entry and (unknown or "FI1" in by_type):
+        countries = {}
+    return {**entry, **metrics, "by_country": countries, "unknown_by_type": unknown}
+
+
 def parse_sales_tsv(tsv: str) -> dict[str, dict]:
-    """TSV → {apple_id: {units, updates, in_app, by_country, by_type, title}}
+    """TSV → account-level units, redownloads, updates, purchases and untouched codes.
 
     销售报告以 Apple ID 分组。内购行使用商品自己的 Apple ID，
     Parent Identifier 才指向主 App 的 SKU，所以主 App 的 in_app 通常为 0。
@@ -43,16 +79,17 @@ def parse_sales_tsv(tsv: str) -> dict[str, dict]:
         entry = result.setdefault(
             apple_id,
             {"title": (row.get("Title") or "").strip(), "units": 0, "updates": 0,
-             "in_app": 0, "by_country": {}, "by_type": {}},
+             "redownloads": 0, "in_app": 0, "unknown_units": 0,
+             "by_country": {}, "by_type": {}, "unknown_by_type": {}},
         )
         entry["by_type"][ptype] = entry["by_type"].get(ptype, 0) + units
-        if ptype.startswith("IA"):
-            entry["in_app"] += units
-        elif ptype in UPDATE_TYPES:
-            entry["updates"] += units
-        else:
-            entry["units"] += units
+        metric = _sales_metric(ptype)
+        entry[metric] += units
+        if metric == "units":
             entry["by_country"][country] = entry["by_country"].get(country, 0) + units
+        elif metric == "unknown_units":
+            totals = entry["unknown_by_type"]
+            totals[ptype] = totals.get(ptype, 0) + units
     return result
 
 
@@ -296,12 +333,12 @@ def parse_analytics_raw(read_rows) -> dict:
         if not day or day == "Date":
             continue
         cnt = num(row, "Purchases")
-        e = pur.setdefault(day, {"purchases": 0, "proceeds_usd": 0.0,
-                                 "sales_usd": 0.0, "paying_users": 0})
+        e = pur.setdefault(day, {"purchases": 0, "proceeds_usd": 0.0, "sales_usd": 0.0})
         e["purchases"] += cnt
         e["proceeds_usd"] = round(e["proceeds_usd"] + money(row, "Proceeds in USD"), 2)
         e["sales_usd"] = round(e["sales_usd"] + money(row, "Sales in USD"), 2)
-        e["paying_users"] += num(row, "Paying Users")
+        if row.get("_covered_only"):
+            continue
         name = (row.get("Content Name") or "").strip() or "未知"
         it = items.setdefault(name, {"name": name, "purchases": 0, "proceeds_usd": 0.0})
         it["purchases"] += cnt
@@ -312,6 +349,7 @@ def parse_analytics_raw(read_rows) -> dict:
     out["purchase_items"] = sorted(items.values(), key=lambda x: -x["proceeds_usd"])
     out["purchase_methods"] = [{"name": k, "purchases": v}
                                for k, v in sorted(methods.items(), key=lambda kv: -kv[1])]
+    out.update(parse_crashes(read_rows("App_Crashes")))
 
     # ⑨ App 引荐来源 —— Detailed 报告独有的 Source Info（是个 bundle id）。
     #    搜索等来源没有引荐 App。此排行仅覆盖有引荐来源的下载，

@@ -3,7 +3,7 @@ import { t, displayText } from "../i18n";
 
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { fmt, useMetrics } from "../data";
+import { fmt, useBoardLinkPrefix, useMetrics } from "../data";
 import { Sparkline } from "./charts";
 import type { Kpi } from "../types";
 
@@ -215,7 +215,8 @@ export function SourceBadges() {
 /** 全局告警：合规期限、待回复评论、永久丢失的数据缺口。 */
 export function Alerts() {
   const d = useMetrics();
-  const pending = d.reviews?.pending?.length ?? 0;
+  const prefix = useBoardLinkPrefix();
+  const pending = d.reviews?.pending_count ?? d.reviews?.pending?.length ?? 0;
   const lost = d.coverage?.daily_missing_past_apple_window?.length ?? 0;
   const items: ReactNode[] = [];
 
@@ -224,7 +225,7 @@ export function Alerts() {
       <div className="alert" key="reviews">
         <span className="ico">💬</span>
         <span className="txt">
-          <b>{pending} {t("unanswered reviews rated 3 stars or less", "条 3 星及以下评论未回复")}</b> {t("· See ", "· 清单在")} <Link to={`/reputation?app=${encodeURIComponent(d.app.key ?? "")}`}>{t("Ratings & reviews", "评分评论")}</Link> {t("", "页")}
+          <b>{pending} {t("unanswered reviews rated 3 stars or less", "条 3 星及以下评论未回复")}</b> {t("· See ", "· 清单在")} <Link to={`${prefix}/reputation?app=${encodeURIComponent(d.app.key ?? "")}`}>{t("Ratings & reviews", "评分评论")}</Link> {t("", "页")}
         </span>
       </div>,
     );
@@ -236,7 +237,7 @@ export function Alerts() {
         <span className="ico">🗄️</span>
         <span className="txt">
           <b>{lost} {t("daily reports outside the recovery window", "天的每日数据已超出苹果 365 天窗口")}</b> {t("· See ", "· 详见")}{" "}
-          <Link to={`/health?app=${encodeURIComponent(d.app.key ?? "")}`}>{t("Data health", "数据健康")}</Link> {t("", "页")}
+          <Link to={`${prefix}/health?app=${encodeURIComponent(d.app.key ?? "")}`}>{t("Data health", "数据健康")}</Link> {t("", "页")}
         </span>
       </div>,
     );

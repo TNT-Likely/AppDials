@@ -168,6 +168,7 @@ def parse_gcs_reports(read_rows: Callable[[str, str], list[dict]]) -> dict:
     dims: dict[str, list] = {}
     snapshot_dates: dict[str, str] = {}
     version_daily: dict[str, dict] = {}
+    install_country_daily: dict[str, dict] = {}
     for dim, col in dim_cols.items():
         rows = [r for r in read_rows("installs", dim) if r.get("Date")]
         if not rows:
@@ -179,6 +180,13 @@ def parse_gcs_reports(read_rows: Callable[[str, str], list[dict]]) -> dict:
                 for r in rows if r["Date"] == last]
         dims[dim] = sorted((v for v in vals if v["value"]), key=lambda x: -x["value"])
 
+        if dim == "country":
+            for r in rows:
+                name = (r.get(col) or "").strip()
+                if name:
+                    counts = install_country_daily.setdefault(r["Date"], {})
+                    counts[name] = counts.get(name, 0) + n(r, "Daily Device Installs")
+
         # 版本渗透曲线：每天各版本占活跃设备的比例，看新版本铺开有多快
         if dim == "app_version":
             for r in rows:
@@ -186,6 +194,7 @@ def parse_gcs_reports(read_rows: Callable[[str, str], list[dict]]) -> dict:
                     n(r, "Active Device Installs")
 
     out["install_dimensions"] = dims
+    out["install_country_daily"] = install_country_daily
     out["dimension_snapshot_date"] = snapshot_dates.get("country")
     # 版本渗透整理成「top N + 其他」的定宽形状，前端直接当多序列画，不用再聚合。
     # 按最新一天的占比选择主要版本，其余合并为「其他」。

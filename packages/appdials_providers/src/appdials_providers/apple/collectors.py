@@ -11,16 +11,15 @@
 
 from __future__ import annotations
 
-import csv
-import io
 import json
 from datetime import date, timedelta
+from urllib.parse import quote
 
 from .._http import http_get, http_post_json, log, now_iso, today_utc
 from ..types import CollectContext, RunResult
+from .analytics_files import fetch_instance, read_report
 from .client import API, asc_headers, paged
 from .parse import (
-    newest_rows_per_date,
     parse_analytics_raw,
     parse_sales_tsv,
     parse_sessions_period,
@@ -272,7 +271,7 @@ def _ensure_analytics_requests(ctx: CollectContext) -> list[dict]:
     existing = paged(ctx, f"{API}/apps/{app_id}/analyticsReportRequests")
     have = {r["attributes"].get("accessType") for r in existing}
     for access in ("ONGOING", "ONE_TIME_SNAPSHOT"):
-        if access in have:
+        if access in have or not ctx.options.get("create_analytics_requests", True):
             continue
         log(f"Analytics：为 {name} 创建 {access} 报告请求")
         http_post_json(
@@ -318,40 +317,45 @@ def _wanted(report_name: str) -> bool:
     return any(report_name.startswith(prefix) for prefix in REPORT_ALLOWLIST)
 
 
-def _fetch_period_instances(ctx: CollectContext, report: dict, slug: str,
-                            index: dict) -> tuple[int, int]:
-    """周/月粒度实例：Unique Devices 在周期内是真·去重（日序列跨天没法去重），
-    「累积活跃设备」只能从这里来。只对 Sessions Standard 抓，别的报告用不上。
-    落盘目录按粒度隔离（analytics-weekly/…）——混进日粒度目录会被当日数据重复计算。"""
-    fetched = skipped = 0
-    for gran in ("WEEKLY", "MONTHLY"):
-        instances = paged(
-            ctx,
-            f"{API}/analyticsReports/{report['id']}/instances"
-            f"?filter[granularity]={gran}")
-        instances.sort(key=lambda i: i["attributes"].get("processingDate", ""),
-                       reverse=True)
-        entry = index["reports"].setdefault(
-            f"{slug}__{gran.lower()}",
-            {"name": f"{report['attributes'].get('name', slug)}（{gran}）", "dates": {}})
-        for instance in instances[:12]:
-            processing_date = instance["attributes"].get("processingDate", "?")
-            if processing_date in entry["dates"]:
-                skipped += 1
-                continue
-            segments = paged(
-                ctx, f"{API}/analyticsReportInstances/{instance['id']}/segments")
-            rows_total = 0
-            for n, segment in enumerate(segments):
-                body = http_get(segment["attributes"]["url"]).decode("utf-8", "replace")
-                ctx.raw.write(f"analytics-{gran.lower()}/{slug}/{processing_date}_{n}.csv",
-                              body)
-                rows_total += max(0, body.count("\n") - 1)
-            entry["dates"][processing_date] = {"rows": rows_total,
-                                               "segments": len(segments)}
+def _refresh_instances(ctx, prefix, instances, access, index_entry) -> tuple[int, int, int]:
+    fetched = skipped = failed = 0
+    for instance in instances:
+        day = instance.get("attributes", {}).get("processingDate")
+        try:
+            manifest, fresh = fetch_instance(ctx, prefix, instance, access)
+        except (RuntimeError, OSError, ValueError) as exc:
+            failed += 1
+            # fetch_instance redacts the signed download URL.
+            log(f"Analytics: {prefix} {day} incomplete: {exc}")
+            continue
+        index_entry.setdefault("instances", {})[instance["id"]] = {
+            "processing_date": manifest["processing_date"], "segments": manifest["segments"],
+            "access": access, "rows": manifest["rows"],
+        }
+        index_entry["columns"] = manifest["columns"]
+        if fresh:
             fetched += 1
-            log(f"  {slug}[{gran}] {processing_date}: {rows_total} 行")
-    return fetched, skipped
+            log(f"Analytics: {prefix} {day}: {manifest['rows']} rows")
+        else:
+            skipped += 1
+    return fetched, skipped, failed
+
+
+def _fetch_period_instances(ctx: CollectContext, report: dict, slug: str,
+                            index: dict, access: str) -> tuple[int, int, int]:
+    fetched = skipped = failed = 0
+    for granularity in ("WEEKLY", "MONTHLY"):
+        instances = paged(
+            ctx, f"{API}/analyticsReports/{report['id']}/instances?filter[granularity]={granularity}")
+        instances.sort(key=lambda item: item["attributes"].get("processingDate", ""), reverse=True)
+        suffix = granularity.lower()
+        entry = index["reports"].setdefault(f"{slug}__{suffix}", {"dates": {}})
+        got, cached, broken = _refresh_instances(
+            ctx, f"analytics-{suffix}/{slug}", instances[:12], access, entry)
+        fetched += got
+        skipped += cached
+        failed += broken
+    return fetched, skipped, failed
 
 
 def collect_analytics(ctx: CollectContext) -> RunResult:
@@ -360,128 +364,131 @@ def collect_analytics(ctx: CollectContext) -> RunResult:
     报告有几十种（下载、展示、来源、留存、崩溃、删除…），列结构各不相同，
     先原样落盘 + 记录每个报告的列名，再统一解析。
     """
-    granularity = ctx.options.get("granularity", "DAILY")
     max_instances = int(ctx.options.get("max_instances", 30))
     name = _app_name(ctx)
     requests = _ensure_analytics_requests(ctx)
     index: dict = ctx.state.load("analytics_index", {"reports": {}})
-    fetched = skipped = 0
+    fetched = skipped = failed = 0
 
-    if not requests:
-        log(f"Analytics：{name} 还没有报告请求（已自动创建，等苹果 1~2 天产出）")
     for request in requests:
         access = request["attributes"].get("accessType", "?")
         reports = paged(ctx, f"{API}/analyticsReportRequests/{request['id']}/reports")
-        if not reports:
-            log(f"Analytics：{name}/{access} 苹果尚未产出报告（新建后通常等 1~2 天）")
-            continue
-        picked = [r for r in reports if _wanted(r["attributes"].get("name", ""))]
-        log(f"Analytics：{name}/{access} 可用报告 {len(reports)} 种，"
-            f"其中关心的 {len(picked)} 种")
-
-        found_any = False
-        for report in picked:
+        for report in reports:
             report_name = report["attributes"].get("name", report["id"])
-            instances = paged(
-                ctx,
-                f"{API}/analyticsReports/{report['id']}/instances"
-                f"?filter[granularity]={granularity}"
-            )
-            if not instances:
+            if not _wanted(report_name):
                 continue
-            found_any = True
-            instances.sort(key=lambda i: i["attributes"].get("processingDate", ""), reverse=True)
+            instances = paged(
+                ctx, f"{API}/analyticsReports/{report['id']}/instances?filter[granularity]=DAILY")
+            instances.sort(key=lambda item: item["attributes"].get("processingDate", ""), reverse=True)
             slug = report_name.replace(" ", "_").replace("/", "-")
             entry = index["reports"].setdefault(
-                slug, {"name": report_name, "app": name, "access": access, "dates": {}}
-            )
-
-            for instance in instances[:max_instances]:
-                processing_date = instance["attributes"].get("processingDate", "?")
-                if processing_date in entry["dates"]:
-                    skipped += 1
-                    continue
-                segments = paged(ctx, f"{API}/analyticsReportInstances/{instance['id']}/segments")
-                rows_total = 0
-                columns: list[str] = []
-                for n, segment in enumerate(segments):
-                    url = segment["attributes"]["url"]
-                    # segment 的 url 是预签名链接，带 Authorization 反而会被拒
-                    body = http_get(url).decode("utf-8", "replace")
-                    ctx.raw.write(f"analytics/{slug}/{processing_date}_{n}.csv", body)
-                    reader = csv.reader(io.StringIO(body), delimiter="\t")
-                    header = next(reader, [])
-                    columns = columns or header
-                    rows_total += sum(1 for _ in reader)
-                entry["dates"][processing_date] = {"rows": rows_total, "segments": len(segments)}
-                entry["columns"] = columns
-                fetched += 1
-                log(f"  {slug} {processing_date}: {rows_total} 行")
+                slug, {"name": report_name, "app": name, "dates": {}})
+            got, cached, broken = _refresh_instances(
+                ctx, f"analytics/{slug}", instances[:max_instances], access, entry)
+            fetched += got
+            skipped += cached
+            failed += broken
 
             if report_name == "App Sessions Standard":
-                pf, ps = _fetch_period_instances(ctx, report, slug, index)
-                fetched += pf
-                skipped += ps
+                got, cached, broken = _fetch_period_instances(ctx, report, slug, index, access)
+                fetched += got
+                skipped += cached
+                failed += broken
 
-        if not found_any:
-            log(f"Analytics：{name}/{access} 报告已列出但苹果还没产出数据实例，"
-                f"明天这个点再跑")
-
+    if failed and not (fetched or skipped):
+        raise RuntimeError(f"Could not download any complete Apple report instance ({failed} failed)")
+    if not (fetched or skipped):
+        log("Analytics: waiting for reports from Apple")
     index["_updated_at"] = now_iso()
     ctx.state.save("analytics_index", index)
-
     _parse_analytics(ctx)
-    return RunResult(fetched=fetched, skipped=skipped,
-                     stats={"reports": len(index["reports"])})
+    error = f"Could not download {failed} complete Apple report instance(s)" if failed else None
+    return RunResult(fetched=fetched, skipped=skipped, partial_error=error,
+                     stats={"reports": len(index["reports"]), "failed_instances": failed,
+                            "requests_missing": not requests, "awaiting": bool(requests) and not (fetched or skipped)})
 
 
-def _parse_analytics(ctx: CollectContext) -> None:
-    """RawStore 里的 CSV → analytics_series 状态。"""
-    keys = ctx.raw.list("analytics/")
-    if not keys:
-        log("Analytics：还没有下载到原始报告")
-        return
+def _parse_analytics(ctx: CollectContext) -> bool:
+    """Replay complete report instances from raw files without contacting Apple."""
+    reports = ctx.state.load("analytics_index", {}).get("reports", {})
+    purchase_days: set[str] = set()
+    has_complete_rows = False
 
     def read_rows(report: str):
-        prefix = f"analytics/{report}/"
-        # 同一数据日可能出现在多份实例里（快照重复投递），必须按日取最新，
-        # 直接拼接会重复计数——见 parse.newest_rows_per_date 的注释
-        files = ((key, csv.DictReader(
-                    io.StringIO(ctx.raw.read(key).decode("utf-8", "replace")),
-                    delimiter="\t"))
-                 for key in sorted(k for k in keys if k.startswith(prefix)))
-        yield from newest_rows_per_date(files)
+        nonlocal has_complete_rows
+        legacy = reports.get(report, {}).get("dates") or {}
+        rows = read_report(ctx.raw, f"analytics/{report}", legacy,
+                           purchase_days=purchase_days if report == "App_Store_Purchases_Standard" else None)
+        has_complete_rows |= bool(rows)
+        return rows
 
     out = parse_analytics_raw(read_rows)
-    out["_updated_at"] = now_iso()
-    ctx.state.save("analytics_series", out)
-    log(f"Analytics 解析：会话 {len(out['sessions_daily'])} 天 · "
-        f"安装删除 {len(out['install_delete_daily'])} 天 · "
-        f"展示互动 {len(out['discovery_daily'])} 天 · "
-        f"下载维度 {len(out['download_type_daily'])} 天 · "
-        f"cohort {len(out['cohorts'])} 个下载日 · "
-        f"同意率 {len(out['opt_in_daily'])} 天")
+    if has_complete_rows:
+        out["purchases_complete_days"] = sorted(purchase_days)
+        out["_updated_at"] = now_iso()
+        ctx.state.save("analytics_series", out)
 
-    # 周/月粒度 → 累积（去重）活跃设备
-    def read_rows_period(gran: str):
-        pkeys = ctx.raw.list(f"analytics-{gran}/")
-        prefix = f"analytics-{gran}/App_Sessions_Standard/"
-        files = ((key, csv.DictReader(
-                    io.StringIO(ctx.raw.read(key).decode("utf-8", "replace")),
-                    delimiter="\t"))
-                 for key in sorted(k for k in pkeys if k.startswith(prefix)))
-        return newest_rows_per_date(files)
+    def read_rows_period(granularity: str):
+        legacy = reports.get(f"App_Sessions_Standard__{granularity}", {}).get("dates") or {}
+        return read_report(ctx.raw, f"analytics-{granularity}/App_Sessions_Standard", legacy)
 
     period = {"weekly": parse_sessions_period(read_rows_period("weekly")),
               "monthly": parse_sessions_period(read_rows_period("monthly"))}
     if period["weekly"] or period["monthly"]:
         period["_updated_at"] = now_iso()
         ctx.state.save("sessions_period", period)
-        log(f"Analytics 周期粒度：周 {len(period['weekly'])} 期 · "
-            f"月 {len(period['monthly'])} 期")
+        return True
+    if not has_complete_rows:
+        log("Apple Analytics: no complete data in the saved report instances")
+    return has_complete_rows
+
+
+def replay_analytics(ctx: CollectContext) -> RunResult:
+    replayed = _parse_analytics(ctx)
+    return RunResult(skipped=int(not replayed), stats={"replayed": replayed})
 
 
 # ── 3. 评论 / 星级 / 版本（target 级）───────────────────────────────────
+
+
+def _match_review_versions(ctx: CollectContext, reviews: dict, previous: dict) -> int:
+    """Attach only confirmed review IDs from Apple's version-scoped endpoint."""
+    low = {key for key, review in reviews.items() if 0 < (review["rating"] or 0) <= 2}
+    if not low:
+        return 0
+    versions = ctx.state.load("versions", {}).get("apps", {})
+    recent = sorted(
+        (row for rows in versions.values() for row in rows if row.get("id") and row.get("version")),
+        key=lambda row: row.get("created") or "", reverse=True,
+    )[:6]
+    matches: dict[str, set[str]] = {}
+    if recent and any(not (previous.get(key) or {}).get("app_version") for key in low):
+        headers = asc_headers(ctx)
+        for row in recent:
+            resource = quote(row["id"], safe="")
+            url = f"{API}/appStoreVersions/{resource}/customerReviews?filter[rating]=1,2&limit=200"
+            try:
+                # Unmatched comments stay visible as concurrent feedback. Bound
+                # enrichment cost separately from collecting the full inbox.
+                for _ in range(2):
+                    payload = json.loads(http_get(url, headers, retries=1, timeout=15))
+                    for item in payload.get("data") or []:
+                        if item["id"] in low:
+                            matches.setdefault(item["id"], set()).add(row["version"])
+                    url = (payload.get("links") or {}).get("next")
+                    if not url:
+                        break
+            except (RuntimeError, ValueError):
+                log("Apple review version matching is temporarily unavailable.")
+                break
+    for key in low:
+        found = matches.get(key)
+        exact = next(iter(found)) if found and len(found) == 1 else None
+        if found is None:
+            exact = (previous.get(key) or {}).get("app_version")
+        if exact:
+            reviews[key]["app_version"] = exact
+    return sum(bool(reviews[key].get("app_version")) for key in low)
 
 
 def collect_reviews(ctx: CollectContext) -> RunResult:
@@ -524,11 +531,13 @@ def collect_reviews(ctx: CollectContext) -> RunResult:
         }
     log(f"评论：{name} 共 {len(items)} 条")
 
+    matched = _match_review_versions(ctx, all_reviews, store.get("reviews") or {})
     unanswered = [r for r in all_reviews.values() if not r["responded"] and (r["rating"] or 5) <= 3]
     ctx.state.save("reviews", {"_updated_at": now_iso(), "reviews": all_reviews})
     log(f"评论：其中 3 星及以下且未回复 {len(unanswered)} 条")
     return RunResult(fetched=len(set(all_reviews) - known), skipped=len(known),
-                     stats={"total": len(all_reviews), "unanswered_low": len(unanswered)})
+                     stats={"total": len(all_reviews), "unanswered_low": len(unanswered),
+                            "matched_versions": matched})
 
 
 def _lookup_countries(ctx: CollectContext) -> list[str]:
@@ -607,14 +616,15 @@ def collect_versions(ctx: CollectContext) -> RunResult:
     payload = json.loads(
         http_get(
             f"{API}/apps/{ctx.external_id}/appStoreVersions"
-            f"?fields[appStoreVersions]=versionString,appStoreState,createdDate,releaseType"
+            f"?fields[appStoreVersions]=versionString,appVersionState,appStoreState,createdDate,platform"
             f"&limit=200",
             asc_headers(ctx),
         )
     )
     versions = [
-        {"version": v["attributes"].get("versionString"),
-         "state": v["attributes"].get("appStoreState"),
+        {"id": v.get("id"), "version": v["attributes"].get("versionString"),
+         "state": v["attributes"].get("appVersionState") or v["attributes"].get("appStoreState"),
+         "platform": v["attributes"].get("platform"),
          "created": v["attributes"].get("createdDate")}
         for v in payload.get("data", [])
     ]

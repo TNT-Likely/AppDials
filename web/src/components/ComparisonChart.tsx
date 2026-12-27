@@ -90,8 +90,8 @@ export function ComparisonChart({
   const point = groups[focus];
   const table = useRef<HTMLDivElement>(null);
   const tip = useRef<HTMLDivElement>(null);
-  const before = release ? t("7 days before", "前 7 天") : t("Previous", "上期");
-  const after = release ? t("7 days after", "后 7 天") : t("Current", "本期");
+  const before = release ? t(`${previous.length} days before`, `前 ${previous.length} 天`) : t("Previous", "上期");
+  const after = release ? t(`${current.length} days after`, `后 ${current.length} 天`) : t("Current", "本期");
   const detailed = hover !== null || selected !== null;
   const max = Math.max(0, ...groups.map(g => Math.max(g.value ?? 0, compare ? g.prev ?? 0 : 0)));
   const high = Math.max(4, niceTop(max));

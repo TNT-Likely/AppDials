@@ -77,44 +77,20 @@ export default function Community() {
         <div className="repo-list">
           {repos.map(([name, r]) => (
             <div className="repo" key={name}>
-              <span className="n">{name}</span>
+              <span className="n">{name}{r.stale
+                && <small className="hint"> · {t("Refresh failed", "刷新失败")}{r.collected_at
+                  && " · " + t("Last snapshot ", "上次快照 ")+r.collected_at.slice(0, 10)}</small>}</span>
               <span className="s">
                 <span>★ {fmt(r.stars)}</span>
                 <span>{t("Forks", "Fork")} {fmt(r.forks)}</span>
                 <span>{t("Open issues", "未关闭 issue")} {fmt(r.open_issues)}</span>
-                <span>{t("Release downloads", "版本下载")} {fmt(r.release_downloads_total)}</span>
+                <span>{t("Release downloads", "版本下载")} {fmt(r.release_downloads_total)}{r.releases_stale
+                  && <small className="hint"> · {t("Previous snapshot", "上次快照")}</small>}</span>
               </span>
             </div>
           ))}
         </div>
       </Card>
-
-      {(d.purchases?.lifetime_purchases ?? 0) > 0 && (
-        <Card
-          title={t("In-app purchases · iOS", "iOS 应用内购买")}
-          source="ios"
-          hint={t("Lifetime purchases and proceeds after Apple's commission.", "累计内购及扣除苹果分成后的收入。")}
-        >
-          <p className="hint">
-            {d.purchases.first_date && <>{t("Since ", "起始日期 ")}{d.purchases.first_date} · </>}
-            {t("Purchases", "购买笔数")} <b>{fmt(d.purchases.lifetime_purchases)}</b> ·{" "}
-            {t("Proceeds", "收入")} <b>${d.purchases.lifetime_proceeds_usd.toFixed(2)}</b> ·{" "}
-            {t("Paying users", "付费用户")} <b>{fmt(d.purchases.lifetime_paying_users)}</b>
-          </p>
-          <DataTable
-            columns={[t("Product", "商品"), t("Purchases", "笔数"), t("Proceeds (USD)", "到手 USD")]}
-            rows={(d.purchases.items ?? []).map((i) => [
-              i.name, fmt(i.purchases), `$${i.proceeds_usd.toFixed(2)}`,
-            ])}
-          />
-          {(d.purchases.methods ?? []).length > 0 && (
-            <DataTable
-              columns={[t("Payment method", "支付方式"), t("Purchases", "笔数")]}
-              rows={(d.purchases.methods ?? []).map((m) => [m.name, fmt(m.purchases)])}
-            />
-          )}
-        </Card>
-      )}
 
       {byTag.length > 0 && (
         <Card title={t("Release downloads by tag", "各版本 Release 下载量")}
