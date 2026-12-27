@@ -13,6 +13,7 @@ from datetime import date, timedelta
 from . import signals
 from .dashboard.build import now_iso
 from .dashboard.insights import days_since
+from .dashboard.reader import StateReader
 
 # metric → (platform, kind). Window metrics need a common complete week; snapshots do not.
 RANKINGS = {
@@ -97,14 +98,19 @@ def rank_snapshot(values: dict[str, float | None]):
                          if value is None]}
 
 
-def _app_row(app, boards: dict[str, dict]) -> dict:
+def _platforms(db, app) -> dict[str, bool]:
+    """From the bindings themselves, so an app that has not been collected yet still
+    shows which stores it belongs to instead of looking unconnected."""
+    reader = StateReader(db, app)
+    return {"ios": bool(reader.apple_id), "play": bool(reader.play_package),
+            "github": bool(reader.main_repo)}
+
+
+def _app_row(app, boards: dict[str, dict], platforms: dict[str, bool]) -> dict:
     meta = boards.get("meta") or {}
     health = boards.get("health") or {}
     overview = boards.get("overview") or {}
-    info = meta.get("app") or {}
     summary = meta.get("summary") or {}
-    platforms = {"ios": bool(info.get("apple_id")), "play": bool(info.get("play_package")),
-                 "github": bool(info.get("main_repo"))}
     feeds = [{"key": row["key"], "platform": row["platform"], "metric": row["metric"],
               "latest": row.get("latest"), "lag_days": row.get("lag_days"),
               "expected": row.get("expected"), "late": bool(row.get("late")),
@@ -120,7 +126,7 @@ def _app_row(app, boards: dict[str, dict]) -> dict:
             latest[platform] = max(dated)
     return {
         "key": app.key, "name": app.name, "icon": app.icon,
-        "platforms": platforms,
+        "platforms": platforms, "built": bool(meta),
         "weeks": {metric: summary.get(metric) for metric in WEEKS},
         "ratings": {"ios": summary.get("ios_rating"), "play": summary.get("play_rating")},
         "stars": summary.get("stars"),
@@ -139,7 +145,7 @@ def build(db, today: date | None = None) -> dict:
     today = today or signals.utc_today()
     apps = signals.ordered_apps(db)
     slices = signals.load_slices(db)
-    rows = [_app_row(app, slices.get(app.id, {})) for app in apps]
+    rows = [_app_row(app, slices.get(app.id, {}), _platforms(db, app)) for app in apps]
     summary = signals.digest(signals.collect(db, today, apps=apps, slices=slices))
     for row in rows:
         own = [item for group in summary["groups"] for item in group["items"] if row["key"] in item["apps"]]
