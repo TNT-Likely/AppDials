@@ -41,7 +41,7 @@
 .onboarding-step form { display: grid; gap: 8px; }
 .onboarding-step form > button { justify-self: start; }
 .onboarding-step .admin-field { margin-bottom: 8px; }
-.onboarding-step .admin-field input, .onboarding-step .admin-field select { width: 100%; }
+.onboarding-step .admin-field input, .onboarding-step .admin-field .ui-select { width: 100%; }
 .onboarding-step .admin-field input[type="checkbox"] { width: auto; }
 .onboarding-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 12px; }
 .onboarding-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }

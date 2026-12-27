@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { get, post, put } from "../api";
+import { Select, Stepper, TimeField } from "../components/controls";
 import { locale, t } from "../i18n";
 import { adminMessage } from "./messages";
 import { AdminSection, useMessage } from "./shared";
@@ -96,12 +97,13 @@ export default function Automation() {
         <label className="admin-field"><span>{t("Backup destination", "备份目录")}</span>
           <input type="text" value={policy.destination} placeholder={t("nas:appdials or /backups", "nas:appdials 或 /backups")}
             onChange={e => setPolicy({ ...policy, destination: e.target.value })} /></label>
-        <label className="admin-field"><span>{t("Time (server time zone)", "执行时间（服务时区）")}</span>
-          <input type="time" value={policy.time}
-            onChange={e => setPolicy({ ...policy, time: e.target.value })} /></label>
-        <label className="admin-field"><span>{t("Backups to keep", "保留份数")}</span>
-          <input type="number" min={1} max={90} value={policy.retain}
-            onChange={e => setPolicy({ ...policy, retain: Number(e.target.value) })} /></label>
+        <div className="admin-field"><span>{t("Time (server time zone)", "执行时间（服务时区）")}</span>
+          <TimeField aria-label={t("Backup time", "备份时间")} value={policy.time} disabled={busy || status.running}
+            onChange={time => setPolicy({ ...policy, time })} /></div>
+        <div className="admin-field"><span>{t("Backups to keep", "保留份数")}</span>
+          <Stepper min={1} max={90} value={policy.retain} disabled={busy || status.running}
+            aria-label={t("Backups to keep", "保留份数")}
+            onChange={retain => setPolicy({ ...policy, retain })} /></div>
       </div>
       <p className="hint">
         {t(
@@ -109,13 +111,12 @@ export default function Automation() {
           "使用已挂载的独立目录或已配置的 rclone 远端。归档回读校验通过后轮转，恢复时需单独保管的主密钥。",
         )}
       </p>
-      <label className="admin-field"><span>{t("Alert channel", "运营提醒渠道")}</span>
-        <select value={policy.channel_id ?? ""} onChange={e =>
-          setPolicy({ ...policy, channel_id: Number(e.target.value) || null })}>
-          <option value="">{t("Off", "关闭")}</option>
-          {channels.filter(c => c.enabled).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </select>
-      </label>
+      <div className="admin-field"><span>{t("Alert channel", "运营提醒渠道")}</span>
+        <Select value={policy.channel_id ?? ""} aria-label={t("Alert channel", "运营提醒渠道")}
+          disabled={busy || status.running} onChange={id => setPolicy({ ...policy, channel_id: Number(id) || null })}
+          options={[{ value: "", label: t("Off", "关闭") },
+            ...channels.filter(c => c.enabled).map(c => ({ value: c.id, label: c.name }))]} />
+      </div>
       <p className="hint">
         {t(
           "Every 15 minutes, AppDials checks for repeated collector failures, failed rebuilds or backups, delayed data, new low ratings, and unusual downloads or crashes. It groups alerts and sends recovery updates. Add channels under Subscriptions.",
@@ -123,7 +124,7 @@ export default function Automation() {
         )}
       </p>
       <div className="admin-actions">
-        <button className="btn primary" disabled={!changed || !policy.time || policy.retain < 1 ||
+        <button className="btn primary" disabled={!changed || !policy.time || !Number.isInteger(policy.retain) || policy.retain < 1 ||
           policy.retain > 90 || (policy.enabled && !policy.destination.trim())} onClick={save}>{t("Save settings", "保存设置")}</button>
         <button className="btn" disabled={changed || !policy.destination} onClick={backup}>
           {status.running || (busy && !changed) ? t("Backing up…", "备份中…") : t("Back up and verify", "立即备份并校验")}</button>

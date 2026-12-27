@@ -205,7 +205,7 @@ export function SourceBadges() {
           <span className="dot" />
           {displayText(label)}
           {s.hint && <span className="why">· {displayText(s.hint)}</span>}
-          {s.state === "off" && <span className="why">{t("· Setup required", "· 未配置")}</span>}
+          {!s.hint && s.state === "off" && <span className="why">{t("· Setup required", "· 未配置")}</span>}
         </span>
       ))}
     </div>

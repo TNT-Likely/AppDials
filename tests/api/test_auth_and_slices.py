@@ -45,7 +45,7 @@ def test_board_slices_cover_frontend_usage():
     from src.services.dashboard.slices import BOARD_KEYS, META_KEYS
 
     route_by_board = {
-        "Overview": "overview", "Trends": "trends", "Acquisition": "acquisition",
+        "Overview": "overview", "Trends": "trends", "Acquisition": "acquisition", "Revenue": "revenue",
         "Engagement": "engagement", "Cohort": "cohort", "Devices": "devices",
         "Reputation": "reputation", "Play": "play", "PlayAcquisition": "play-acquisition",
         "PlayInstalls": "play-installs", "PlayDevices": "play-devices",

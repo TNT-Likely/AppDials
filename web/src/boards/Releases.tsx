@@ -1,6 +1,7 @@
 import { t } from "../i18n";
 import { useSearchParams } from "react-router-dom";
 import { Card } from "../components/ui";
+import { Select } from "../components/controls";
 import { useMetrics } from "../data";
 import type { Retrospective } from "../types";
 import { ReleaseObservation, type Observation } from "../components/ReleaseObservation";
@@ -41,11 +42,10 @@ export default function Releases({ demoObservation }: {
         {versions.slice(0, 3).map(row => <button key={row.date + row.version}
           aria-pressed={row === selected} onClick={() => choose(source, row.version)}>{row.version}</button>)}
       </div>
-      <select aria-label={t("Select release", "选择版本")} value={selected.version} onChange={e => choose(source, e.target.value)}>
-        {versions.map(r => <option key={r.date + r.version} value={r.version}>
-          {ios ? "iOS " : t("Play build ", "Play 代码 ")}{r.version} · {r.date}
-        </option>)}
-      </select>
+      <Select aria-label={t("Select release", "选择版本")} value={selected.version}
+        onChange={version => choose(source, version)} options={versions.map(r => ({
+          value: r.version, label: `${ios ? "iOS " : t("Play build ", "Play 代码 ")}${r.version} · ${r.date}`,
+        }))} />
     </div>
     {d.app.key && <ReleaseObservation app={d.app.key} selected={selected}
       nextVersion={version => choose(source, version)} demoObservation={demoObservation} />}

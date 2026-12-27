@@ -1,14 +1,12 @@
-"""销售报告 TSV 与 Analytics CSV 的解析。纯函数，离线可测。
-
-由旧 metrics/apple.py 迁入，逻辑一行未改——这里的每个口径处理都对应一次踩坑
-（Unique Devices 不可加、_empty 重试、35 天回溯窗……），改动前先读函数注释。
-"""
+"""销售报告 TSV 与 Analytics CSV 的解析。纯函数，离线可测。"""
 
 from __future__ import annotations
 
 import csv
 import io
 from datetime import date
+from decimal import Decimal, ROUND_HALF_UP
+from urllib.parse import unquote
 
 from .crashes import parse_crashes
 
@@ -158,6 +156,78 @@ def parse_sessions_period(rows) -> list[dict]:
     return [{"period_start": d, **v} for d, v in sorted(by_period.items())]
 
 
+def _purchase_data(rows) -> dict:
+    """Keep refunds before netting purchases, including partial refunds with zero units."""
+    def amount(row, key):
+        value = (row.get(key) or "").replace(",", "").strip()
+        if not value:
+            return None
+        dollars = Decimal(value)
+        if not dollars.is_finite():
+            raise ValueError(f"Invalid amount in {key}")
+        return dollars
+
+    def add(target, key, value):
+        # Never turn a missing currency column into an observed zero.
+        previous = target.get(key, 0)
+        target[key] = previous + value if previous is not None and value is not None else None
+
+    products, daily, methods, items = {}, {}, {}, {}
+    for row in rows:
+        day = row.get("Date")
+        if not day or day == "Date":
+            continue
+        daily.setdefault(day, {"date": day, "purchases": 0, "proceeds_usd": 0, "sales_usd": 0})
+        if row.get("_covered_only"):
+            continue
+        content_id = (row.get("Content Apple Identifier") or "").strip()
+        item_id = unquote((row.get("Item Identifier") or "").strip())
+        identifier = ":".join(part for part in (content_id, item_id) if part)
+        name = unquote((row.get("Item Name") or "").strip()) or (row.get("Content Name") or "").strip() or "未知"
+        product = products.setdefault((day, identifier, name if not identifier else ""),
+                                      {"date": day, "product_id": identifier, "name": name})
+        count = int((row.get("Purchases") or "0").replace(",", ""))
+        sales = amount(row, "Sales in USD")
+        proceeds = amount(row, "Proceeds in USD")
+        add(product, "purchases", count)
+        add(product, "refunds", max(0, -count))
+        add(product, "sales_usd", sales)
+        add(product, "proceeds_usd", proceeds)
+        add(product, "adjustment_sales_usd", min(0, sales) if sales is not None else None)
+        add(product, "adjustment_proceeds_usd", min(0, proceeds) if proceeds is not None else None)
+        partial = None
+        if sales is not None and proceeds is not None:
+            partial = sales if count == 0 and sales < 0 and proceeds < 0 else 0
+        add(product, "partial_refund_usd", partial)
+        method = (row.get("Payment Method") or "").strip() or "未知"
+        methods[method] = methods.get(method, 0) + count
+
+    # Round once per product-day, then derive daily and lifetime totals from the same cents.
+    for product in products.values():
+        for key, value in product.items():
+            if isinstance(value, Decimal):
+                product[key] = value.quantize(Decimal(".01"), rounding=ROUND_HALF_UP)
+        totals = daily[product["date"]]
+        for key in ("purchases", "sales_usd", "proceeds_usd"):
+            add(totals, key, product[key])
+        name = product["name"]
+        item = items.setdefault(name, {"name": name})
+        add(item, "purchases", product["purchases"])
+        add(item, "proceeds_usd", product["proceeds_usd"])
+
+    def dollars(entry):
+        return {k: float(v) if isinstance(v, Decimal) else v for k, v in entry.items()}
+
+    return {
+        "purchases_daily": [dollars(daily[d]) for d in sorted(daily)],
+        "purchase_products_daily": [dollars(products[k]) for k in sorted(products)],
+        "purchase_items": sorted((dollars(row) for row in items.values()),
+                                 key=lambda row: -(row["proceeds_usd"] or 0)),
+        "purchase_methods": [{"name": k, "purchases": v}
+                             for k, v in sorted(methods.items(), key=lambda kv: -kv[1])],
+    }
+
+
 def parse_analytics_raw(read_rows) -> dict:
     """把 Analytics 原始 CSV 解析成看板要的时间序列。
 
@@ -239,14 +309,25 @@ def parse_analytics_raw(read_rows) -> dict:
         "download_type": "Download Type", "source": "Source Type", "territory": "Territory",
     }
     dl_daily: dict[str, dict] = {}
+    acquisition: dict[str, dict] = {}
+    download_types = {"first-time download": "first", "redownload": "redownloads",
+                      "auto-update": "updates", "manual update": "updates"}
     for row in read_rows("App_Downloads_Standard"):
         n = num(row, "Counts")
+        day, dtype = row.get("Date"), (row.get("Download Type") or "").strip()
+        if day and day != "Date":
+            day_row = acquisition.setdefault(day, {"date": day})
+            kind = download_types.get(dtype.casefold(), "other")
+            # Independent projections of the same events, never additive.
+            split = day_row.setdefault(kind, {"regions": {}, "sources": {}})
+            for key, column in (("regions", "Territory"), ("sources", "Source Type")):
+                label = (row.get(column) or "").strip() or "未知"
+                split[key][label] = split[key].get(label, 0) + n
         if not n:
             continue
         for key, col in col_map.items():
             name = (row.get(col) or "").strip() or "未知"
             dims[key][name] = dims[key].get(name, 0) + n
-        day, dtype = row.get("Date"), (row.get("Download Type") or "").strip()
         if day and dtype:
             e = dl_daily.setdefault(day, {})
             e[dtype] = e.get(dtype, 0) + n
@@ -257,6 +338,7 @@ def parse_analytics_raw(read_rows) -> dict:
         for key, vals in dims.items()
     }
     out["download_type_daily"] = [{"date": d, **v} for d, v in sorted(dl_daily.items())]
+    out["acquisition_daily"] = [acquisition[d] for d in sorted(acquisition)]
 
     # ⑤ Cohort：按「下载日期 → 活跃日期」交叉，算留存
     #
@@ -318,37 +400,7 @@ def parse_analytics_raw(read_rows) -> dict:
         e["opting_in"] += num(row, "Users Opting-In")
     out["opt_in_daily"] = [{"date": d, **v} for d, v in sorted(opt.items())]
 
-    def money(row: dict, key: str) -> float:
-        try:
-            return float((row.get(key) or "0").replace(",", ""))
-        except ValueError:
-            return 0.0
-
-    # ⑧ 打赏 / 内购 —— 全系统唯一的收入线。计数列叫 Purchases 不叫 Counts（踩过）
-    pur: dict[str, dict] = {}
-    items: dict[str, dict] = {}
-    methods: dict[str, int] = {}
-    for row in read_rows("App_Store_Purchases_Standard"):
-        day = row.get("Date")
-        if not day or day == "Date":
-            continue
-        cnt = num(row, "Purchases")
-        e = pur.setdefault(day, {"purchases": 0, "proceeds_usd": 0.0, "sales_usd": 0.0})
-        e["purchases"] += cnt
-        e["proceeds_usd"] = round(e["proceeds_usd"] + money(row, "Proceeds in USD"), 2)
-        e["sales_usd"] = round(e["sales_usd"] + money(row, "Sales in USD"), 2)
-        if row.get("_covered_only"):
-            continue
-        name = (row.get("Content Name") or "").strip() or "未知"
-        it = items.setdefault(name, {"name": name, "purchases": 0, "proceeds_usd": 0.0})
-        it["purchases"] += cnt
-        it["proceeds_usd"] = round(it["proceeds_usd"] + money(row, "Proceeds in USD"), 2)
-        pm = (row.get("Payment Method") or "").strip() or "未知"
-        methods[pm] = methods.get(pm, 0) + cnt
-    out["purchases_daily"] = [{"date": d, **v} for d, v in sorted(pur.items())]
-    out["purchase_items"] = sorted(items.values(), key=lambda x: -x["proceeds_usd"])
-    out["purchase_methods"] = [{"name": k, "purchases": v}
-                               for k, v in sorted(methods.items(), key=lambda kv: -kv[1])]
+    out.update(_purchase_data(read_rows("App_Store_Purchases_Standard")))
     out.update(parse_crashes(read_rows("App_Crashes")))
 
     # ⑨ App 引荐来源 —— Detailed 报告独有的 Source Info（是个 bundle id）。

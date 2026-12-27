@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { BoardLinkPrefix, MetricsContext, useMetrics } from "../data";
 import { LanguageSwitch, t } from "../i18n";
+import { ControlsProvider } from "../components/controls";
 import { Icon } from "../components/Icon";
 import Overview, { OverviewPeriod } from "../boards/Overview";
 import Releases from "../boards/Releases";
@@ -23,6 +24,10 @@ function DemoReviews() {
 }
 
 export function DemoPage() {
+  return <ControlsProvider><DemoBoards /></ControlsProvider>;
+}
+
+function DemoBoards() {
   const { pathname } = useLocation();
   const [data] = useState(createDemoData);
   const [dark, setDark] = useState(document.documentElement.dataset.theme === "dark");

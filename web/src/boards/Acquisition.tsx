@@ -1,7 +1,150 @@
+import { Fragment, useState } from "react";
 import { AreaChart, BarsH, BenchmarkRow, regionLabel } from "../components/charts";
+import { Coverage, useComparisonPeriod } from "../components/ComparisonPeriod";
+import { Select } from "../components/controls";
+import { Icon } from "../components/Icon";
 import { Card, DataTable, KpiRow, SourceBanner } from "../components/ui";
 import { fmt, useMetrics } from "../data";
-import { displayText, t } from "../i18n";
+import { displayText, locale, t } from "../i18n";
+import type { DownloadKind, Metrics } from "../types";
+
+const territoryNames = new Intl.DisplayNames([locale], { type: "region" });
+const sourceNames: Record<string, string> = {
+  "App Store search": t("App Store search", "App Store 搜索"),
+  "App Store browse": t("App Store browse", "App Store 浏览"),
+  "Web referrer": t("Web referrer", "网页引荐"),
+  "App referrer": t("App referrer", "App 引荐"),
+  Unavailable: t("Unavailable", "来源未知"),
+};
+
+function regionName(code: string) {
+  if (/^[A-Z]{2}$/.test(code)) return territoryNames.of(code) ?? code;
+  return code === "??" ? t("Unknown", "未知") : regionLabel(code);
+}
+
+function Change({ value }: { value: number | null }) {
+  if (value == null) return <>—</>;
+  if (!value) return <>0</>;
+  return <span className={`change${value < 0 ? " loss" : ""}`}>{value > 0 ? "+" : ""}{fmt(value)}</span>;
+}
+
+function AcquisitionChange({ report, days }: Metrics["acquisition"]) {
+  const [kind, setKind] = useState<DownloadKind>("first");
+  const [dimension, setDimension] = useState<"regions" | "sources">("regions");
+  const [expanded, setExpanded] = useState("");
+  const { current, previous, controls } = useComparisonPeriod(days);
+  const reports = new Map(days.map(day => [day.date, day[kind]?.[dimension] ?? {}]));
+  function summarize(dates: string[]) {
+    const totals = new Map<string, number>();
+    let count = 0;
+    let covered = 0;
+    for (const day of dates) {
+      const entries = reports.get(day);
+      if (!entries) continue;
+      covered++;
+      for (const [key, value] of Object.entries(entries)) {
+        count += value;
+        totals.set(key, (totals.get(key) ?? 0) + value);
+      }
+    }
+    return { totals, count, covered };
+  }
+  const now = summarize(current);
+  const before = summarize(previous);
+  const compare = now.covered === current.length && before.covered === previous.length;
+  const keys = new Set([...now.totals.keys(), ...before.totals.keys()]);
+  const rows = Array.from(keys, key => {
+    const value = now.totals.get(key) ?? 0;
+    const prior = before.totals.get(key) ?? 0;
+    return { key, value, prior, change: value - prior };
+  }).sort((a, b) => compare ? Math.abs(b.change) - Math.abs(a.change) || b.value - a.value : b.value - a.value);
+  const peak = Math.max(1, ...rows.map(row => Math.abs(row.change)));
+  const breakdownLabel = dimension === "regions" ? t("Region", "地区") : t("Source", "来源");
+  const currentLabel = t("Current", "本期");
+  const priorLabel = t("Previous", "上期");
+  const changeLabel = t("Change", "变化");
+  const dayValue = (date: string, key: string) => {
+    const entries = reports.get(date);
+    return entries ? entries[key] ?? 0 : null;
+  };
+  return <section className="card commerce-card">
+    <div className="commerce-toolbar">
+      <h2>{t("Acquisition changes", "获客变化")}</h2>
+      {controls}
+    </div>
+    <Coverage previous={previous} covered={now.covered} prior={before.covered} />
+    <div className="commerce-toolbar">
+      {report === "downloads" ? <div className="commerce-filters">
+        <Select aria-label={t("Download type", "下载类型")} value={kind}
+          onChange={value => { setKind(value as DownloadKind); setExpanded(""); }}
+          options={[
+            { value: "first", label: t("First-time downloads", "首次下载") },
+            { value: "redownloads", label: t("Redownloads", "重新下载") },
+            { value: "updates", label: t("Updates", "更新") },
+            { value: "other", label: t("Restores & other", "恢复与其他") },
+          ]} />
+        <div className="period-picker" role="group" aria-label={t("Breakdown", "拆分维度")}>
+          {(["regions", "sources"] as const).map(key => (
+            <button key={key} aria-pressed={key === dimension}
+              onClick={() => { setDimension(key); setExpanded(""); }}>
+              {key === "regions" ? t("Region", "地区") : t("Source", "来源")}
+            </button>
+          ))}
+        </div>
+      </div> : <span>{t("First-time downloads by region", "按地区查看首次下载")}</span>}
+      <small>{report === "downloads" ? t("App Downloads · App Analytics", "App 下载 · App 分析")
+        : t("Sales and Trends · Replay Analytics for source detail", "销售与趋势 · 重放分析报告可补充来源")}</small>
+    </div>
+    <div className="scroll-x commerce-table">
+      <table className="data">
+        <thead><tr>
+          <th>{breakdownLabel}</th><th>{priorLabel}</th><th>{currentLabel}</th><th>{changeLabel}</th>
+        </tr></thead>
+        <tbody>
+          <tr className="commerce-total">
+            <td>{t("Total", "合计")}</td>
+            <td>{before.covered ? fmt(before.count) : "—"}</td>
+            <td>{now.covered ? fmt(now.count) : "—"}</td>
+            <td><Change value={compare ? now.count - before.count : null} /></td>
+          </tr>
+          {rows.map(({ key, value, prior, change }) => (
+            <Fragment key={key}>
+              <tr>
+                <td>
+                  <button className="commerce-row" aria-expanded={key === expanded}
+                    onClick={() => setExpanded(key === expanded ? "" : key)}>
+                    <Icon name="chevron" size={14} />
+                    {dimension === "regions" ? regionName(key) : sourceNames[key] ?? displayText(key)}
+                  </button>
+                </td>
+                <td>{before.covered ? fmt(prior) : "—"}</td>
+                <td>{now.covered ? fmt(value) : "—"}</td>
+                <td>
+                  <span className="commerce-value">
+                    {compare && <span className="commerce-bar" aria-hidden="true">
+                      <i className={change < 0 ? "negative" : ""} style={{ width: `${Math.abs(change) / peak * 100}%` }} />
+                    </span>}
+                    <Change value={compare ? change : null} />
+                  </span>
+                </td>
+              </tr>
+              {key === expanded && (
+                <tr><td className="commerce-detail" colSpan={4}>
+                  <DataTable open columns={[t("Prior date", "上期日期"), priorLabel, t("Date", "日期"), currentLabel, changeLabel]}
+                    rows={current.map((date, index) => {
+                      const old = dayValue(previous[index], key);
+                      const next = dayValue(date, key);
+                      return [previous[index], fmt(old), date, fmt(next), old == null || next == null ? "—" : fmt(next - old)];
+                    })} />
+                </td></tr>
+              )}
+            </Fragment>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>;
+}
 
 export default function Acquisition() {
   const d = useMetrics();
@@ -29,6 +172,8 @@ export default function Acquisition() {
   return (
     <>
       <SourceBanner src="ios" label="App Store Connect · iOS" />
+
+      {d.acquisition?.days.length > 0 && <AcquisitionChange {...d.acquisition} />}
 
       <KpiRow
         tiles={[
@@ -75,6 +220,7 @@ export default function Acquisition() {
             </span>
           </div>
           <AreaChart
+            label={t("Impressions", "展示次数")}
             points={disc.map((x) => ({ x: x.date.slice(5), y: x.impressions, label: x.date }))}
             height={220}
             overlay={{
@@ -146,28 +292,6 @@ export default function Acquisition() {
             columns={[t("Referring app", "来源 App"), "Bundle ID", t("Downloads", "带来下载")]}
             rows={referrers.slice(0, 12).map((r) => [r.name, r.bundle, fmt(r.value)])}
           />
-        </Card>
-      )}
-
-      {d.purchases?.first_date && (
-        <Card
-          title={t("App Store purchases", "App Store 购买收入")}
-          source="ios"
-          hint={t("Developer proceeds from available App Store purchase reports.", "按已有的 App Store 购买报表汇总开发者收益。")}
-        >
-          <p className="hint">
-            {d.purchases.first_date} → {d.purchases.last_date} ·{" "}
-            {t("Purchases", "购买笔数")} <b>{fmt(d.purchases.lifetime_purchases)}</b> ·{" "}
-            {t("Developer proceeds", "开发者收益")} <b>{d.purchases.lifetime_proceeds_usd.toFixed(2)} USD</b>
-          </p>
-          {!!d.purchases.items.length && <DataTable
-            columns={[t("Product", "商品"), t("Purchases", "购买笔数"), t("Proceeds (USD)", "收益（USD）")]}
-            rows={d.purchases.items.map((item) => [item.name, fmt(item.purchases), item.proceeds_usd.toFixed(2)])}
-          />}
-          {!!d.purchases.methods.length && <DataTable
-            columns={[t("Payment method", "支付方式"), t("Purchases", "购买笔数")]}
-            rows={d.purchases.methods.map((method) => [method.name, fmt(method.purchases)])}
-          />}
         </Card>
       )}
 

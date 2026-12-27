@@ -62,13 +62,54 @@ def curve(first: int, last: int, base: float, slope: float = 0, bumps=(), slump=
 
 
 def by_country(units: int) -> dict[str, int]:
-    return {code: round(units * share) for code, share in SHARES.items()}
+    countries = {code: round(units * share) for code, share in SHARES.items()}
+    countries["US"] += units - sum(countries.values())
+    return countries
 
 
 def sales(app_id: str, downloads: dict[str, int]) -> dict:
     return {"days": {name: {app_id: {"units": units, "updates": round(units * 1.7),
+                                     "redownloads": round(units * .18),
                                      "by_country": by_country(units)}}
                      for name, units in downloads.items()}}
+
+
+def commerce(key: str, downloads: dict[str, int]) -> dict:
+    """Use the actual Apple parser so the sample products and refunds reconcile."""
+    from appdials_providers.apple.parse import parse_analytics_raw
+
+    rng = random.Random(key)
+    sources = ["App Store search", "App Store browse", "Web referrer", "App referrer"]
+    purchases, traffic = [], []
+    for index, (date_key, count) in enumerate(sorted(downloads.items())):
+        for kind, total in (("First-time download", count), ("Redownload", round(count * .18)),
+                            ("Auto-update", round(count * 1.7))):
+            for n, (country, value) in enumerate(by_country(total).items()):
+                source = sources[(index + n) % len(sources)] if n > 1 else sources[n]
+                traffic.append({"Date": date_key, "Download Type": kind, "Territory": country,
+                                "Source Type": source, "Counts": str(value)})
+
+        def purchase(sku, name, units, amount):
+            purchases.append({"Date": date_key, "Content Apple Identifier": sku, "Content Name": name,
+                              "Purchases": str(units), "Sales in USD": f"{amount:.2f}",
+                              "Proceeds in USD": f"{amount * .85:.2f}", "Payment Method": "Apple Pay"})
+
+        quantity = max(1, round(count / 15) + rng.randint(-2, 3))
+        purchase("701", "Plus monthly", quantity, quantity * 2.99)
+        if index % 3:
+            purchase("702", "Plus yearly", 1, 24.99)
+        if index % 4 == 0:
+            purchase("703", "Theme collection", 2, 3.98)
+        if index % 11 == 0:
+            purchase("701", "Plus monthly", -1, -2.99)
+        if index % 17 == 0:
+            purchase("702", "Plus yearly", 0, -5.00)
+
+    reports = {"App_Store_Purchases_Standard": purchases, "App_Downloads_Standard": traffic}
+    parsed = parse_analytics_raw(lambda name: reports.get(name, []))
+    return {key: parsed[key] for key in ("purchases_daily", "purchase_products_daily", "purchase_items",
+                                         "purchase_methods", "acquisition_daily", "download_dimensions",
+                                         "download_type_daily")}
 
 
 def ios_app(key: str, downloads: dict[str, int], through: int, releases: list[tuple[int, str]],
@@ -112,8 +153,7 @@ def ios_app(key: str, downloads: dict[str, int], through: int, releases: list[tu
                                       for offset in range(START, through + 1)},
             "opt_in_daily": daily(START, through, lambda o: {
                 "downloading": units(o), "opting_in": round(units(o) * .27)}),
-            "purchases_daily": daily(START, through, lambda o: {
-                "purchases": RNG.randint(0, 5), "proceeds_usd": round(RNG.uniform(0, 14), 2)}),
+            **commerce(key, downloads),
             "purchases_complete_days": [day(offset) for offset in range(START, through + 1)],
             "_updated_at": f"{last}T12:00:00Z",
         },
@@ -123,6 +163,8 @@ def ios_app(key: str, downloads: dict[str, int], through: int, releases: list[tu
 def play_app(package: str, installs: dict[str, int], through: int, rating: float, count: int,
              installs_text: str) -> dict[str, dict]:
     """Google Play states for one package. Bulk reports end `through` days before today."""
+    tide = package == "com.tidetide.tracker"
+
     def units(offset):
         return installs.get(day(offset), 40)
 
@@ -154,7 +196,20 @@ def play_app(package: str, installs: dict[str, int], through: int, rating: float
         "public_listing": {"latest": {"en-US": {
             "rating": rating, "ratings_total": count, "installs_text": installs_text,
             "url": f"https://play.google.com/store/apps/details?id={package}"}}},
-        "reviews": {"_updated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(), "reviews": {}},
+        "reviews": {"_updated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(), "reviews": {
+            "review-1": {
+                "rating": 4, "title": "Great for early sails" if tide else "Works well offline",
+                "text": "I check the harbor forecast before breakfast." if tide else "Could we have a smaller widget too?",
+                "submitted": day(-3), "version_code": "520", "app_version": "5.2.0",
+                "reviewer_language": "en", "responded": False,
+            },
+            "review-2": {
+                "rating": 3, "title": "潮位提醒" if tide else "通知时间",
+                "text": "能按收藏的港口设置涨潮提醒吗？" if tide else "希望可以单独调整周末的通知时间。",
+                "submitted": day(-10), "version_code": "518", "app_version": "5.1.8",
+                "reviewer_language": "zh-CN", "responded": True, "reply_text": "谢谢反馈，已记录这个需求。",
+            },
+        }},
     }
 
 

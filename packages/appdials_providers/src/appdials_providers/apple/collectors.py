@@ -16,6 +16,7 @@ from datetime import date, timedelta
 from urllib.parse import quote
 
 from .._http import http_get, http_post_json, log, now_iso, today_utc
+from ..ports import RawStore
 from ..types import CollectContext, RunResult
 from .analytics_files import fetch_instance, read_report
 from .client import API, asc_headers, paged
@@ -39,6 +40,8 @@ def _app_name(ctx: CollectContext) -> str:
 
 
 # ── 1. Sales Reports（connection 级）───────────────────────────────────
+
+SALES_WINDOW_DAYS = 365
 
 
 def _unavailable(exc: Exception) -> bool:
@@ -82,7 +85,7 @@ def collect_sales(ctx: CollectContext) -> RunResult:
     苹果对 DAILY 报告只保留过去 365 天，超出的部分永久拿不到——这也是为什么要
     尽早把数据落到本地（趋势模块 2027 年就停止生成报告了）。
     """
-    backfill_days = int(ctx.options.get("backfill_days", 365))
+    backfill_days = int(ctx.options.get("backfill_days", SALES_WINDOW_DAYS))
     store: dict = ctx.state.load("sales_daily", {})
     days = store.setdefault("days", {})
 
@@ -108,7 +111,7 @@ def collect_sales(ctx: CollectContext) -> RunResult:
 
         store["_updated_at"] = now_iso()
         ctx.state.save("sales_daily", store)
-        with_data = sum(1 for v in days.values() if not v.get("_empty"))
+        with_data = sum(1 for v in days.values() if v and not v.get("_empty"))
         log(f"销售报告：本轮新增 {fetched} 天有数据，累计有数据 {with_data} 天 / "
             f"已请求 {len(days)} 天")
 
@@ -122,6 +125,68 @@ def collect_sales(ctx: CollectContext) -> RunResult:
     )
 
 
+def sales_day_status(day: date, today: date, days: dict, raw: RawStore) -> str:
+    """A missing app in a delivered account report is not a missing report."""
+    key = day.isoformat()
+    entry = days.get(key)
+    if entry and not entry.get("_empty"):
+        return "ready"
+    if day >= today:
+        return "waiting"
+    if raw.exists(f"sales/{key}.tsv"):
+        return "local"
+    if (today - day).days > SALES_WINDOW_DAYS:
+        return "expired"
+    # An explicit retry is allowed even after automatic retries of a 404 stop.
+    return "download"
+
+
+def repair_sales(ctx: CollectContext, *, selection: dict[date, str]) -> RunResult:
+    """Fill only the reviewed gaps. A local restore may never fall back to the network."""
+    store = ctx.state.load("sales_daily", {})
+    days = store.setdefault("days", {})
+    downloaded, restored, unavailable, skipped = [], [], [], []
+    error = None
+    for day, action in sorted(selection.items()):
+        key = day.isoformat()
+        if sales_day_status(day, today_utc(), days, ctx.raw) != action:
+            skipped.append(key)
+            continue
+        path = f"sales/{key}.tsv"
+        try:
+            if action == "local":
+                tsv = ctx.raw.read(path).decode("utf-8-sig")
+            else:
+                tsv = _fetch_sales(ctx, "DAILY", key)
+            if tsv is None:
+                days[key] = {"_empty": True}
+                unavailable.append(key)
+            else:
+                report = parse_sales_tsv(tsv)
+                if not report:
+                    raise ValueError(f"No valid sales rows for {key}")
+                if action == "download":
+                    ctx.raw.write(path, tsv)
+                    downloaded.append(key)
+                else:
+                    restored.append(key)
+                days[key] = report
+        except (OSError, ValueError, RuntimeError) as exc:
+            if not (downloaded or restored or unavailable):
+                raise
+            # Preserve completed days and rebuild the affected dashboards after a
+            # partial run. A later attempt can start at the first remaining gap.
+            error = f"{key}: {exc}"
+            break
+        store["_updated_at"] = now_iso()
+        ctx.state.save("sales_daily", store)
+    _audit_coverage(ctx)
+    return RunResult(fetched=len(downloaded) + len(restored),
+                     skipped=len(unavailable) + len(skipped), partial_error=error,
+                     stats={"downloaded": downloaded, "restored": restored,
+                            "unavailable": unavailable, "skipped": skipped})
+
+
 def _audit_coverage(ctx: CollectContext) -> dict:
     """体检本地历史的完整性：哪些日期还没抓、哪些即将过期。
 
@@ -131,16 +196,16 @@ def _audit_coverage(ctx: CollectContext) -> dict:
     daily = ctx.state.load("sales_daily", {}).get("days", {})
     periodic = ctx.state.load("sales_periodic", {})
     yesterday = today_utc() - timedelta(days=1)
-    horizon = yesterday - timedelta(days=364)  # 苹果 daily 的可取窗口下界
+    horizon = yesterday - timedelta(days=SALES_WINDOW_DAYS - 1)
 
     recorded = set(daily)
     missing_recoverable: list[str] = []
-    for offset in range(365):
+    for offset in range(SALES_WINDOW_DAYS):
         day = (yesterday - timedelta(days=offset)).isoformat()
         if day not in recorded:
             missing_recoverable.append(day)
 
-    with_data = sorted(d for d, v in daily.items() if not v.get("_empty"))
+    with_data = sorted(d for d, v in daily.items() if v and not v.get("_empty"))
     permanently_lost: list[str] = []
     if with_data:
         earliest = date.fromisoformat(with_data[0])
@@ -408,7 +473,15 @@ def collect_analytics(ctx: CollectContext) -> RunResult:
                             "requests_missing": not requests, "awaiting": bool(requests) and not (fetched or skipped)})
 
 
-def _parse_analytics(ctx: CollectContext) -> bool:
+def _check_replay_coverage(previous: dict, parsed: dict, key: str, date_field: str) -> None:
+    """A partially restored raw directory must not erase known historical days."""
+    old_dates = {row[date_field] for row in previous.get(key) or [] if row.get(date_field)}
+    new_dates = {row[date_field] for row in parsed.get(key) or [] if row.get(date_field)}
+    if missing := old_dates - new_dates:
+        raise RuntimeError(f"Saved files do not cover {key} on {min(missing)}. Existing data kept.")
+
+
+def _parse_analytics(ctx: CollectContext, *, offline: bool = False) -> bool:
     """Replay complete report instances from raw files without contacting Apple."""
     reports = ctx.state.load("analytics_index", {}).get("reports", {})
     purchase_days: set[str] = set()
@@ -423,10 +496,6 @@ def _parse_analytics(ctx: CollectContext) -> bool:
         return rows
 
     out = parse_analytics_raw(read_rows)
-    if has_complete_rows:
-        out["purchases_complete_days"] = sorted(purchase_days)
-        out["_updated_at"] = now_iso()
-        ctx.state.save("analytics_series", out)
 
     def read_rows_period(granularity: str):
         legacy = reports.get(f"App_Sessions_Standard__{granularity}", {}).get("dates") or {}
@@ -434,6 +503,22 @@ def _parse_analytics(ctx: CollectContext) -> bool:
 
     period = {"weekly": parse_sessions_period(read_rows_period("weekly")),
               "monthly": parse_sessions_period(read_rows_period("monthly"))}
+    if offline:
+        if has_complete_rows:
+            previous = ctx.state.load("analytics_series", {})
+            if missing := set(previous.get("purchases_complete_days") or []) - purchase_days:
+                raise RuntimeError(f"Saved files do not confirm purchases on {min(missing)}. Existing data kept.")
+            for key in out:
+                if key.endswith("_daily"):
+                    _check_replay_coverage(previous, out, key, "date")
+        if period["weekly"] or period["monthly"]:
+            previous = ctx.state.load("sessions_period", {})
+            for key in period:
+                _check_replay_coverage(previous, period, key, "period_start")
+    if has_complete_rows:
+        out["purchases_complete_days"] = sorted(purchase_days)
+        out["_updated_at"] = now_iso()
+        ctx.state.save("analytics_series", out)
     if period["weekly"] or period["monthly"]:
         period["_updated_at"] = now_iso()
         ctx.state.save("sessions_period", period)
@@ -444,7 +529,7 @@ def _parse_analytics(ctx: CollectContext) -> bool:
 
 
 def replay_analytics(ctx: CollectContext) -> RunResult:
-    replayed = _parse_analytics(ctx)
+    replayed = _parse_analytics(ctx, offline=True)
     return RunResult(skipped=int(not replayed), stats={"replayed": replayed})
 
 

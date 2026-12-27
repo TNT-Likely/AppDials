@@ -158,7 +158,7 @@ export interface BriefRecord {
   alert_count: number;
   error: string | null;
   hidden: number;
-  items: { key: string; category: Category; apps: string[]; level: Level; text_zh: string; text_en: string; href: string; count?: number; children?: string[] }[];
+  items: { key: string; category: Category; apps: string[]; level: Level; text_zh: string; text_en: string; href: string; count?: number; days?: number; children?: string[] }[];
 }
 
 export interface BriefDay {

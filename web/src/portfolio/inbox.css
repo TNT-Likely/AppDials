@@ -1,0 +1,65 @@
+.inbox-tools, .inbox-line, .inbox-filters, .inbox-actions, .inbox-pages, .inbox-editor {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+.inbox-tools { justify-content: space-between; gap: 14px; }
+.inbox-tools .rc-seg { max-width: 100%; }
+.inbox-tools .rc-seg button { white-space: nowrap; padding-inline: 13px; }
+.inbox-tools .rc-seg button span { font-variant-numeric: tabular-nums; opacity: .75; }
+.inbox-search {
+  display: flex; align-items: center; gap: 8px; min-width: 0; width: 245px; padding: 0 11px;
+  border-radius: 10px; border: 1px solid var(--rule-strong); color: var(--ink-3);
+}
+.inbox-search:focus-within { border-color: var(--accent); }
+.inbox-search input { appearance: none; width: 100%; padding: 7px 0; color: var(--ink); border: 0; background: none; font-size: 13px; outline: 0; }
+.inbox-filters { margin-top: 14px; }
+.inbox-filters + .inbox-filters { margin-top: 8px; }
+.inbox-hint, .inbox-meta { margin: 10px 0; color: var(--ink-3); font-size: 12px; }
+.inbox-review {
+  display: grid; grid-template-columns: minmax(140px, 20%) minmax(0, 1fr) auto;
+  gap: 22px; padding: 20px 0; border-top: 1px solid var(--rule); overflow-wrap: anywhere;
+}
+.inbox-review:last-child { padding-bottom: 0; }
+.inbox-origin a { display: block; margin-bottom: 5px; font-weight: 630; color: inherit; text-decoration: none; }
+.inbox-origin a:hover, .inbox-edit:hover { color: var(--accent); }
+.inbox-origin .inbox-meta { display: block; margin: 5px 0 0; }
+.inbox-line .inbox-meta { margin: 0; }
+.inbox-rating { color: var(--ink-2); font-size: 13px; font-weight: 630; }
+.inbox-rating.low { color: var(--series-2); }
+.inbox-content p, .inbox-content blockquote { white-space: pre-line; color: var(--ink-2); margin: 6px 0; }
+.inbox-content blockquote { padding: 4px 10px; border-left: 2px solid var(--rule-strong); font-size: 13px; }
+.inbox-content [role="alert"] { color: var(--critical); }
+.inbox-content .inbox-line:not(:first-child) { margin-top: 9px; }
+.inbox-tag { font-size: 12px; background: var(--surface-sunk); padding: 2px 7px; border-radius: 6px; }
+.inbox-actions { align-self: start; justify-content: end; }
+.inbox-actions .btn, .inbox-filters .btn, .inbox-edit, .inbox-done { display: inline-flex; align-items: center; gap: 5px; }
+.inbox-actions .btn { background: var(--surface); }
+.inbox-actions .btn:last-child { background: var(--surface-sunk); border-color: transparent; }
+.inbox-actions .btn:hover { border-color: var(--accent); }
+.inbox-edit { border: 0; padding: 2px 0; font-size: 12px; color: var(--ink-3); background: none; }
+.inbox-done { color: var(--good-text); font-size: 12px; font-weight: 600; }
+.inbox [aria-expanded=true] svg { transform: rotate(180deg); }
+.inbox-editor { align-items: flex-end; margin-top: 10px; }
+.inbox-editor label { display: grid; gap: 4px; font-size: 12px; color: var(--ink-2); flex: 1; min-width: min(150px,100%); }
+.inbox-editor input { min-width: 0; border: 1px solid var(--rule-strong); border-radius: 9px; padding: 7px 9px; font-size: 13px; color: var(--ink); background: var(--surface); }
+.inbox-pages { justify-content: center; margin-top: 18px; font-size: 13px; }
+@container workspace (max-width: 940px) {
+  .inbox-review { grid-template-columns: minmax(125px, 21%) minmax(0, 1fr); gap: 12px; }
+  .inbox-actions { grid-column: 2; justify-content: start; }
+}
+@container workspace (max-width: 640px) {
+  .inbox-review { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 16px 0; }
+  .inbox-origin { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; }
+  .inbox-origin a, .inbox-origin .inbox-meta { margin: 0; }
+  .inbox-actions { grid-column: 1; }
+  .inbox-tools .rc-seg { width: 100%; }
+  .inbox-tools .rc-seg button { flex: auto; padding: 6px 4px; font-size: 12px; }
+  .inbox-search { width: 100%; }
+  .inbox-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .inbox-filters .btn { justify-content: space-between; }
+  .inbox-filters .ui-field, .inbox-actions .btn { padding-inline: 8px; gap: 4px; font-size: 12px; }
+  .inbox-filters .ui-field { min-height: 36px; }
+}
+@container workspace (max-width: 350px) {
+  .inbox-tools .rc-seg button span { display: none; }
+  .inbox-actions { gap: 5px; }
+}

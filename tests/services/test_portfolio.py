@@ -431,6 +431,11 @@ def test_brief_is_sent_once_a_day_and_retries_after_failure(db, monkeypatch, por
     status = automation.read(db, "brief_status", {})
     assert status["status"] == "sent" and status["attempts"] == 2 and status["count"] == 6
     assert brief_sender.next_run(db, later) == datetime(2026, 12, 28, 14, 0, tzinfo=ZONE).isoformat()
+    automation.write(db, "brief", {"enabled": True, "time": "23:00", "channel_id": channel.id})
+    db.flush()
+    assert brief_sender.next_run(db, later) == datetime(2026, 12, 28, 23, 0, tzinfo=ZONE).isoformat()
+    automation.write(db, "brief", {"enabled": True, "time": "14:00", "channel_id": channel.id})
+    db.commit()
     # Sending by hand does not consume the day's scheduled delivery.
     assert brief_sender.send("manual", later)["status"] == "sent" and len(sent) == 3
     tomorrow = NOW + timedelta(days=1)

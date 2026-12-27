@@ -1,4 +1,12 @@
 const paths = {
+  check: "m5 12 4.5 4.5L19 7",
+  prev: "m15 6-6 6 6 6",
+  next: "m9 6 6 6-6 6",
+  calendar: "M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2ZM8 3v4m8-4v4M3 10h18M8 14h2m4 0h2M8 17h2",
+  clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2",
+  inbox: "M4 5h16l2 10v4H2v-4ZM2 14h6l2 3h4l2-3h6",
+  search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6",
+  upload: "M12 16V3M6.5 8.5 12 3l5.5 5.5M4 15v4q0 2 2 2h12q2 0 2-2v-4",
   apps: "M4 9h11v11H4ZM9 4h11v11",
   overview: "M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3ZM14 14h7v7h-7Z",
   releases: "M12 3 2 8l10 5 10-5ZM2 12.5l10 5 10-5M2 17l10 5 10-5",

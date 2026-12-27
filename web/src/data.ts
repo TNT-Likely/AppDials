@@ -4,6 +4,7 @@ import { get } from "./api";
 import type { BoardApp, Metrics } from "./types";
 
 export const MetricsContext = createContext<Metrics | null>(null);
+export const RefreshBoardContext = createContext<() => void>(() => {});
 
 export function useMetrics(): Metrics {
   const value = useContext(MetricsContext);

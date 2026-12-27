@@ -5,6 +5,7 @@ import { get } from "../api";
 import { Delta, shortDate } from "../components/ComparisonChart";
 import { FeedbackList } from "../components/FeedbackList";
 import { Icon } from "../components/Icon";
+import { Select } from "../components/controls";
 import { fmt } from "../data";
 import { displayText, isEnglish, t } from "../i18n";
 import type {
@@ -71,17 +72,17 @@ function nextBrief(next: string | null, now: Date) {
 /** 安静的一行：数据更新时间，加上每日简报的安排。外壳把它放在页面标题的右侧。 */
 export function PortfolioStatus({ data }: { data: Portfolio | null }) {
   if (!data) return null;
-  const now = new Date(data.generated_at);
+  const generated = new Date(data.generated_at);
   const { brief } = data;
   const settings = "/admin/subscriptions?section=brief";
   const parts: ReactNode[] = [];
-  if (!isNaN(now.getTime())) {
+  if (!isNaN(generated.getTime())) {
     parts.push(<time key="updated" dateTime={data.generated_at}>
-      {t(`Updated ${clock(now)}`, `更新于 ${clock(now)}`)}
+      {t(`Updated ${clock(generated)}`, `更新于 ${clock(generated)}`)}
     </time>);
   }
   if (brief.enabled) {
-    const next = nextBrief(brief.next_run, now);
+    const next = nextBrief(brief.next_run, isNaN(generated.getTime()) ? new Date() : generated);
     if (next) parts.push(<Link key="next" to={settings}>{next}</Link>);
   }
   const last = brief.last;
@@ -144,6 +145,9 @@ function DigestRow({ item, apps }: { item: Signal; apps: Map<string, PortfolioAp
           <details className="digest-detail">
             <summary>{t(`Show ${plural(reviews.length, "review")}`, `查看 ${reviews.length} 条评论`)}</summary>
             <FeedbackList items={reviews} />
+            <Link className="inbox-link" to={`/inbox?${new URLSearchParams({
+              app: item.apps[0], source: reviews[0].source, state: "all", days: "7", rating: "low",
+            })}`}>{t("Open in inbox", "在收件箱中处理")} →</Link>
           </details>
         )}
       </div>
@@ -317,31 +321,32 @@ function WeekCell({ app, metric, rank, exclusion, weekEnd, sorted }: {
 }
 
 /** 最新快照：评分保留两位小数，Star 是整数。 */
-function SnapshotCell({ app, source, value, path, format, sorted }: {
+function SnapshotCell({ app, source, value, path, format, sorted, exclusion }: {
   app: PortfolioApp; source: Source; value: number | null; path: string;
-  format: (value: number) => string; sorted: boolean;
+  format: (value: number) => string; sorted: boolean; exclusion?: string;
 }) {
-  if (value === null) return <td className={cls("num muted", sorted && "sorted")} title={absent(app, source)}>—</td>;
+  // 没有数值时说明原因：不在这个平台上，或者被排除在排名之外（和一周的量那一列一致）
+  if (value === null) {
+    return <td className={cls("num muted", sorted && "sorted")} title={exclusion ?? absent(app, source)}>—</td>;
+  }
   return <td className={cls("num", sorted && "sorted")}><Link to={appLink(path, app.key)}>{format(value)}</Link></td>;
 }
 
 function ReviewsCell({ app }: { app: PortfolioApp }) {
-  // 两家商店的低分和待回复都归到评分评论页；只有 Play 的应用去 Play 评分页。
-  const path = app.platforms.ios ? "/reputation" : app.platforms.play ? "/play-ratings" : null;
   const low = app.low.ios + app.low.play;
-  if (!path || (!low && !app.pending)) {
+  if (!low && !app.pending) {
     const missing = (["ios", "play"] as const).filter(source => !app.platforms[source]).map(source => ABSENT[source]);
     return <td className="num muted" title={missing.length === 2 ? missing.join(" · ") : undefined}>—</td>;
   }
-  const link = appLink(path, app.key);
+  const link = appLink("/inbox", app.key);
   return (
     <td className="num reviews">
       {low > 0 && (
-        <Link to={link} title={t("Low ratings in the last 7 days", "近 7 天的低分评论")}>
+        <Link to={`${link}&rating=low&days=7&state=all`} title={t("Low ratings in the last 7 days", "近 7 天的低分评论")}>
           {t(`${low} low`, `${low} 低分`)}
         </Link>
       )}
-      {app.pending > 0 && <Link to={link}>{t(`${app.pending} to reply`, `${app.pending} 条待回复`)}</Link>}
+      {app.pending > 0 && <Link to={appLink("/reputation", app.key)}>{t(`${app.pending} to reply`, `${app.pending} 条待回复`)}</Link>}
     </td>
   );
 }
@@ -399,12 +404,12 @@ function AppsCard({ apps, ranking }: { apps: PortfolioApp[]; ranking: Portfolio[
     <section className="card apps">
       <div className="panel-heading apps-toolbar">
         <h2>{t("All apps", "全部应用")}</h2>
-        <label className="sort-by">
+        <div className="sort-by">
           {t("Sort by", "排序方式")}
-          <select value={metric} onChange={event => setMetric(event.target.value as RankMetric)}>
-            {SORTS.map(option => <option key={option.metric} value={option.metric}>{option.label}</option>)}
-          </select>
-        </label>
+          <Select value={metric} aria-label={t("Sort by", "排序方式")}
+            options={SORTS.map(option => ({ value: option.metric, label: option.label }))}
+            onChange={value => setMetric(value as RankMetric)} />
+        </div>
       </div>
       <p className="hint apps-caption">
         {captionText(sort, rank)}
@@ -427,9 +432,11 @@ function AppsCard({ apps, ranking }: { apps: PortfolioApp[]; ranking: Portfolio[
           </thead>
           <tbody>
             {order.map(app => {
+              // 排名只改写被排序的那一列；其余列始终是应用自己的最新一周 / 最新值。
+              const reason = (column: Column) => (on(column) ? excluded.get(app.key) : undefined);
               const week = (column: Column, metric: WeekMetric) => (on(column)
                 ? <WeekCell app={app} metric={metric} sorted rank={ranked.get(app.key)}
-                    exclusion={excluded.get(app.key)} weekEnd={window?.end ?? null} />
+                    exclusion={reason(column)} weekEnd={window?.end ?? null} />
                 : <WeekCell app={app} metric={metric} weekEnd={null} sorted={false} />);
               return (
                 <tr key={app.key}>
@@ -442,12 +449,12 @@ function AppsCard({ apps, ranking }: { apps: PortfolioApp[]; ranking: Portfolio[
                   </th>
                   {week("downloads", "downloads")}
                   <SnapshotCell app={app} source="ios" value={app.ratings.ios} path="/reputation"
-                    format={value => value.toFixed(2)} sorted={on("ios_rating")} />
+                    format={value => value.toFixed(2)} sorted={on("ios_rating")} exclusion={reason("ios_rating")} />
                   {week("installs", "installs")}
                   <SnapshotCell app={app} source="play" value={app.ratings.play} path="/play-ratings"
-                    format={value => value.toFixed(2)} sorted={on("play_rating")} />
+                    format={value => value.toFixed(2)} sorted={on("play_rating")} exclusion={reason("play_rating")} />
                   <SnapshotCell app={app} source="github" value={app.stars} path="/community"
-                    format={fmt} sorted={on("stars")} />
+                    format={fmt} sorted={on("stars")} exclusion={reason("stars")} />
                   <ReviewsCell app={app} />
                   <DataCell app={app} />
                 </tr>
@@ -477,7 +484,9 @@ export default function PortfolioPage({ onStatus }: { onStatus?: (data: Portfoli
     setState(null);
     get<Portfolio>("/api/portfolio").then(
       data => { if (id === sequence.current) setState({ data }); },
-      (err: Error) => { if (id === sequence.current) setState({ error: err.message }); },
+      (err: unknown) => {
+        if (id === sequence.current) setState({ error: err instanceof Error ? err.message : String(err) });
+      },
     );
   }, []);
   useEffect(() => { load(); }, [load]);

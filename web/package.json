@@ -2,7 +2,7 @@
   "name": "appdials-web",
   "private": true,
   "license": "AGPL-3.0-only",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,7 +11,9 @@
     "typecheck": "tsc -b --noEmit"
   },
   "dependencies": {
+    "@internationalized/date": "^3.12.4",
     "react": "^19.0.0",
+    "react-aria-components": "^1.23.0",
     "react-dom": "^19.0.0",
     "react-router-dom": "^7.1.1"
   },

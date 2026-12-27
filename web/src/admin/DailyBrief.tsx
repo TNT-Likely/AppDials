@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { get, post, put } from "../api";
+import { Select, TimeField } from "../components/controls";
 import { isEnglish, t } from "../i18n";
 import type { BriefDay, BriefRecord, BriefSettings, BriefView } from "../portfolio/types";
 import { adminMessage } from "./messages";
@@ -115,6 +116,7 @@ export default function DailyBrief({ channels, show }: {
     const id = ++latest.current;
     const view = await get<BriefView>(endpoint);
     if (id === latest.current) apply(view);
+    return view;
   };
   const fail = (e: unknown) => {
     if (alive.current) show("err", adminMessage((e as Error).message));
@@ -178,13 +180,18 @@ export default function DailyBrief({ channels, show }: {
     setSending(true);
     busy.current = true;
     try {
-      const started = await post<{ message: string }>(`${endpoint}/send`);
-      if (alive.current) show("ok", adminMessage(started.message));
-      // The push runs in the background and takes seconds; look again once it has had time to finish.
-      await new Promise((resolve) => window.setTimeout(resolve, 4000));
-      await fetchView();
-      // Its outcome is the newest entry of the list, so do not leave that closed.
-      if (alive.current) setRevealed(true);
+      const previous = view.history.find(entry => entry.trigger === "manual");
+      await post(`${endpoint}/send`);
+      for (const delay of [500, 1000, 2000, 4000, 8000, 15000]) {
+        await new Promise(resolve => window.setTimeout(resolve, delay));
+        if (!alive.current) return;
+        const record = (await fetchView()).history.find(entry => entry.trigger === "manual");
+        if (record && record.time !== previous?.time) {
+          setRevealed(true);
+          return;
+        }
+      }
+      show("ok", t("Delivery is pending. Check Recent briefs for the result.", "等待投递结果，请稍后查看最近简报。"));
     } catch (e) {
       fail(e);
     } finally {
@@ -208,26 +215,23 @@ export default function DailyBrief({ channels, show }: {
           {t("Send a daily brief", "每天推送简报")}
         </label>
         <div className="admin-inline-form">
-          <label className="admin-field">
+          <div className="admin-field">
             <span className="af-label">{t("Time (server time zone)", "执行时间（服务时区）")}</span>
-            <input type="time" value={draft.time} disabled={saving}
-                   onChange={(e) => edit({ time: e.target.value })} />
+            <TimeField value={draft.time} disabled={saving} onChange={time => edit({ time })}
+              aria-label={t("Brief time", "简报时间")} />
             <span className="af-help">
               {t("Default 14:00, after the daily collectors and the weekly report.", "默认 14:00，在每日采集和周报之后。")}
             </span>
-          </label>
-          <label className="admin-field">
+          </div>
+          <div className="admin-field">
             <span className="af-label">{t("Channel", "通知渠道")}</span>
-            <select value={draft.channel_id ?? ""} disabled={saving}
-                    onChange={(e) => edit({ channel_id: e.target.value ? Number(e.target.value) : null })}>
-              <option value="">{t("Off", "关闭")}</option>
-              {options.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.enabled ? c.name : `${c.name} · ${t("Disabled", "已停用")}`}
-                </option>
-              ))}
-            </select>
-          </label>
+            <Select value={draft.channel_id ?? ""} disabled={saving}
+              aria-label={t("Brief channel", "简报渠道")}
+              onChange={id => edit({ channel_id: id ? Number(id) : null })}
+              options={[{ value: "", label: t("Off", "关闭") }, ...options.map(c => ({
+                value: c.id, label: c.enabled ? c.name : `${c.name} · ${t("Disabled", "已停用")}`, disabled: !c.enabled,
+              }))]} />
+          </div>
         </div>
         <label className="af-inline">
           <input type="checkbox" checked={draft.only_when_needed} disabled={saving}
@@ -236,7 +240,7 @@ export default function DailyBrief({ channels, show }: {
         </label>
         <div className="admin-actions">
           <button className="btn primary" onClick={save}
-                  disabled={saving || !changed || !draft.time || (draft.enabled && !draft.channel_id)}>
+                  disabled={saving || sending || !changed || !draft.time || (draft.enabled && !draft.channel_id)}>
             {t("Save", "保存")}
           </button>
           {/* Sends with the saved channel, so it waits for unsaved edits like "Back up and verify" does. */}
@@ -269,6 +273,7 @@ export default function DailyBrief({ channels, show }: {
                   {entry.items.map((item) => (
                     <li key={item.key}>
                       <Link to={item.href}>{isEnglish ? item.text_en : item.text_zh}</Link>
+                      {item.days && item.days > 1 ? t(` (day ${item.days})`, `（第 ${item.days} 天）`) : null}
                     </li>
                   ))}
                   {entry.hidden > 0 && <li>{t(`And ${entry.hidden} more`, `另有 ${entry.hidden} 项`)}</li>}

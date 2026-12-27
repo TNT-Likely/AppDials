@@ -493,7 +493,7 @@ table.cohort td.cell { color: var(--ink); border-radius: 3px; }
 .admin-sec-head h3 { margin: 0; font-size: 15px; }
 .admin-actions { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .btn {
-  padding: 6px 12px; border-radius: 7px; border: 1px solid var(--rule-strong);
+  padding: 7px 13px; border-radius: 10px; border: 1px solid var(--rule-strong);
   background: var(--surface-sunk); color: var(--ink); font-size: 12.5px; cursor: pointer;
 }
 .btn:hover { border-color: var(--accent); }
@@ -525,7 +525,7 @@ table.cohort td.cell { color: var(--ink); border-radius: 3px; }
 
 .admin-inline-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
   margin-top: 10px; }
-.admin-inline-form input, .admin-inline-form select {
+.admin-inline-form > input, .admin-inline-form .admin-field > input {
   padding: 8px 10px; border-radius: 7px; border: 1px solid var(--rule-strong);
   background: var(--surface-sunk); color: var(--ink); font-size: 13px; min-width: 200px;
 }
@@ -591,9 +591,6 @@ table.collectors .next-run { color: var(--ink-2); font-variant-numeric: tabular-
 /* ── 周报月报 ─────────────────────────────────────────────── */
 .report-controls { display: flex; background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); gap: 10px; align-items: center; flex-wrap: wrap;
   padding: 12px 16px; margin-bottom: 14px; }
-.report-controls select {
-  background: var(--surface-sunk); color: var(--ink); border: 1px solid var(--rule);
-  border-radius: 8px; padding: 6px 10px; font-size: 13px; font-family: inherit; }
 .rc-seg { display: inline-flex; padding: 3px; border-radius: 99px; background: var(--surface-sunk);
   overflow: hidden; }
 .rc-seg button { background: none; border-radius: 99px; border: none; padding: 6px 16px; font-size: 13px;
@@ -661,13 +658,11 @@ table.collectors .next-run { color: var(--ink-2); font-variant-numeric: tabular-
   header.top h1 { font-size: 15.5px; }
   .theme-toggle { padding: 4px 8px; font-size: 12px; }
 
-  /* 管理导航横向滚动 */
-  nav.boards {
-    flex-wrap: nowrap; overflow-x: auto; margin-bottom: 14px;
-    scrollbar-width: none; -webkit-overflow-scrolling: touch;
+  nav.admin-nav {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin-bottom: 14px; padding: 4px; background: var(--surface); border-radius: 18px;
   }
-  nav.boards::-webkit-scrollbar { display: none; }
-  nav.boards a { padding: 8px 10px 10px; font-size: 13px; }
+  nav.admin-nav a { padding: 9px 2px; font-size: clamp(12px, 3.6vw, 13px); text-align: center; }
 
   /* 登录卡靠上而不是垂直居中——iOS 键盘弹起时居中布局会被顶得跳来跳去 */
   .login-wrap { place-items: start center; padding-top: 14svh; }
@@ -677,7 +672,7 @@ table.collectors .next-run { color: var(--ink-2); font-variant-numeric: tabular-
 
   /* 报告页 */
   .report-controls { padding: 10px 12px; gap: 8px; }
-  .report-controls select { flex: 1 1 150px; min-width: 0; }
+  .report-controls > .ui-select { flex: 1 1 150px; min-width: 0; }
   .report-controls .btn { flex: 1 1 auto; }
   .rc-seg { flex: none; }
   .report-head { margin: 2px 0 12px; gap: 6px 10px; }
@@ -692,7 +687,7 @@ table.collectors .next-run { color: var(--ink-2); font-variant-numeric: tabular-
   /* 管理台 */
   .conn-actions { flex-wrap: wrap; }
   .conn-actions .btn { padding: 7px 12px; }
-  .admin-inline-form input, .admin-inline-form select {
+  .admin-inline-form > input, .admin-inline-form > .ui-select, .admin-inline-form .admin-field > input {
     min-width: 0; flex: 1 1 46%; max-width: 100%;
   }
   .admin-inline-form .btn { flex: 1 1 auto; }
@@ -701,10 +696,6 @@ table.collectors .next-run { color: var(--ink-2); font-variant-numeric: tabular-
 
 
 /* 运营摘要与复盘 */
-.app-picker, .release-toolbar select {
-  max-width: 100%; min-width: 0; padding: 7px 10px; border: 1px solid var(--rule-strong);
-  border-radius: 7px; background: var(--surface); color: var(--ink); font: inherit;
-}
 .weekly-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(164px, 1fr)); gap: 12px; }
 .weekly-stat {
   display: flex; flex-direction: column; gap: 5px; padding: 12px 14px; color: var(--ink-2);
@@ -730,16 +721,13 @@ table.collectors .next-run { color: var(--ink-2); font-variant-numeric: tabular-
 @media (max-width: 600px) {
   .weekly-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .weekly-stat { padding: 10px; }
-  .release-toolbar select { flex-grow: 1; }
+  .release-toolbar .ui-select { flex-grow: 1; }
   .feedback-list summary b { display: block; }
 }
 
 .automation { border: 0; padding: 0; margin: 0; min-width: 0; }
 .automation .admin-inline-form { margin-top: 12px; }
 .automation .admin-field:first-child { flex: 2 1 250px; }
-.automation input[type="time"], .automation input[type="number"], .automation select {
-  color: var(--ink); background: var(--surface-2); border: 1px solid var(--rule-strong);
-  padding: 8px; border-radius: 7px; min-width: 0; max-width: 100%;
-}
+.automation .admin-field > .ui-select { max-width: 520px; }
 .backup-history { margin-top: 16px; font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
 .backup-history summary { cursor: pointer; color: var(--ink); }
