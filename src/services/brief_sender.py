@@ -1,0 +1,168 @@
+"""Daily brief: one push per day with what needs attention across all apps.
+
+The brief is a snapshot of services/signals.py, so the message and the All apps
+page always agree. It is checked every 15 minutes and sent once the configured
+time has passed in the server time zone. A failed delivery is retried on later
+checks, up to MAX_ATTEMPTS per day, and never more than once after success.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from pydantic import BaseModel, Field
+
+from ..config import get_settings
+from ..database import SessionLocal
+from ..models import NotifyChannel
+from ..security import decrypt_credentials
+from . import notify, signals
+from .automation import read, write
+from .report_sender import public_url
+
+logger = logging.getLogger("appdials.brief")
+_lock = threading.Lock()
+MAX_ATTEMPTS = 4
+HISTORY = 30
+# After the collectors (11:00–12:30 by default) and the weekly report (13:00).
+DEFAULT_TIME = "14:00"
+
+
+class BriefSettings(BaseModel):
+    enabled: bool = False
+    time: str = Field(default=DEFAULT_TIME, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    channel_id: int | None = None
+    # On: stay silent on days without signals. Off: one line confirms delivery still works.
+    only_when_needed: bool = False
+
+
+def settings(db) -> BriefSettings:
+    return BriefSettings.model_validate(read(db, "brief", {}))
+
+
+def configured(db) -> bool:
+    config = settings(db)
+    return config.enabled and config.channel_id is not None
+
+
+def local_now(now: datetime | None = None) -> datetime:
+    return (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(get_settings().timezone))
+
+
+def _due(config: BriefSettings, local: datetime) -> datetime:
+    hour, minute = (int(part) for part in config.time.split(":"))
+    return local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
+def settled(state: dict, day: date) -> bool:
+    """True once today's scheduled brief has been sent, skipped by choice or given up on."""
+    if state.get("date") != day.isoformat():
+        return False
+    return (state.get("status") in ("sent", "skipped")
+            or state.get("attempts", 0) >= MAX_ATTEMPTS)
+
+
+def next_run(db, now: datetime | None = None) -> str | None:
+    if not configured(db):
+        return None
+    local = local_now(now)
+    due = _due(settings(db), local)
+    if local < due:
+        target = due
+    elif settled(read(db, "brief_status", {}), local.date()):
+        target = due + timedelta(days=1)
+    else:
+        target = local  # overdue: goes out on the next quarter-hour check
+    return target.isoformat()
+
+
+def summary(db, now: datetime | None = None) -> dict:
+    """What the All apps page shows next to the digest."""
+    history = read(db, "brief_history", [])
+    return {"enabled": configured(db), "next_run": next_run(db, now),
+            "last": {key: history[0].get(key) for key in ("date", "time", "status", "count")}
+            if history else None}
+
+
+def view(db, now: datetime | None = None) -> dict:
+    return {"settings": settings(db).model_dump(), "status": read(db, "brief_status", {}),
+            "history": read(db, "brief_history", []), "next_run": next_run(db, now)}
+
+
+def send(trigger: str = "manual", now: datetime | None = None) -> dict | None:
+    """Build and push one brief. Delivery failures are recorded, never raised."""
+    if not _lock.acquire(blocking=False):
+        return None
+    try:
+        with SessionLocal() as db:
+            config = settings(db)
+            channel = db.get(NotifyChannel, config.channel_id) if config.channel_id is not None else None
+            local = local_now(now)
+            day = local.date()
+            scheduled = trigger != "manual"
+            state = read(db, "brief_status", {})
+            if scheduled and (not config.enabled or local < _due(config, local) or settled(state, day)):
+                return None
+            lang = "zh" if get_settings().report_lang.lower().startswith("zh") else "en"
+            digest = signals.digest(signals.collect(db, day), limit=signals.MAX_LINES)
+            title, text = signals.render(digest, lang, day)
+            attempts = state.get("attempts", 0) + 1 if state.get("date") == day.isoformat() else 1
+            entry = {"date": day.isoformat(), "time": local.isoformat(timespec="seconds"),
+                     "trigger": "schedule" if scheduled else "manual", "status": "sending",
+                     "count": digest["total"], "alert_count": digest["alert_count"], "error": None,
+                     "items": [_record(item) for group in digest["groups"] for item in group["items"]],
+                     "hidden": digest["hidden"]}
+            if scheduled:
+                # Claim before sending: a crash must not reset the retry budget, and a
+                # later check must not send a second copy after a success.
+                write(db, "brief_status", {**entry, "attempts": attempts})
+                db.commit()
+                if config.only_when_needed and not digest["total"]:
+                    entry["status"] = "skipped"
+                    _record_state(db, entry, attempts)
+                    return entry
+            try:
+                if channel is None or not channel.enabled:
+                    raise RuntimeError("渠道已停用" if lang == "zh" else "Channel is missing or disabled.")
+                base = public_url(db)
+                items = [{**{key: item[key] for key in ("category", "apps", "level", "text_zh", "text_en")},
+                          "url": f"{base}/#{item['href']}" if base else None}
+                         for group in digest["groups"] for item in group["items"]]
+                notify.send(channel.type, decrypt_credentials(channel.config_enc), title, text,
+                            f"{base}/#/portfolio" if base else None, data={"date": day.isoformat(), "items": items})
+                entry["status"] = "sent"
+            except Exception as exc:  # noqa: BLE001 — shown on the settings page
+                entry["status"] = "failed"
+                entry["error"] = str(exc)[:300]
+                logger.warning("Daily brief delivery failed: %s", entry["error"])
+            _record_state(db, entry, attempts, scheduled=scheduled)
+            return entry
+    finally:
+        _lock.release()
+
+
+def _record(item: dict) -> dict:
+    """History keeps the sentences and where they point, not whole review texts."""
+    keys = ("key", "category", "apps", "level", "text_zh", "text_en", "href", "count", "release")
+    record = {key: item[key] for key in keys if item.get(key) is not None}
+    if item.get("children"):
+        record["children"] = [child["key"] for child in item["children"]]
+    return record
+
+
+def _record_state(db, entry: dict, attempts: int, *, scheduled: bool = True) -> None:
+    write(db, "brief_history", [entry, *read(db, "brief_history", [])][:HISTORY])
+    if scheduled:
+        write(db, "brief_status", {**entry, "attempts": attempts})
+    db.commit()
+
+
+def dispatch(now: datetime | None = None) -> None:
+    """Scheduler entry point. A broken database must not take the thread down."""
+    try:
+        send("schedule", now)
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not send the daily brief")

@@ -11,19 +11,19 @@ import tempfile
 import threading
 import uuid
 from collections import Counter
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from pydantic import BaseModel, Field, model_validator
 
 from ..config import get_settings
 from ..database import SessionLocal
-from ..models import App, BoardPayload, CollectorConfig, Connection, NotifyChannel, Run, Setting, Target
+from ..models import NotifyChannel, Setting
 from ..security import decrypt_credentials
 from . import notify
 from .archive import digest, export_archive
-from .dashboard.insights import LAGS, review_items
-from .dashboard.reader import StateReader
+from .signals import METRIC_LABELS as _METRIC_LABELS
+from .signals import collect, collector_runs, delay_signals, to_incidents
 
 logger = logging.getLogger("appdials.automation")
 _backup_lock = threading.Lock()
@@ -163,92 +163,20 @@ def backup(manual=False):
 
 
 def collector_states(db):
-    for config in db.query(CollectorConfig).filter_by(enabled=True):
-        target = db.get(Target, config.target_id) if config.target_id else None
-        conn = target.connection if target else db.get(Connection, config.connection_id)
-        if not conn or not conn.enabled or (target and not (target.enabled and target.app.enabled)):
-            continue
-        runs = (db.query(Run).filter(Run.collector_key == config.collector_key,
-                                    Run.connection_id == conn.id, Run.target_id == config.target_id,
-                                    Run.trigger != "replay",
-                                    Run.status.in_(("ok", "failed", "partial")))
-                .order_by(Run.id.desc()).limit(2).all())
+    for config, conn, target, runs in collector_runs(db):
         scope = f"{target.app.name} · {target.external_id}" if target else conn.name
         yield config.id, f"{scope} · {config.collector_key}", runs
 
 
 def late_lines(db, today):
-    for app, board in (db.query(App, BoardPayload).join(BoardPayload, BoardPayload.app_id == App.id)
-                       .filter(App.enabled.is_(True), BoardPayload.board_key == "health")):
-        for row in json.loads(board.payload).get("freshness", []):
-            if row.get("latest") and "expected" in row:
-                lag = (today - date.fromisoformat(row["latest"])).days
-                if lag > row["expected"]:
-                    yield f"{app.id}:{row['key']}", f"{app.name} · {row['metric']} 滞后 {lag} 天（预期 {row['expected']} 天）"
+    for signal in delay_signals(db, today):
+        yield signal["key"], signal["text_zh"]
 
 
 def _incidents(db, today):
-    active = {}
-    for key, label, runs in collector_states(db):
-        if len(runs) == 2 and all(r.status in ("failed", "partial") for r in runs):
-            active[f"collector:{key}"] = f"{label} 连续失败"
-        if runs and runs[0].rebuild_status == "failed":
-            active[f"build:{key}"] = f"{label} 看板重建失败"
-    for key, text in late_lines(db, today):
-        active[f"late:{key}"] = text
-    history = read(db, "backup_history", [])
-    if history and not history[0]["ok"]:
-        active["backup"] = history[0]["error"]
-    for app, meta in (db.query(App, BoardPayload).join(BoardPayload, BoardPayload.app_id == App.id)
-                      .filter(App.enabled.is_(True), BoardPayload.board_key == "meta")):
-        summary = json.loads(meta.payload).get("summary") or {}
-        for metric, label, lag in (
-            ("downloads", "iOS 下载", LAGS["apple", "downloads_daily"]),
-            ("installs", "Play 安装", LAGS["play", "installs_daily"]),
-            ("crashes", "Play 崩溃", LAGS["play", "crashes_daily"]),
-        ):
-            week = summary.get(metric)
-            if not week or week["current"] is None or week["previous"] is None:
-                continue
-            if (today - date.fromisoformat(week["end"])).days > lag:
-                continue
-            now, prev = week["current"], week["previous"]
-            if metric == "crashes":
-                unusual = now >= max(3, prev * 2)
-            else:
-                unusual = prev >= 10 and abs(week["delta"] or 0) >= 30
-            if unusual:
-                active[f"{app.id}:{metric}"] = (f"{app.name} · {label} {prev} → {now}"
-                                                f"（7 天对比，截至 {week['end']}）")
-    start = (today - timedelta(days=6)).isoformat()
-    end = today.isoformat()
-    for app in db.query(App).filter_by(enabled=True):
-        reader = StateReader(db, app)
-        reviews = review_items(reader.target("apple", "reviews", {}),
-                               reader.target("play", "reviews", {}))
-        for review in reviews:
-            if start <= review["date"] <= end:
-                key = f"review:{app.id}:{review['source']}:{review['id']}"
-                active[key] = app.name
-    return active
+    """Everything that is wrong right now. Detection lives in services/signals.py."""
+    return to_incidents(collect(db, today))
 
-
-_METRIC_LABELS = {
-    "每日下载（销售报告）": "Daily downloads",
-    "会话 / DAU": "Sessions / DAU",
-    "安装与删除": "Installs and deletions",
-    "展示与产品页浏览": "Impressions and page views",
-    "分享数据同意率": "Analytics opt-in rate",
-    "装机 / 活跃设备": "Installs / active devices",
-    "获客漏斗": "Acquisition funnel",
-    "评分": "Ratings",
-    "评论同步": "Reviews",
-    "崩溃": "Crashes",
-    "仓库快照": "Repository snapshot",
-    "iOS 下载": "iOS downloads",
-    "Play 安装": "Play installs",
-    "Play 崩溃": "Play crashes",
-}
 
 _BACKUP_ERRORS = {
     "导出归档失败": "Archive export failed",

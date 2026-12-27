@@ -103,6 +103,11 @@ def _load_jobs() -> None:
         _scheduler.add_job(dispatch_release_checkpoints, "interval", minutes=15,
                            id="release-checkpoints", replace_existing=True)
 
+        from . import brief_sender
+        if brief_sender.configured(db):
+            _scheduler.add_job(brief_sender.dispatch, "interval", minutes=15,
+                               id="brief", name="每日简报", replace_existing=True)
+
         # ── 报告订阅 ──
         subs = db.query(Subscription).filter(Subscription.enabled.is_(True)).all()
         for sub in subs:

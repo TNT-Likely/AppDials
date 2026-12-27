@@ -11,7 +11,7 @@ from ...database import SessionLocal
 from ...models import App, BoardPayload, CollectorConfig, Target
 from .build import build
 from .reader import StateReader
-from .slices import slice_payload
+from .slices import SLICE_VERSION, slice_payload
 
 logger = logging.getLogger("appdials.dashboard")
 
@@ -24,6 +24,23 @@ def rebuild_app(db, app: App, *, as_of: date | None = None) -> dict:
     with _build_lock:
         db.refresh(app)
         return _build_app(db, app, as_of=as_of)
+
+
+def current_meta(db, app: App) -> BoardPayload | None:
+    """The app's meta slice, rebuilt first if it is missing, outdated or from an older build.
+
+    Every board and the All apps page read through here, so an app's numbers are
+    refreshed once a day on first use instead of on a timer. Returns None for an
+    app without any binding: there is nothing to build yet.
+    """
+    row = db.query(BoardPayload).filter_by(app_id=app.id, board_key="meta").first()
+    if row is None and not db.query(Target).filter_by(app_id=app.id).first():
+        return None
+    if (row is None or json.loads(row.payload).get("slice_version") != SLICE_VERSION
+            or row.built_at.date() < datetime.now(timezone.utc).date()):
+        rebuild_app(db, app)
+        row = db.query(BoardPayload).filter_by(app_id=app.id, board_key="meta").one()
+    return row
 
 
 def refresh_bindings(db, app_ids: set[int]) -> None:
