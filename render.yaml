@@ -1,0 +1,21 @@
+# "Deploy to Render" button. Render reads this Blueprint when someone opens
+# https://render.com/deploy?repo=https://github.com/TNT-Likely/AppDials
+# AppDials needs a persistent disk and must stay awake, so it requires a paid
+# instance type; Render's free tier spins down and cannot mount disks.
+services:
+  - type: web
+    name: appdials
+    runtime: image
+    image:
+      url: ghcr.io/tnt-likely/appdials:latest
+    plan: 0.5c-512mb
+    numInstances: 1
+    disk:
+      name: appdials-data
+      mountPath: /app/data
+      sizeGB: 1
+    healthCheckPath: /healthz
+    envVars:
+      # AppDials always listens on 8080. Render's default PORT is 10000.
+      - key: PORT
+        value: "8080"

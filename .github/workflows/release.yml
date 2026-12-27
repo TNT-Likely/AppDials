@@ -3,6 +3,12 @@ name: Release
 on:
   push:
     tags: ["[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+    inputs:
+      mirror_tag:
+        description: "Copy an already published GHCR tag to Docker Hub"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -13,9 +19,11 @@ concurrency:
 
 jobs:
   checks:
+    if: ${{ github.event_name == 'push' }}
     uses: ./.github/workflows/ci.yml
 
   publish:
+    if: ${{ github.event_name == 'push' }}
     needs: checks
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -33,8 +41,13 @@ jobs:
           version="${TAG#v}"
           [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           test "$(node -p "require('./web/package.json').version")" = "$version"
+          # The README snippets must install the version being released.
+          for file in README.md README.zh-CN.md; do
+            grep -q "appdials:$version" "$file" || { echo "::error::$file does not pin $version"; exit 1; }
+          done
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "image=ghcr.io/${REPO,,}" >> "$GITHUB_OUTPUT"
+          echo "hub_image=docker.io/sunxiao0721/appdials" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -42,12 +55,27 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check Docker Hub credentials
+        env:
+          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::Add the DOCKERHUB_USERNAME and DOCKERHUB_TOKEN repository secrets to publish to Docker Hub."
+            exit 1
+          fi
+      - uses: docker/login-action@v3
+        with:
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.release.outputs.image }}:${{ steps.release.outputs.version }}
+          tags: |
+            ${{ steps.release.outputs.image }}:${{ steps.release.outputs.version }}
+            ${{ steps.release.outputs.hub_image }}:${{ steps.release.outputs.version }}
           labels: |
             org.opencontainers.image.version=${{ steps.release.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -57,15 +85,21 @@ jobs:
       - name: Smoke test published images
         env:
           IMAGE: ${{ steps.release.outputs.image }}:${{ steps.release.outputs.version }}
+          HUB_IMAGE: ${{ steps.release.outputs.hub_image }}:${{ steps.release.outputs.version }}
         run: |
           bash scripts/smoke-container.sh "$IMAGE" linux/amd64
           bash scripts/smoke-container.sh "$IMAGE" linux/arm64
+          bash scripts/smoke-container.sh "$HUB_IMAGE" linux/amd64
+          bash scripts/smoke-container.sh "$HUB_IMAGE" linux/arm64
       - name: Promote verified images and prepare Compose file
         env:
           IMAGE: ${{ steps.release.outputs.image }}
+          HUB_IMAGE: ${{ steps.release.outputs.hub_image }}
           VERSION: ${{ steps.release.outputs.version }}
         run: |
-          docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$VERSION"
+          for image in "$IMAGE" "$HUB_IMAGE"; do
+            docker buildx imagetools create -t "$image:latest" "$image:$VERSION"
+          done
           sed "s|ghcr.io/tnt-likely/appdials:latest|$IMAGE:$VERSION|" compose.release.yml > compose.yml
       - uses: softprops/action-gh-release@v2
         with:
@@ -74,3 +108,24 @@ jobs:
             Install with the attached `compose.yml`, or pull `${{ steps.release.outputs.image }}:${{ steps.release.outputs.version }}`.
           files: compose.yml
           fail_on_unmatched_files: true
+
+  # Copies one already verified GHCR tag to Docker Hub without rebuilding.
+  # Use it when the Docker Hub push of a release failed and has been fixed.
+  mirror:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Copy image
+        env:
+          REPO: ${{ github.repository }}
+          HUB_IMAGE: docker.io/sunxiao0721/appdials
+          TAG: ${{ inputs.mirror_tag }}
+        run: |
+          docker buildx imagetools create -t "$HUB_IMAGE:$TAG" "ghcr.io/${REPO,,}:$TAG"
+          docker buildx imagetools inspect "$HUB_IMAGE:$TAG" | grep -E "^Digest|Platform"

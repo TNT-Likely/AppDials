@@ -15,13 +15,44 @@
 
 ## 快速开始
 
-从 [最新版本](https://github.com/TNT-Likely/AppDials/releases/latest) 下载固定版本的 `compose.yml`。镜像支持 Linux amd64 和 arm64。在文件所在目录运行以下命令。
+### Docker Compose
+
+把下面的内容保存为 `compose.yml`，在同一目录运行 `docker compose up -d`。镜像支持 Linux amd64 和 arm64。
+
+```yaml
+services:
+  appdials:
+    image: ghcr.io/tnt-likely/appdials:0.6.0
+    ports:
+      - "${APPDIALS_BIND:-127.0.0.1}:${APPDIALS_PORT:-8080}:8080"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      APPDIALS_REPORT_LANG: ${APPDIALS_REPORT_LANG:-en}
+      APPDIALS_ADMIN_PASSWORD: ${APPDIALS_ADMIN_PASSWORD:-}
+      APPDIALS_SECRET_KEY: ${APPDIALS_SECRET_KEY:-}
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+```
 
 ```sh
-docker compose pull
 docker compose up -d
 docker compose logs appdials
 ```
+
+同一个镜像也发布在 Docker Hub：`sunxiao0721/appdials:0.6.0`。服务器访问 Docker Hub 更方便时，把 `image` 一行换成它即可。每个[版本](https://github.com/TNT-Likely/AppDials/releases/latest)的发布页也会附带固定版本的 `compose.yml`。
+
+不用 Compose 时：
+
+```sh
+docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.6.0
+```
+
+### 一键部署
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/TNT-Likely/AppDials)
+
+按钮读取仓库里的 [`render.yaml`](render.yaml)：使用已发布的镜像，挂载 1 GB 数据盘到 `/app/data`，并配置健康检查。AppDials 需要常驻运行并保留数据盘，因此 Render 需要付费实例。免费实例会在无人访问时休眠，也无法保存数据库。
 
 打开 [localhost:8080](http://localhost:8080)，点击「中文」，再点击「体验演示」即可离线查看合成数据。要接入自己的数据，从首次启动日志或 `data/.initial_admin_password` 获取管理员密码，登录后在「管理 → 系统」修改密码。
 
@@ -51,7 +82,7 @@ docker compose logs appdials
 
 ## 部署配置
 
-发布版 Compose 监听 `127.0.0.1:8080`。如果要从源码构建，克隆仓库后在项目目录运行 `docker compose up -d --build`。两种安装方式都可以将 [`.env.example`](.env.example) 复制为 `.env`，按需修改后运行 `docker compose up -d`。
+Compose 默认监听 `127.0.0.1:8080`。如果要从源码构建，克隆仓库后在项目目录运行 `docker compose up -d --build`。两种安装方式都可以将 [`.env.example`](.env.example) 复制为 `.env`，按需修改后运行 `docker compose up -d`。在按仓库或镜像部署的平台上，请把一个持久化数据卷挂载到 `/app/data`，端口设为 8080，并只运行一个实例。
 
 | 配置项 | 默认值 | 用途 |
 | --- | --- | --- |
