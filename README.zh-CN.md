@@ -22,7 +22,7 @@
 ```yaml
 services:
   appdials:
-    image: ghcr.io/tnt-likely/appdials:0.6.0
+    image: ghcr.io/tnt-likely/appdials:0.7.0
     ports:
       - "${APPDIALS_BIND:-127.0.0.1}:${APPDIALS_PORT:-8080}:8080"
     environment:
@@ -40,12 +40,12 @@ docker compose up -d
 docker compose logs appdials
 ```
 
-同一个镜像也发布在 Docker Hub：`sunxiao0721/appdials:0.6.0`。服务器访问 Docker Hub 更方便时，把 `image` 一行换成它即可。每个[版本](https://github.com/TNT-Likely/AppDials/releases/latest)的发布页也会附带固定版本的 `compose.yml`。
+同一个镜像也发布在 Docker Hub：`sunxiao0721/appdials:0.7.0`。服务器访问 Docker Hub 更方便时，把 `image` 一行换成它即可。每个[版本](https://github.com/TNT-Likely/AppDials/releases/latest)的发布页也会附带固定版本的 `compose.yml`。
 
 不用 Compose 时：
 
 ```sh
-docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.6.0
+docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.7.0
 ```
 
 ### 一键部署
@@ -79,6 +79,16 @@ docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appd
 「版本复盘」可比较发版前后 1、3、7 或 14 天。确认放量日期，标注同期推广或商店改动，并查看每项变化对应的逐日数据。页面会标明平台估计日期、版本重叠和数据缺口。在「放量日期与提醒」中可订阅各观察点。
 
 「周报月报」可生成单个应用、单个周期的签名分享链接。拿到链接的人可以免登录查看该期汇总。也可以通过 Telegram、Bark、飞书、钉钉、企业微信或 Webhook 定时接收报告。
+
+## 全部应用与每日简报
+
+ALL_APPS_IMAGE_ZH
+
+同时管理多款应用时，「全部应用」是首页。顶部的摘要列出各应用需要处理的事：采集失败、崩溃异常、新增低分评论、数据延迟和明显变化。每一行都能点到对应依据，例如发版后收到的评论，或者迟到的数据线。只接入一款应用时，仍直接进入它的总览。
+
+表格里每款应用按各自最新的一周显示，因为各商店发布报告的时间不同。按下载、安装或评分排序时，只在同一平台内比较，并且要求参与排名的应用在同一周内每天都有数据。不能参与排名的应用会单列原因。
+
+「每日简报」每天把这份摘要推送一次到 Telegram、Bark、飞书、钉钉、企业微信或 Webhook，并附上页面链接。之后几天仍然存在的事项会标注已经持续的天数。发送时间、渠道，以及没有事项时是否保持安静，都在「管理 → 订阅推送」里设置。
 
 ## 部署配置
 

@@ -48,6 +48,20 @@ def configured(db) -> bool:
     return config.enabled and config.channel_id is not None
 
 
+def save(db, config: BriefSettings) -> None:
+    """Store the settings. Changing the time never resends a brief that went out today.
+
+    A new channel does get another chance when today's delivery failed, so fixing
+    a wrong webhook does not have to wait until tomorrow. "Send now" covers the rest.
+    """
+    channel_changed = settings(db).channel_id != config.channel_id
+    write(db, "brief", config.model_dump())
+    state = read(db, "brief_status", {})
+    if (channel_changed and state.get("date") == local_now().date().isoformat()
+            and state.get("status") == "failed"):
+        write(db, "brief_status", {})
+
+
 def local_now(now: datetime | None = None) -> datetime:
     return (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(get_settings().timezone))
 

@@ -231,16 +231,11 @@ def get_brief(db: Session = Depends(get_db)):
 
 @router.put("/brief")
 def put_brief(body: brief_sender.BriefSettings, db: Session = Depends(get_db)):
-    from ..services import automation
     if body.channel_id is not None:
         channel = db.get(NotifyChannel, body.channel_id)
         if channel is None or not channel.enabled:
             raise HTTPException(400, "请选择已启用的通知渠道")
-    before = brief_sender.settings(db)
-    automation.write(db, "brief", body.model_dump())
-    if before.time != body.time or before.channel_id != body.channel_id:
-        # A new time or channel starts today's delivery over instead of inheriting its outcome.
-        automation.write(db, "brief_status", {})
+    brief_sender.save(db, body)
     db.commit()
     from ..services import scheduler
     scheduler.reload()

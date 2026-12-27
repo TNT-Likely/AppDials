@@ -452,6 +452,19 @@ def test_brief_gives_up_after_four_attempts_and_can_stay_quiet(db, monkeypatch, 
     assert status["status"] == "failed" and status["attempts"] == 4 and "HTTP 503" in status["error"]
     assert brief_sender.next_run(db, NOW) == datetime(2026, 12, 28, 9, 0, tzinfo=ZONE).isoformat()
 
+    # Moving the time does not send a second brief today. A new channel retries a failed day.
+    fixed = brief_channel(db)
+    db.commit()
+    brief_sender.save(db, brief_sender.BriefSettings(enabled=True, time="09:30", channel_id=channel.id))
+    assert automation.read(db, "brief_status", {})["status"] == "failed"
+    brief_sender.save(db, brief_sender.BriefSettings(enabled=True, time="09:30", channel_id=fixed.id))
+    assert automation.read(db, "brief_status", {}) == {}
+    db.commit()                                  # the scheduler reads through its own session
+    assert brief_sender.next_run(db, NOW) == NOW.astimezone(ZONE).isoformat()
+    monkeypatch.setattr(brief_sender.notify, "send", lambda *args, **kwargs: calls.append(args))
+    brief_sender.dispatch(NOW)
+    assert automation.read(db, "brief_status", {})["status"] == "sent" and len(calls) == 5
+
     automation.write(db, "brief", {"enabled": True, "time": "09:00", "channel_id": channel.id,
                                    "only_when_needed": True})
     automation.write(db, "brief_status", {})
@@ -459,13 +472,12 @@ def test_brief_gives_up_after_four_attempts_and_can_stay_quiet(db, monkeypatch, 
     # With nothing to report the brief stays silent, once, and counts the day as done.
     monkeypatch.setattr(brief_sender.signals, "collect", lambda *args, **kwargs: [])
     brief_sender.dispatch(NOW)
-    assert len(calls) == 4
+    assert len(calls) == 5
     assert automation.read(db, "brief_status", {})["status"] == "skipped"
     assert automation.read(db, "brief_history", [])[0]["status"] == "skipped"
     # A quiet day still confirms delivery when asked to.
-    monkeypatch.setattr(brief_sender.notify, "send", lambda *args, **kwargs: calls.append(args))
     entry = brief_sender.send("manual", NOW)
-    assert entry["status"] == "sent" and entry["count"] == 0 and len(calls) == 5
+    assert entry["status"] == "sent" and entry["count"] == 0 and len(calls) == 6
 
 
 def test_repeated_lines_say_how_long_they_have_lasted():
