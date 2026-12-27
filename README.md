@@ -139,6 +139,12 @@ make dev-api
 
 In a second terminal, run `make dev-web` and open [localhost:5273](http://localhost:5273). Vite forwards API requests to port 8080. Run `make test` for the backend and `pnpm --dir web build` to type-check and build the frontend.
 
+To see AppDials with several apps, generate fictional sample data and serve it on another port. Sign in with `sample-only`. The sample never contacts a platform.
+
+```sh
+.venv/bin/python scripts/seed_sample.py --data-dir .cache/sample --serve 8091
+```
+
 ## License
 
 AppDials is licensed under the [GNU Affero General Public License v3.0 only](LICENSE). The bundled DM Sans font is distributed under the [SIL Open Font License 1.1](web/public/fonts/dm-sans.txt).

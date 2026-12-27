@@ -139,6 +139,12 @@ make dev-api
 
 另开一个终端执行 `make dev-web`，打开 [localhost:5273](http://localhost:5273)。Vite 会把 API 请求转发到 8080 端口。运行 `make test` 执行后端测试，运行 `pnpm --dir web build` 检查前端类型并构建。
 
+想看多款应用时的界面，可以生成虚构的样例数据，并在另一个端口启动。登录密码为 `sample-only`。样例不会访问任何平台。
+
+```sh
+.venv/bin/python scripts/seed_sample.py --data-dir .cache/sample --serve 8091
+```
+
 ## 许可
 
 AppDials 使用 [GNU Affero General Public License v3.0 only](LICENSE)。随项目分发的 DM Sans 字体使用 [SIL Open Font License 1.1](web/public/fonts/dm-sans.txt)。
