@@ -182,7 +182,7 @@ def seed(args) -> None:
 
     from src import bootstrap
     from src.database import SessionLocal
-    from src.models import App, Connection, NotifyChannel, Run, Series, Target
+    from src.models import App, CollectorConfig, Connection, NotifyChannel, Run, Series, Target
     from src.security import encrypt_credentials
     from src.services.dashboard.rebuild import rebuild_app
 
@@ -215,8 +215,15 @@ def seed(args) -> None:
             db.add(NotifyChannel(type="webhook", name="Local receiver",
                                  config_enc=encrypt_credentials({"url": args.webhook})))
         db.commit()
-        # Collector schedules exist so the pages can describe them; they stay switched off.
+        # Collector schedules exist so the pages can list them, but they are switched off:
+        # a sample instance must never contact a platform, even after running for days.
         bootstrap.reconcile_collectors()
+        db.query(CollectorConfig).update({CollectorConfig.enabled: False})
+        # Only a scheduled collector counts as failing, so the one meant to fail stays
+        # enabled, on a date that practically never comes (February 29).
+        failing = db.query(CollectorConfig).filter_by(connection_id=side.id).one()
+        failing.enabled, failing.cron = True, "0 0 29 2 *"
+        db.commit()
         failed = db.query(Target).filter_by(app_id=hexnotes.id).one().connection_id
         now = datetime.now(timezone.utc)
         db.add_all([Run(collector_key="github.repos", connection_id=failed, trace_id=uuid.uuid4().hex,
