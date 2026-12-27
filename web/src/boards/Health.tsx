@@ -1,6 +1,7 @@
 import { Card, DataTable, KpiRow, SourceBadges } from "../components/ui";
 import type { SourceKey } from "../components/ui";
-import { fmt, useMetrics } from "../data";
+import DataTools from "../components/DataTools";
+import { fmt, useBoardLinkPrefix, useMetrics } from "../data";
 import { displayText, t } from "../i18n";
 
 const STATE_TEXT: Record<string, string> = {
@@ -14,9 +15,11 @@ const PLAT_SRC: Record<string, SourceKey> = { iOS: "ios", Android: "play", GitHu
 
 export default function Health() {
   const d = useMetrics();
+  const prefix = useBoardLinkPrefix();
   const fresh = d.freshness ?? [];
   const worst = fresh.reduce((m, r) => Math.max(m, r.lag_days ?? 0), 0);
   const c = d.coverage ?? {};
+  const hasCoverage = d.app.apple_id && (c.checked_at || c.daily_days_recorded != null);
   const recoverable = c.daily_missing_still_recoverable ?? [];
   const lost = c.daily_missing_past_apple_window ?? [];
 
@@ -24,31 +27,30 @@ export default function Health() {
     <>
       <SourceBadges />
 
-      {d.app.apple_id && <KpiRow
-        tiles={[
+      {hasCoverage && <div className="health-stats">
+        <KpiRow dense tiles={[
           { label: t("Days with data", "有数据的天数"), value: c.daily_days_with_data ?? null, note: t("Daily sales reports", "每日销售报告") },
-          { label: t("Days requested", "已请求的天数"), value: c.daily_days_recorded ?? null,
-            note: t("Includes days without a report", "含未返回报告的日期") },
-          { label: t("Monthly reports", "月报告"), value: c.monthly_recorded ?? null },
-          { label: t("Weekly reports", "周报告"), value: c.weekly_recorded ?? null },
           {
-            label: t("Recoverable gaps", "还能补的缺口"),
-            value: recoverable.length,
-            note: recoverable.length ? t("Retry on next run", "下次 collect 会自动补") : t("No gaps", "无缺口"),
+            label: t("Unrequested days", "未请求的天数"),
+            value: c.daily_missing_still_recoverable?.length ?? null,
+            note: t("Within the download window", "仍在下载期限内"),
           },
           {
             label: t("Longest delay", "最大滞后"),
             value: fresh.some(r => r.lag_days !== null) ? worst : null,
             unit: t(" days", " 天"),
-            note: t("Across all reports", "各数据线里最旧的一条，见下表"),
+            note: t("Across all reports", "所有报告"),
           },
           {
-            label: t("Expired gaps", "已永久丢失"),
-            value: lost.length,
-            note: lost.length ? t("Outside the download window", "超过报告下载期限") : t("None", "无"),
+            label: t("Expired gaps", "已过下载期限"),
+            value: c.daily_missing_past_apple_window?.length ?? null,
+            note: t("Outside the download window", "超过报告下载期限"),
           },
-        ]}
-      />}
+        ]} />
+      </div>}
+
+      {!prefix && d.app.key && <DataTools app={d.app.key} key={d.app.key}
+        apple={!!d.app.apple_id} recentGap={recoverable[0]} />}
 
       <Card
         title={t("Data freshness", "各数据线的新鲜度")}
@@ -85,7 +87,7 @@ export default function Health() {
         />
       </Card>
 
-      {d.app.apple_id && <Card
+      {hasCoverage && <Card
         title={t("Local coverage", "本地历史覆盖")}
         hint={t("Reports outside the provider’s download window are only available from your saved copies.",
           "超过平台下载期限的报告只能从已保存的副本中恢复。")}
@@ -96,17 +98,20 @@ export default function Health() {
             [t("First date", "最早有数据"), c.daily_earliest ?? "—"],
             [t("Last date", "最新有数据"), c.daily_latest ?? "—"],
             [t("Last check", "体检时间"), (c.checked_at ?? "—").replace("T", " ").replace("+00:00", " UTC")],
-            [t("Recoverable gaps", "还能补的缺口"), recoverable.length ? fmt(recoverable.length) + t(" days", " 天") : t("None", "无")],
+            [t("Days requested (including empty reports)", "已请求的天数（含未返回报告的日期）"), fmt(c.daily_days_recorded)],
+            [t("Monthly reports", "月报告"), fmt(c.monthly_recorded)],
+            [t("Weekly reports", "周报告"), fmt(c.weekly_recorded)],
+            [t("Unrequested days in the download window", "仍在下载期限内的未请求天数"), fmt(c.daily_missing_still_recoverable?.length)],
             [t("Expired gaps", "已过期的缺口"), lost.length
               ? t(`${lost.length} days (earliest: ${lost[0]})`, `${lost.length} 天（最早 ${lost[0]}）`)
-              : t("None", "无")],
+              : fmt(c.daily_missing_past_apple_window?.length)],
           ]}
         />
       </Card>}
 
       {recoverable.length > 0 && (
         <Card title={t("Pending dates", "待补的日期")}
-          hint={t("The next collection will retry these dates.", "下次采集将自动重试这些日期。")}>
+          hint={t("Daily sales reports still inside the download window.", "仍在下载期限内、尚未请求的销售日报。")}>
           <DataTable columns={[t("Date", "日期")]} rows={recoverable.slice(0, 100).map((day) => [day])} />
           {recoverable.length > 100 && (
             <p className="hint">{t(`Showing the first 100 of ${fmt(recoverable.length)} days.`, `仅列出前 100 条，共 ${fmt(recoverable.length)} 条。`)}</p>

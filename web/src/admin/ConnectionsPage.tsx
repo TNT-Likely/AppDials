@@ -2,12 +2,15 @@
 
 import { useEffect, useState } from "react";
 import { del, get, patch, post } from "../api";
+import { useConfirm } from "../components/controls";
 import { t } from "../i18n";
 import { adminMessage } from "./messages";
 import { AdminSection, CredentialFields, fmtTime, run, useMessage } from "./shared";
 import type { Connection, Provider, TestResult } from "./types";
 
+
 export default function ConnectionsPage() {
+  const confirm = useConfirm();
   const [providers, setProviders] = useState<Provider[]>([]);
   const [connections, setConnections] = useState<Connection[]>([]);
   const [creating, setCreating] = useState<string | null>(null);   // provider key
@@ -62,11 +65,13 @@ export default function ConnectionsPage() {
       .finally(() => { setTesting(null); reload(); });
   };
 
-  const remove = (conn: Connection) => {
-    if (!window.confirm(t(
-      `Delete “${conn.name}” and all its targets and schedules? Run history will be retained.`,
-      `删除连接「${conn.name}」和对应的目标与调度配置？历史执行记录会保留。`,
-    ))) return;
+  const remove = async (conn: Connection) => {
+    if (!await confirm({
+      title: t(`Delete “${conn.name}”?`, `删除连接「${conn.name}」？`),
+      message: t("This deletes all its targets and schedules. Run history stays available.",
+        "对应的目标与调度配置将一并删除。历史执行记录会保留。"),
+      action: t("Delete connection", "删除连接"),
+    })) return;
     run(show, async () => { await del(`/api/connections/${conn.id}`); await reload(); }, t("Deleted", "已删除"));
   };
 

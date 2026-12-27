@@ -3,12 +3,15 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { del, get, patch, post } from "../api";
+import { Select, useConfirm } from "../components/controls";
 import { t } from "../i18n";
 import { localField } from "./fields";
 import { AdminSection, run, useMessage } from "./shared";
 import type { AppRow, Connection, Provider } from "./types";
 
+
 export default function AppsPage() {
+  const confirm = useConfirm();
   const [apps, setApps] = useState<AppRow[]>([]);
   const [connections, setConnections] = useState<Connection[]>([]);
   const [providers, setProviders] = useState<Provider[]>([]);
@@ -41,11 +44,13 @@ export default function AppsPage() {
     await reload();
   }, t("Target added. Its collectors are ready.", "已添加目标并自动配置采集器"));
 
-  const removeTarget = (id: number) => {
-    if (!window.confirm(t(
-      "Delete this target and its schedules? Historical data will be retained.",
-      "删除这个目标和对应的调度配置？历史数据会保留。",
-    ))) return;
+  const removeTarget = async (id: number) => {
+    if (!await confirm({
+      title: t("Remove target?", "删除目标？"),
+      message: t("Its collection schedules will be removed. Historical data stays available.",
+        "对应的采集计划将一并删除，历史数据会保留。"),
+      action: t("Remove", "删除"),
+    })) return;
     run(show, async () => { await del(`/api/apps/targets/${id}`); await reload(); }, t("Deleted", "已删除"));
   };
 
@@ -61,11 +66,13 @@ export default function AppsPage() {
       await reload();
     });
 
-  const removeApp = (app: AppRow) => {
-    if (!window.confirm(t(
-      `Delete “${app.name}” and its dashboard and derived data? Raw files in raw/ will be retained.`,
-      `删除 App「${app.name}」和相应的看板与派生数据？原始文件（raw/）会保留。`,
-    ))) return;
+  const removeApp = async (app: AppRow) => {
+    if (!await confirm({
+      title: t(`Delete “${app.name}”?`, `删除「${app.name}」？`),
+      message: t("This deletes the dashboard, derived data and shared reports. Original files stay in raw/.",
+        "看板、派生数据和分享的报告将一并删除。原始文件会保留在 raw/。"),
+      action: t("Delete app", "删除应用"),
+    })) return;
     run(show, async () => { await del(`/api/apps/${app.id}`); await reload(); }, t("Deleted", "已删除"));
   };
 
@@ -139,15 +146,10 @@ export default function AppsPage() {
 
           {addingTarget === app.id && (
             <div className="admin-inline-form">
-              <select
-                value={target.connection_id}
-                onChange={(e) => setTarget({ ...target, connection_id: Number(e.target.value) })}
-              >
-                <option value={0}>{t("Select a connection…", "选择连接…")}</option>
-                {connections.map((c) => (
-                  <option key={c.id} value={c.id}>{providerName(c.provider)} · {c.name}</option>
-                ))}
-              </select>
+              <Select aria-label={t("Connection", "连接")} value={target.connection_id}
+                onChange={id => setTarget({ ...target, connection_id: Number(id) })}
+                options={[{ value: 0, label: t("Select a connection…", "选择连接…") },
+                  ...connections.map(c => ({ value: c.id, label: `${providerName(c.provider)} · ${c.name}` }))]} />
               <input
                 placeholder={targetField?.placeholder || targetField?.label || t("Identifier", "标识")}
                 value={target.external_id}

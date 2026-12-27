@@ -2,7 +2,8 @@
 
 import { Fragment, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { get } from "../api";
+import { Select } from "../components/controls";
+import { api, get } from "../api";
 import { t } from "../i18n";
 import { adminMessage } from "./messages";
 import { AdminSection, STATUS_MARK, fmtClock, fmtTime } from "./shared";
@@ -19,25 +20,36 @@ const statusLabels: Record<string, string> = {
 interface LogRow { ts: string; level: string; message: string }
 
 export default function RunsPage() {
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const [runs, setRuns] = useState<RunRow[]>([]);
-  // 地址里的 collector / status 是初始筛选：「全部应用」的依据链接靠它直接落到筛好的列表上。
-  const [filter, setFilter] = useState(() => {
-    const status = params.get("status") ?? "";
-    return { collector: params.get("collector") ?? "",
-             status: Object.hasOwn(statusLabels, status) ? status : "" };
-  });
+  const collector = params.get("collector") ?? "";
+  const requested = params.get("status") ?? "";
+  const status = Object.hasOwn(statusLabels, requested) ? requested : "";
+  const [revision, setRevision] = useState(0);
+  const [error, setError] = useState("");
   const [open, setOpen] = useState<number | null>(null);
   const [logs, setLogs] = useState<Record<number, LogRow[]>>({});
 
-  const reload = () => {
-    const q = new URLSearchParams();
-    if (filter.collector) q.set("collector", filter.collector);
-    if (filter.status) q.set("status", filter.status);
-    q.set("limit", "150");
-    get<RunRow[]>(`/api/runs?${q}`).then(setRuns);
-  };
-  useEffect(reload, [filter]);
+  function filter(field: "collector" | "status", value: string) {
+    const next = new URLSearchParams(params);
+    if (value) next.set(field, value);
+    else next.delete(field);
+    setParams(next);
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const q = new URLSearchParams({ limit: "150" });
+    if (collector) q.set("collector", collector);
+    if (status) q.set("status", status);
+    setError("");
+    api<RunRow[]>(`/api/runs?${q}`, { signal: controller.signal }).then(rows => {
+      if (!controller.signal.aborted) setRuns(rows);
+    }).catch((err: Error) => {
+      if (!controller.signal.aborted) setError(err.message);
+    });
+    return () => controller.abort();
+  }, [collector, status, revision]);
 
   const toggleLogs = (id: number) => {
     if (open === id) { setOpen(null); return; }
@@ -49,26 +61,22 @@ export default function RunsPage() {
   };
 
   // 当前筛选的采集器也列出来：它可能一条记录都没有，否则下拉框会是空白
-  const collectors = [...new Set([...runs.map((r) => r.collector_key), filter.collector].filter(Boolean))].sort();
+  const collectors = [...new Set([...runs.map((r) => r.collector_key), collector].filter(Boolean))].sort();
 
   return (
     <AdminSection
       title={t("Run history", "执行记录")}
       actions={
         <span className="admin-actions">
-          <select value={filter.collector}
-                  onChange={(e) => setFilter({ ...filter, collector: e.target.value })}>
-            <option value="">{t("All collectors", "全部采集器")}</option>
-            {collectors.map((c) => <option key={c} value={c}>{c}</option>)}
-          </select>
-          <select value={filter.status}
-                  onChange={(e) => setFilter({ ...filter, status: e.target.value })}>
-            <option value="">{t("All statuses", "全部状态")}</option>
-            {Object.entries(statusLabels).map(([status, label]) => (
-              <option key={status} value={status}>{label}</option>
-            ))}
-          </select>
-          <button className="btn" onClick={reload}>{t("Refresh", "刷新")}</button>
+          <Select aria-label={t("Collector", "采集器")} value={collector}
+            onChange={value => filter("collector", value)}
+            options={[{ value: "", label: t("All collectors", "全部采集器") },
+              ...collectors.map(value => ({ value, label: value }))]} />
+          <Select aria-label={t("Status", "状态")} value={status}
+            onChange={value => filter("status", value)}
+            options={[{ value: "", label: t("All statuses", "全部状态") },
+              ...Object.entries(statusLabels).map(([value, label]) => ({ value, label }))]} />
+          <button className="btn" onClick={() => setRevision(value => value + 1)}>{t("Refresh", "刷新")}</button>
         </span>
       }
     >
@@ -78,6 +86,7 @@ export default function RunsPage() {
           "点击记录查看日志。上一轮仍在执行时，新触发会被跳过。如果抓取数持续为 0 且超出正常数据延迟，请检查「数据健康」页。",
         )}
       </p>
+      {error && <p role="alert">{error}</p>}
       <div className="scroll-x">
         <table className="data runs">
           <thead>
@@ -129,7 +138,7 @@ export default function RunsPage() {
           </tbody>
         </table>
       </div>
-      {!runs.length && <p className="empty">{t("No runs found.", "还没有执行记录。")}</p>}
+      {!error && !runs.length && <p className="empty">{t("No runs found.", "还没有执行记录。")}</p>}
     </AdminSection>
   );
 }

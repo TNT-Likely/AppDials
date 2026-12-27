@@ -8,7 +8,7 @@ META_KEYS 随每个页面下发（页头、导航徽章、Alerts 组件都要）
 from __future__ import annotations
 
 # 持久化的旧分片在首次读取时按这个版本重建。
-SLICE_VERSION = 3
+SLICE_VERSION = 4
 
 # 每个页面都要的：页头（app / generated_at）、导航徽章（reviews.pending）、
 # Alerts 组件（coverage / reviews）
@@ -21,7 +21,8 @@ BOARD_KEYS: dict[str, tuple[str, ...]] = {
     "trends": ("daily_downloads", "monthly_downloads", "moving_average_7d",
                "period_compare", "release_impact", "weekly_downloads"),
     "acquisition": ("benchmarks", "discovery_daily", "funnel", "github",
-                    "referrers", "sources", "territories", "purchases"),
+                    "referrers", "sources", "territories", "acquisition"),
+    "revenue": ("purchases",),
     "engagement": ("benchmarks", "crashes_by_version", "engagement",
                    "install_delete_daily", "retention", "sessions_daily",
                    "sessions_monthly", "sessions_weekly"),

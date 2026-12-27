@@ -9,7 +9,9 @@ import json
 import logging
 import time
 import uuid
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import date, datetime, timezone
+from functools import partial
 
 from sqlalchemy import text
 
@@ -51,7 +53,7 @@ def _resolve_scope(db, config: CollectorConfig) -> ScopeRef:
     return ScopeRef(db.get(Connection, config.connection_id), None)
 
 
-def _build_context(db, spec, scope: ScopeRef, options: dict) -> CollectContext:
+def _build_context(db, spec, scope: ScopeRef, options: dict, *, offline: bool) -> CollectContext:
     settings = get_settings()
     conn = scope.conn
 
@@ -74,7 +76,7 @@ def _build_context(db, spec, scope: ScopeRef, options: dict) -> CollectContext:
         options = {**options, "app_name": app_name}
 
     return CollectContext(
-        cred=credentials_for(conn),
+        cred={} if offline else credentials_for(conn),
         raw=FsRawStore(settings.raw_dir / scope.raw_subdir),
         state=DbStateStore(scope.state_prefix, app_id=app_id),
         conn_state=DbStateStore(f"{conn.provider}:{conn.key}"),
@@ -88,55 +90,79 @@ def execute(config_id: int, trigger: str = "manual", *, offline_replay: bool = F
     """跑一次采集，返回 run.id。永不抛异常（结果都在 Run 行里）。"""
     with SessionLocal() as db:
         db.execute(text("BEGIN IMMEDIATE"))
-        if not offline_replay and Setting.is_sample(db):
-            raise ValueError("Live collection is disabled in sample instances.")
-        config = db.get(CollectorConfig, config_id)
-        if config is None:
-            raise ValueError(f"collector_config {config_id} 不存在")
-        spec = COLLECTORS.get(config.collector_key)
-        if spec is None:
-            raise ValueError(f"未知采集器 {config.collector_key}")
-        run_collector = spec.run
-        if offline_replay:
-            if spec.key != "apple.analytics":
-                raise ValueError("Offline replay is available for Apple Analytics.")
-            from appdials_providers.apple.collectors import replay_analytics
-            run_collector = replay_analytics
-        scope = _resolve_scope(db, config)
+        run_id, task = prepare(db, config_id, trigger, offline_replay=offline_replay)
+    if task:
+        task()
+    return run_id
 
-        # 互斥：同 (collector, scope) 已有 running → 记 skipped。
-        # 调度器的 max_instances=1 拦不住手动触发和定时任务撞车，这里才是兜底。
-        running = (db.query(Run)
-                   .filter(Run.collector_key == config.collector_key,
-                           Run.connection_id == scope.conn.id,
-                           Run.target_id == config.target_id,
-                           Run.status == "running")
-                   .first())
-        inactive = not scope.conn.enabled or (scope.target is not None and
-                   (not scope.target.enabled or not scope.target.app.enabled))
-        trace_id = f"{trigger[:3]}-{config.collector_key}-{uuid.uuid4().hex[:8]}"
-        run = Run(
-            collector_key=config.collector_key,
-            connection_id=scope.conn.id,
-            target_id=scope.target.id if scope.target else None,
-            trace_id=trace_id,
-            trigger=trigger,
-            status="skipped" if running or inactive else "running",
-        )
-        if running:
-            run.finished_at = datetime.now(timezone.utc)
-            run.error = f"上一轮（run #{running.id}）还在执行，本次跳过"
-        if inactive:
-            run.finished_at = datetime.now(timezone.utc)
-            run.error = "连接、应用或目标已停用"
-        db.add(run)
-        db.commit()
-        run_id = run.id
-        if running or inactive:
-            return run_id
 
-        db.expunge_all()
+def prepare(db, config_id: int, trigger: str, *, offline_replay: bool = False,
+            sales_selection: dict[date, str] | None = None) -> tuple[int, Callable[[], None] | None]:
+    """Reserve a Run in the caller's BEGIN IMMEDIATE transaction, committing before any I/O.
 
+    The API can return the exact Run id even when a concurrent collector wins the
+    reservation. Synchronous callers run the same task directly after the commit.
+    """
+    local_sales = bool(sales_selection) and all(mode == "local" for mode in sales_selection.values())
+    if not offline_replay and not local_sales and Setting.is_sample(db):
+        raise ValueError("Live collection is disabled in sample instances.")
+    config = db.get(CollectorConfig, config_id)
+    if config is None:
+        raise ValueError(f"collector_config {config_id} 不存在")
+    spec = COLLECTORS.get(config.collector_key)
+    if spec is None:
+        raise ValueError(f"未知采集器 {config.collector_key}")
+    run_collector = spec.run
+    if offline_replay:
+        if spec.key != "apple.analytics":
+            raise ValueError("Offline replay is available for Apple Analytics.")
+        from appdials_providers.apple.collectors import replay_analytics
+        run_collector = replay_analytics
+    if sales_selection is not None:
+        if spec.key != "apple.sales" or not sales_selection or offline_replay:
+            raise ValueError("Select dates for the Apple sales collector.")
+        from appdials_providers.apple.collectors import repair_sales
+        run_collector = partial(repair_sales, selection=sales_selection)
+    scope = _resolve_scope(db, config)
+
+    # 互斥：同 (collector, scope) 已有 running → 记 skipped。
+    # 调度器的 max_instances=1 拦不住手动触发和定时任务撞车，这里才是兜底。
+    running = (db.query(Run)
+               .filter(Run.collector_key == config.collector_key,
+                       Run.connection_id == scope.conn.id,
+                       Run.target_id == config.target_id,
+                       Run.status == "running")
+               .first())
+    inactive = not scope.conn.enabled or (scope.target is not None and
+               (not scope.target.enabled or not scope.target.app.enabled))
+    trace_id = f"{trigger[:3]}-{config.collector_key}-{uuid.uuid4().hex[:8]}"
+    run = Run(
+        collector_key=config.collector_key,
+        connection_id=scope.conn.id,
+        target_id=scope.target.id if scope.target else None,
+        trace_id=trace_id,
+        trigger=trigger,
+        status="skipped" if running or inactive else "running",
+    )
+    if running:
+        run.finished_at = datetime.now(timezone.utc)
+        run.error = f"上一轮（run #{running.id}）还在执行，本次跳过"
+    if inactive:
+        run.finished_at = datetime.now(timezone.utc)
+        run.error = "连接、应用或目标已停用"
+    db.add(run)
+    db.commit()
+    run_id = run.id
+    if running or inactive:
+        return run_id, None
+
+    db.expunge_all()
+
+    return run_id, partial(_perform, config, spec, scope, run, run_collector, offline_replay or local_sales)
+
+
+def _perform(config, spec, scope, run, run_collector, offline: bool) -> None:
+    run_id, trace_id, trigger = run.id, run.trace_id, run.trigger
     # 出了 session 再执行——采集要跑几分钟，不能占着连接
     token = current_run.set((run_id, trace_id))
     started = time.monotonic()
@@ -144,9 +170,9 @@ def execute(config_id: int, trigger: str = "manual", *, offline_replay: bool = F
     try:
         logger.info("▶ %s 开始（%s 触发）", config.collector_key, trigger)
         with SessionLocal() as db:
-            ctx = _build_context(db, spec, scope, json.loads(config.options or "{}"))
+            ctx = _build_context(db, spec, scope, json.loads(config.options or "{}"), offline=offline)
         result = run_collector(ctx)
-        if offline_replay and not result.stats.get("replayed"):
+        if offline and spec.key == "apple.analytics" and not result.stats.get("replayed"):
             status, error = "skipped", "No complete Apple Analytics data was available to replay."
         elif result.partial_error:
             status, error = "partial", result.partial_error[:500]
@@ -173,7 +199,7 @@ def execute(config_id: int, trigger: str = "manual", *, offline_replay: bool = F
     if status in ("ok", "partial"):
         try:
             from .dashboard import rebuild
-            rebuild.rebuild_affected(config_id)
+            rebuild.rebuild_affected(config.id)
             rebuild_status = "ok"
         except Exception:
             rebuild_status = "failed"
@@ -192,8 +218,6 @@ def execute(config_id: int, trigger: str = "manual", *, offline_replay: bool = F
             run.skipped = result.skipped
             run.stats = json.dumps(result.stats, ensure_ascii=False) if result.stats else None
         db.commit()
-
-    return run_id
 
 
 def execute_all(trigger: str = "cli", provider: str | None = None,

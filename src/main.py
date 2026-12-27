@@ -23,7 +23,7 @@ from .error_handling import install_error_handlers  # noqa: E402
 from .logging_ring import install_ring_handler  # noqa: E402
 from .observability import install_observability  # noqa: E402
 from .routers import (  # noqa: E402
-    apps, auth, boards, collectors, connections, notify, portfolio, releases, reports, runs, system,
+    apps, auth, boards, collectors, connections, data_tools, inbox, notify, portfolio, releases, reports, runs, system,
 )
 from .trace import install_run_log_handler  # noqa: E402
 
@@ -71,8 +71,8 @@ def ready():
         return JSONResponse(status_code=503, content={"status": str(exc)[:200]})
 
 
-for module in (auth, connections, apps, collectors, runs, boards, releases, reports,
-               notify, portfolio, system):
+for module in (auth, connections, apps, collectors, runs, boards, data_tools, releases, reports,
+               inbox, notify, portfolio, system):
     app.include_router(module.router)
 
 

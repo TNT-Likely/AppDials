@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..models import App
-from .dashboard.build import _daily_downloads
+from .dashboard.build import _daily_downloads, _purchase_total
 from .dashboard.insights import days_since
 from .dashboard.reader import StateReader
 
@@ -273,7 +273,7 @@ def build_report(db: Session, app: App, cadence: str, period: str, *,
     redl_p, _ = _win(redownloads, redownload_key, p_start, p_end)
     up, _d3 = _win(daily, "updates", start, end)
     up_p, _d4 = _win(daily, "updates", p_start, p_end)
-    sections.append({"title": t("iOS · Downloads and updates", "iOS · 下载与更新"), "source": "ios", "note": "", "rows": [
+    sections.append({"key": "ios_downloads", "title": t("iOS · Downloads and updates", "iOS · 下载与更新"), "source": "ios", "note": "", "rows": [
         downloads.row(t("First-time downloads", "首次下载"), dl, dl_p),
         coverage(redownloads, redownload_key).row(t("Redownloads", "重新下载"), redl, redl_p,
                                           note=t("Returning users", "老用户回流装回来")),
@@ -294,7 +294,7 @@ def build_report(db: Session, app: App, cadence: str, period: str, *,
     fail_now, _d6 = _win(inst_perf, "failure", start, end)
     ok_p, _d7 = _win(inst_perf, "success", p_start, p_end)
     fail_p, _d8 = _win(inst_perf, "failure", p_start, p_end)
-    sections.append({"title": t("iOS · Installs and deletions", "iOS · 安装与卸载"), "source": "ios",
+    sections.append({"key": "ios_installs", "title": t("iOS · Installs and deletions", "iOS · 安装与卸载"), "source": "ios",
                      "note": t("Only devices that share analytics contribute to these counts. "
                                "Check the opt-in rate under Activity before comparing periods.",
                                "仅统计同意共享数据的设备。比较不同周期时，请同时查看「活跃与使用」里的数据覆盖率。"),
@@ -336,7 +336,7 @@ def build_report(db: Session, app: App, cadence: str, period: str, *,
         activity_note = t(f"The 90-day opt-in rate is {cov_rate}%. For unique devices across the period, "
                           "check Usage in App Store Connect.",
                           f"近 90 天共享数据同意率为 {cov_rate}%。请在 App Store Connect 的「使用情况」查看周期去重活跃设备数。")
-    sections.append({"title": t("iOS · Activity", "iOS · 活跃与使用"), "source": "ios",
+    sections.append({"key": "ios_activity", "title": t("iOS · Activity", "iOS · 活跃与使用"), "source": "ios",
                      "note": activity_note,
                      "rows": [
         activity.row(t("Daily active devices", "日均活跃设备"), act, act_p,
@@ -362,7 +362,7 @@ def build_report(db: Session, app: App, cadence: str, period: str, *,
     cvr_p = _pct_or_none(dl_p, imp_p) if conversion.previous == prev_span else None
     wpv, _dw = _win(web_prev, "page_views", start, end)
     wpv_p, _dw2 = _win(web_prev, "page_views", p_start, p_end)
-    sections.append({"title": t("iOS · Store visibility", "iOS · 商店曝光"), "source": "ios", "note": "", "rows": [
+    sections.append({"key": "ios_visibility", "title": t("iOS · Store visibility", "iOS · 商店曝光"), "source": "ios", "note": "", "rows": [
         exposure.row(t("Impressions", "展示次数"), imp, imp_p),
         coverage(disc, "Tap").row(t("Taps", "点击"), tap, tap_p),
         pages.row(t("Product page views", "产品页浏览"), pv, pv_p),
@@ -385,7 +385,7 @@ def build_report(db: Session, app: App, cadence: str, period: str, *,
 
     cur_ref, prev_ref = _ref_top(start, end), dict(_ref_top(p_start, p_end))
     if cur_ref or prev_ref:
-        sections.append({"title": t("iOS · App referrals", "iOS · 口碑来源"), "source": "ios",
+        sections.append({"key": "ios_referrals", "title": t("iOS · App referrals", "iOS · 口碑来源"), "source": "ios",
                          "note": t("Downloads from links in other apps. Excludes App Store search.",
                                    "从别的 App 点链接进来的下载，商店搜索不在此列。"),
                          "rows": [
@@ -400,29 +400,33 @@ def build_report(db: Session, app: App, cadence: str, period: str, *,
         purchase_days = [r["date"] for r in purchases if r.get("date")]
     delivered = [{"date": day, "value": True} for day in purchase_days]
     purchase_coverage = coverage(delivered, "value")
+    first, last = start.isoformat(), end.isoformat()
+    prev_first, prev_last = p_start.isoformat(), p_end.isoformat()
+    historical_purchases = [r for r in purchases if r.get("date") and r["date"] <= last]
+    current_purchases = [r for r in historical_purchases if r["date"] >= first]
+    previous_purchases = [r for r in historical_purchases if prev_first <= r["date"] <= prev_last]
 
     def purchase_row(label, field, **options):
-        current, observed = _win(purchases, field, start, end)
-        previous, prev_observed = _win(purchases, field, p_start, p_end)
-        row = purchase_coverage.row(label, round(current, 2), round(previous, 2), **options)
-        if observed:
-            row["value"] = round(current, 2)
-        if prev_observed:
-            row["prev"] = round(previous, 2)
+        current = _purchase_total(current_purchases, field)
+        previous = _purchase_total(previous_purchases, field)
+        row = purchase_coverage.row(label, current, previous, **options)
+        if current_purchases:
+            row["value"] = current
+        if previous_purchases:
+            row["prev"] = previous
         return row
 
     purchase_count = purchase_row(t("Purchases", "本期笔数"), "purchases")
-    historical_purchases = [r for r in purchases if r.get("date", "") <= end.isoformat()]
     if historical_purchases or purchase_coverage.current or purchase_coverage.previous:
-        sections.append({"title": t("iOS · Purchases", "iOS · 购买收入"), "source": "ios",
+        sections.append({"key": "ios_purchases", "title": t("iOS · Purchases", "iOS · 购买收入"), "source": "ios",
                          "note": t("From App Store Connect purchase reports.", "来自 App Store Connect 购买报表。"),
                          "rows": [
             purchase_count,
             purchase_row(t("Developer proceeds", "开发者收益"), "proceeds_usd", unit=" USD", absolute_delta=True),
             _row(t("Purchases through this period", "截至本期期末的购买笔数"),
-                 sum(r.get("purchases") or 0 for r in historical_purchases), None),
+                 _purchase_total(historical_purchases, "purchases"), None),
             _row(t("Proceeds through this period", "截至本期期末的开发者收益"),
-                 round(sum(r.get("proceeds_usd") or 0 for r in historical_purchases), 2), None, unit=" USD"),
+                 _purchase_total(historical_purchases, "proceeds_usd"), None, unit=" USD"),
         ]})
 
     # ── 口碑（评分快照差 + 本期新评论）──
@@ -455,7 +459,7 @@ def build_report(db: Session, app: App, cadence: str, period: str, *,
     if rt_end is None and ratings_hist:
         rate_note = t(f"Daily ratings start on {min(ratings_hist)}. Earlier periods include only review counts.",
                       f"评分快照自 {min(ratings_hist)} 起每日积累，更早的周期只有评论数。")
-    sections.append({"title": t("iOS · Ratings and reviews", "口碑（iOS）"), "source": "ios", "note": rate_note, "rows": [
+    sections.append({"key": "ios_ratings", "title": t("iOS · Ratings and reviews", "口碑（iOS）"), "source": "ios", "note": rate_note, "rows": [
         _row(t("Total ratings", "累计评分数"), rt_end, rt_start, absolute_delta=True,
              note=t("Change since the start of this period.", "快照差 = 本期新增")),
         _row(t("Weighted rating", "加权均分"), avg_end, avg_start, absolute_delta=True),
@@ -527,7 +531,7 @@ def build_report(db: Session, app: App, cadence: str, period: str, *,
         play_active_delta = active_row["delta_abs"]
         if play_installs.current == span:
             play_dele, play_inst = pu, pi
-    sections.append({"title": t("Android · Installs and activity", "Android · 安装与活跃"), "source": "play",
+    sections.append({"key": "play_installs", "title": t("Android · Installs and activity", "Android · 安装与活跃"), "source": "play",
                      "note": play_note, "rows": play_install_rows})
     # Play 评论（GCS 全量，无滞后——评论是元数据不是统计报表，用真实周期窗口）
     p_reviews = list(((S.target("play", "reviews", {}) or {}).get("reviews") or {}).values())
@@ -540,7 +544,7 @@ def build_report(db: Session, app: App, cadence: str, period: str, *,
         play_store_rows.append(_row(t("New reviews", "新增评论"), len(pr_win), len(pr_prev),
                                     note=t("Uses the actual report dates.", "GCS 全量口径，无滞后")))
         play_store_rows.append(_row(t("Reviews with 1–2 stars", "其中差评（≤2 星）"), play_new_bad, None))
-    sections.append({"title": t("Android · Store and stability", "Android · 商店与稳定"), "source": "play",
+    sections.append({"key": "play_store", "title": t("Android · Store and stability", "Android · 商店与稳定"), "source": "play",
                      "note": play_note, "rows": play_store_rows})
 
     # ── Android 评分归因：哪个版本 / 机型 / 语言的口碑最差 ──
@@ -563,7 +567,7 @@ def build_report(db: Session, app: App, cadence: str, period: str, *,
         if dim == "app_version" and lo["avg"] <= 2:
             worst_hint = lo["name"]
     if worst_rows:
-        sections.append({"title": t("Android · Rating breakdown", "Android · 评分归因"), "source": "play",
+        sections.append({"key": "play_breakdown", "title": t("Android · Rating breakdown", "Android · 评分归因"), "source": "play",
                          "note": t("A single rating can skew these averages. Check reviews in Play Console for context.",
                                    "Google 只给均分不给评分数，均分 1.0 可能只源自一条差评。请在 Play Console 查看评论原文。"),
                          "rows": worst_rows})
@@ -591,7 +595,7 @@ def build_report(db: Session, app: App, cadence: str, period: str, *,
     if stars_row["value"] is None and repos_hist:
         gh_note = t(f"GitHub snapshots start on {min(repos_hist)}. Earlier comparisons are unavailable.",
                     f"GitHub 快照自 {min(repos_hist)} 起每日积累，更早的周期没有对比基线。")
-    sections.append({"title": t("GitHub · Community and releases", "GitHub（社区 / 直装）"), "source": "github",
+    sections.append({"key": "github", "title": t("GitHub · Community and releases", "GitHub（社区 / 直装）"), "source": "github",
                      "note": gh_note, "rows": [
         stars_row,
         _snap_row(t("Forks", "Fork 累计"), "forks"),

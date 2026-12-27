@@ -231,6 +231,17 @@ def _optin_rate_90d(analytics: dict, today: date) -> float | None:
     return round(o / d, 3) if d else None
 
 
+def _purchase_total(rows: list[dict], field: str) -> int | float | None:
+    """An empty finalized report contributes zero. An absent amount stays unknown."""
+    total = 0
+    for row in rows:
+        value = row.get(field)
+        if value is None:
+            return None
+        total += value
+    return round(total, 2)
+
+
 def _kpis(main_repo: str, baseline: dict, daily: list[dict], repos: dict,
           ratings: dict, play: dict, pb: dict, analytics: dict, psd: list) -> list[dict]:
     window = baseline.get("window_90d", {})
@@ -326,10 +337,9 @@ def _kpis(main_repo: str, baseline: dict, daily: list[dict], repos: dict,
     if purchase_dates or delivered:
         hi = max(purchase_dates | delivered)
         lo = (date.fromisoformat(hi) - timedelta(days=89)).isoformat()
-        cnt = sum(r.get("purchases") or 0 for r in pu if lo <= (r.get("date") or "") <= hi)
-        amt = round(sum(r.get("proceeds_usd") or 0 for r in pu
-                        if lo <= (r.get("date") or "") <= hi), 2)
-        income90 = {"proceeds": amt, "count": cnt, "date": hi,
+        recent = [r for r in pu if lo <= r["date"] <= hi]
+        income90 = {"proceeds": _purchase_total(recent, "proceeds_usd"),
+                    "count": _purchase_total(recent, "purchases"), "date": hi,
                     "coverage": sum(lo <= d <= hi for d in delivered)}
 
     # 转化率：近 90 天首次下载 ÷ 展示，前 90 天做环比
@@ -523,18 +533,66 @@ def _referrers(rows: list[dict]) -> list[dict]:
             for k, v in sorted(agg.items(), key=lambda kv: -kv[1]) if v]
 
 
+def _acquisition(analytics: dict, daily: list[dict]) -> dict:
+    """Compare one report at a time. Older installations only have Sales region totals."""
+    breakdown = analytics.get("acquisition_daily")
+    if breakdown:
+        return {"report": "downloads", "days": breakdown}
+
+    rows = []
+    for row in daily:
+        regions = dict(row.get("by_country") or {})
+        unassigned = row["value"] - sum(regions.values())
+        if unassigned:
+            # A reclassified legacy total can have an incomplete country breakdown.
+            regions["未知"] = regions.get("未知", 0) + unassigned
+        rows.append({"date": row["date"], "first": {"regions": regions}})
+    return {"report": "sales", "days": rows}
+
+
 def _purchases(analytics: dict) -> dict:
-    """汇总内购的累计笔数、收入、商品和支付方式。"""
-    daily = analytics.get("purchases_daily") or []
-    dates = {r["date"] for r in daily} | set(analytics.get("purchases_complete_days") or [])
+    """Keep missing days, provisional sales and finalized zeroes distinct."""
+    by_day = {row["date"]: row for row in analytics.get("purchases_daily") or []}
+    delivered = set(analytics.get("purchases_complete_days") or [])
+    products = analytics.get("purchase_products_daily") or []
+    details: dict[str, list] = {}
+    for product in products:
+        details.setdefault(product["date"], []).append(product)
+    dates = sorted(by_day.keys() | delivered)
+    daily = []
+    for day in dates:
+        row = by_day.get(day)
+        entry = {"date": day, "complete": day in delivered}
+        for key in ("purchases", "sales_usd", "proceeds_usd"):
+            entry[key] = row.get(key) if row else 0
+        # A net daily amount alone can't establish how many refunds there were.
+        items = details.get(day, [])
+        for key in ("refunds", "adjustment_sales_usd", "adjustment_proceeds_usd", "partial_refund_usd"):
+            if row and not items and "purchase_products_daily" not in analytics:
+                entry[key] = None
+            else:
+                entry[key] = _purchase_total(items, key)
+        daily.append(entry)
     return {
+        "daily": daily,
+        "products": products,
+        "has_product_detail": "purchase_products_daily" in analytics,
         "lifetime_purchases": sum(r.get("purchases") or 0 for r in daily),
-        "lifetime_proceeds_usd": round(sum(r.get("proceeds_usd") or 0 for r in daily), 2),
+        "lifetime_proceeds_usd": _purchase_total(daily, "proceeds_usd"),
         "first_date": min(dates, default=None),
         "last_date": max(dates, default=None),
         "items": analytics.get("purchase_items") or [],
         "methods": analytics.get("purchase_methods") or [],
     }
+
+
+def _stars_history(S: StateReader, repos: dict) -> list[dict]:
+    linked_repos = {repo for names in S.github_repos.values() for repo in names}
+    stars_history = []
+    for day, entry in sorted((repos.get("history") or {}).items()):
+        if all(entry.get(repo, {}).get("stars") is not None for repo in linked_repos):
+            stars_history.append({"date": day, "value": sum(entry[repo]["stars"] for repo in linked_repos)})
+    return stars_history
 
 
 def _star_history(S: StateReader, main_repo: str) -> dict:
@@ -1079,12 +1137,6 @@ def build(S: StateReader, *, as_of: date | None = None) -> dict:
         if value is not None:
             retention.append({"day": day, "value": value})
 
-    linked_repos = {repo for names in S.github_repos.values() for repo in names}
-    stars_history = []
-    for day, entry in sorted((repos.get("history") or {}).items()):
-        if all(entry.get(repo, {}).get("stars") is not None for repo in linked_repos):
-            stars_history.append({"date": day, "value": sum(entry[repo]["stars"] for repo in linked_repos)})
-
     retrospective = retrospect(releases, daily, analytics, play_series, feedback, S.rollout_dates())
     payload = {
         "generated_at": now_iso(),
@@ -1106,6 +1158,7 @@ def build(S: StateReader, *, as_of: date | None = None) -> dict:
         "daily_downloads": daily,
         "monthly_downloads": _monthly_downloads(S, app_id, baseline, daily),
         "funnel": [f for f in funnel if f["value"] is not None],
+        "acquisition": _acquisition(analytics, daily),
         "territories": _territories(S, baseline),
         "sources": [
             {"name": name, "value": value}
@@ -1130,7 +1183,7 @@ def build(S: StateReader, *, as_of: date | None = None) -> dict:
             "play": play_listing,
         },
         "reviews": _reviews(S),
-        "github": {"latest": repos.get("latest") or {}, "stars_history": stars_history},
+        "github": {"latest": repos.get("latest") or {}, "stars_history": _stars_history(S, repos)},
         "coverage": S.conn("apple", "coverage", {}),
         "freshness": freshness,
         "platform_compare": _platform_compare(daily, baseline, play_listing,

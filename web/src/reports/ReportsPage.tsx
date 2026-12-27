@@ -1,13 +1,15 @@
 /**
  * 周报 / 月报页。同一个组件跑两种模式：
- *   管理模式（登录后）——周期/App 任选，可复制分享链接；
- *   分享模式（消息链接带 rt 签名 token）——免登录只读，且只解锁这一期。
+ *   管理模式（登录后）——选择应用、周期并管理分享快照；
+ *   分享模式（消息链接带 rt 访问令牌）——免登录只读，且只解锁这一期。
  * 环比沿用后端的指标口径和覆盖检查。
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { ApiError, get } from "../api";
+import { get } from "../api";
+import { Select } from "../components/controls";
+import SharePanel from "./SharePanel";
 import { fmt } from "../data";
 import { LanguageSwitch, SourceLink, locale, t } from "../i18n";
 import { Sparkline } from "../components/charts";
@@ -27,7 +29,7 @@ interface ReportRow {
   unit: string;
   delta_pct: number | null;
   delta_abs: number | null;
-  note: string;
+  note?: string;
   coverage: string;
 }
 
@@ -49,7 +51,7 @@ interface Insight {
   text: string;
 }
 
-interface Report {
+export interface Report {
   app: string;
   app_name: string;
   cadence: string;
@@ -61,34 +63,13 @@ interface Report {
   trends: TrendItem[];
   daily?: { source: "ios" | "play"; current: Sample[]; previous: Sample[] };
   insights: Insight[];
-  share_url?: string | null;
-  share_token?: string;
+  share_fields?: { key: string; title: string; selected: boolean; trends: boolean }[];
 }
 
 interface PeriodOpt {
   key: string;
   start: string;
   end: string;
-}
-
-/** 从 "#/reports?cadence=…" 里取查询参数（分享链接与管理态深链共用）。 */
-function hashQuery(): URLSearchParams {
-  const h = window.location.hash;
-  const qi = h.indexOf("?");
-  return new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : "");
-}
-
-export function shareParamsFromHash(): ShareParams | null {
-  if (!window.location.hash.startsWith("#/reports")) return null;
-  const q = hashQuery();
-  const rt = q.get("rt");
-  if (!rt) return null;
-  return {
-    cadence: q.get("cadence") ?? "weekly",
-    period: q.get("period") ?? "",
-    app: q.get("app") ?? "",
-    rt,
-  };
 }
 
 const INSIGHT_CLASS: Record<string, string> = { warn: "", good: "good", info: "info" };
@@ -186,21 +167,90 @@ function ReportHighlights({ report }: { report: Report }) {
   </>;
 }
 
+// A revoked link should not end the administrator's session. Keep the bearer
+// token in the hash and request header so access logs do not record it.
+async function readShare(path: string, token: string): Promise<Report> {
+  const response = await fetch(path, { credentials: "omit", headers: { "X-Report-Token": token } });
+  if (response.status === 401 || response.status === 400) {
+    throw new Error(t("This link is invalid, revoked or expired. Ask the administrator for a new link.",
+      "分享链接无效、已撤销或已过期，请联系管理员获取新链接。"));
+  }
+  if (!response.ok) throw new Error(t("Could not load this report.", "报告加载失败。"));
+  return response.json();
+}
+
+function ReportContents({ report, isShare }: { report: Report; isShare: boolean }) {
+  const weekly = report.cadence === "weekly";
+  const cadenceLabel = weekly ? t("Weekly report", "周报") : t("Monthly report", "月报");
+  const trendCount = report.trends[0]?.series.length ?? 0;
+  return (
+    <>
+      <header className="report-head">
+        <h2>{report.app_name} · {cadenceLabel} {report.period}</h2>
+        <span className="rh-range">{report.range.start} – {report.range.end}</span>
+        <span className="rh-meta">{t("Compared with", "对比")} {report.prev_period}</span>
+      </header>
+
+      <ReportHighlights report={report} />
+      {report.insights.length > 0 && (
+        <div className="alerts report-insights">
+          {report.insights.map((ins, i) => (
+            <div key={i} className={`alert ${INSIGHT_CLASS[ins.level] ?? "info"}`}>
+              <span className="txt">{ins.text}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="report-sections">
+        {report.sections.map((s) => <SectionCard key={s.title} sec={s} />)}
+      </div>
+
+      {report.trends.length > 0 && <section className="card">
+        <h2>{trendCount
+          ? t(`Trends · Last ${trendCount} ${weekly ? "weeks" : "months"}`, `趋势 · 近 ${trendCount} ${weekly ? "周" : "个月"}`)
+          : t("Trends", "趋势")}</h2>
+        <div className="trend-grid">
+          {report.trends.map((trend) => {
+            const values = trend.series.map((p) => p.value);
+            const hasData = values.some((v) => v !== null);
+            return (
+              <div className="trend-cell" key={trend.key}>
+                <span className="tc-label">{trend.label}</span>
+                <span className="tc-value">{fmt(values[values.length - 1])}</span>
+                {hasData
+                  ? <Sparkline values={values} />
+                  : <span className="tc-none">{t("No data", "暂无数据")}</span>}
+                <span className="tc-range">
+                  {trend.series.length > 0 && <>{trend.series[0].period} → {trend.series[trend.series.length - 1].period}</>}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </section>}
+
+      <p className="report-foot">
+        {t("Generated", "生成于")} {new Date(report.generated_at).toLocaleString(locale)}
+        {isShare && t(" · This link opens only this report.", " · 此链接仅可查看这一期报告")}
+      </p>
+    </>
+  );
+}
+
 export default function ReportsPage({ share, selectedApp, revision }: {
   share?: ShareParams; selectedApp?: string; revision?: string | null;
 }) {
   const [params, setParams] = useSearchParams();
   const isShare = !!share;
-  const initial = useMemo(() => (share ? null : hashQuery()), [share]);
 
-  const [cadence, setCadence] = useState(share?.cadence ?? initial?.get("cadence") ?? "weekly");
-  const [period, setPeriod] = useState<string | null>(share?.period ?? initial?.get("period") ?? null);
+  const [cadence, setCadence] = useState(share?.cadence ?? params.get("cadence") ?? "weekly");
+  const [period, setPeriod] = useState<string | null>(share?.period ?? params.get("period") ?? null);
   const appKey = share?.app ?? selectedApp;
   const [periods, setPeriods] = useState<PeriodOpt[]>([]);
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [shareUrl, setShareUrl] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [sharing, setSharing] = useState(false);
 
   // 管理模式：周期列表随 cadence 变化；当前选中不在列表里就跳到最新一期
   useEffect(() => {
@@ -218,25 +268,18 @@ export default function ReportsPage({ share, selectedApp, revision }: {
   useEffect(() => {
     let active = true;
     setReport(null);
-    setShareUrl(null);
-    setCopied(false);
     if (!period || !appKey) {
       if (isShare) setError(t("This report link is incomplete.", "分享链接缺少应用或报告周期。"));
       return;
     }
     setError(null);
     const query = new URLSearchParams({ app: appKey, lang: reportLang });
-    if (share) query.set("rt", share.rt);
-    get<Report>(`/api/reports/${encodeURIComponent(cadence)}/${encodeURIComponent(period)}?${query}`)
-      .then(data => { if (active) setReport(data); }, (e: unknown) => {
-        if (!active) return;
-        if (isShare && e instanceof ApiError && e.status === 401) {
-          setError(t("This link is invalid or has expired. Ask the administrator for a new link.",
-            "分享链接无效或已失效，请向管理员要一条新的分享链接。"));
-        } else {
-          setError(e instanceof Error ? e.message : String(e));
-        }
-      });
+    const path = `/api/reports/${encodeURIComponent(cadence)}/${encodeURIComponent(period)}?${query}`;
+    const request = share ? readShare(path, share.rt) : get<Report>(`${path}&legacy=false`);
+    request.then(
+      data => { if (active) setReport(data); },
+      (e: Error) => { if (active) setError(e.message); },
+    );
     return () => { active = false; };
   }, [cadence, period, appKey, isShare, share, revision]);
 
@@ -247,27 +290,7 @@ export default function ReportsPage({ share, selectedApp, revision }: {
     if (params.toString() !== q.toString()) setParams(q, { replace: true });
   }, [isShare, cadence, period, appKey, params, setParams]);
 
-  const copyShare = () => {
-    if (!report) return;
-    const url = report.share_url
-      ?? `${location.origin}${location.pathname}#/reports?${new URLSearchParams({
-        cadence, period: period!, app: appKey!, rt: report.share_token ?? "",
-      })}`;
-    // NAS 常见的 http 内网地址不是安全上下文，clipboard API 不可用——退化为展示手动复制
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(url).then(
-        () => { setCopied(true); setShareUrl(null); },
-        () => setShareUrl(url),
-      );
-    } else {
-      setShareUrl(url);
-    }
-  };
-
   const weekly = cadence === "weekly";
-  const cadenceLabel = weekly ? t("Weekly report", "周报") : t("Monthly report", "月报");
-  const trendCount = report?.trends[0]?.series.length ?? 0;
-
   return (
     <div className="report-page">
       {!isShare && (
@@ -277,30 +300,21 @@ export default function ReportsPage({ share, selectedApp, revision }: {
               <button
                 key={c}
                 className={cadence === c ? "active" : ""}
-                onClick={() => { if (c !== cadence) { setCadence(c); setPeriod(null); } }}
+                aria-pressed={cadence === c}
+                onClick={() => { if (c !== cadence) { setCadence(c); setPeriods([]); setPeriod(null); } }}
               >
                 {cadenceNames[c]}
               </button>
             ))}
           </span>
-          <select aria-label={t("Report period", "报告周期")} value={period ?? ""} onChange={(e) => setPeriod(e.target.value)}>
-            {periods.map((p) => (
-              <option key={p.key} value={p.key}>
-                {p.key}{weekly && ` · ${p.start.slice(5)} – ${p.end.slice(5)}`}
-              </option>
-            ))}
-          </select>
-          <span style={{ flex: 1 }} />
-          <button className="btn" onClick={copyShare} disabled={!report}>
-            {copied ? t("Copied", "已复制") : t("Copy share link", "复制分享链接")}
+          <Select aria-label={t("Report period", "报告周期")} value={period ?? ""} onChange={setPeriod}
+            options={periods.map(p => ({
+              value: p.key, label: weekly ? `${p.key} · ${p.start.slice(5)} – ${p.end.slice(5)}` : p.key,
+            }))} />
+          <button className="btn report-share-toggle" onClick={() => setSharing(!sharing)}
+            aria-expanded={sharing} disabled={!report}>
+            {sharing ? t("Back to report", "返回报告") : t("Share report", "分享报告")}
           </button>
-        </div>
-      )}
-
-      {shareUrl && (
-        <div className="card report-share-fallback">
-          <label className="hint" htmlFor="report-link">{t("Select and copy the link manually.", "当前地址不支持自动复制，请手动选中复制。")}</label>
-          <input id="report-link" readOnly value={shareUrl} onFocus={(e) => e.target.select()} />
         </div>
       )}
 
@@ -312,59 +326,10 @@ export default function ReportsPage({ share, selectedApp, revision }: {
 
       {!error && !report && <p className="empty">{t("Preparing report…", "生成报告中…")}</p>}
 
-      {report && (
-        <>
-          <header className="report-head">
-            <h2>{report.app_name} · {cadenceLabel} {report.period}</h2>
-            <span className="rh-range">{report.range.start} – {report.range.end}</span>
-            <span className="rh-meta">{t("Compared with", "对比")} {report.prev_period}</span>
-          </header>
-
-          <ReportHighlights report={report} />
-          {report.insights.length > 0 && (
-            <div className="alerts report-insights">
-              {report.insights.map((ins, i) => (
-                <div key={i} className={`alert ${INSIGHT_CLASS[ins.level] ?? "info"}`}>
-                  <span className="txt">{ins.text}</span>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="report-sections">
-            {report.sections.map((s) => <SectionCard key={s.title} sec={s} />)}
-          </div>
-
-          {report.trends.length > 0 && <section className="card">
-            <h2>{trendCount
-              ? t(`Trends · Last ${trendCount} ${weekly ? "weeks" : "months"}`, `趋势 · 近 ${trendCount} ${weekly ? "周" : "个月"}`)
-              : t("Trends", "趋势")}</h2>
-            <div className="trend-grid">
-              {report.trends.map((trend) => {
-                const values = trend.series.map((p) => p.value);
-                const hasData = values.some((v) => v !== null);
-                return (
-                  <div className="trend-cell" key={trend.key}>
-                    <span className="tc-label">{trend.label}</span>
-                    <span className="tc-value">{fmt(values[values.length - 1])}</span>
-                    {hasData
-                      ? <Sparkline values={values} />
-                      : <span className="tc-none">{t("No data", "暂无数据")}</span>}
-                    <span className="tc-range">
-                      {trend.series.length > 0 && <>{trend.series[0].period} → {trend.series[trend.series.length - 1].period}</>}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </section>}
-
-          <p className="report-foot">
-            {t("Generated", "生成于")} {new Date(report.generated_at).toLocaleString(locale)}
-            {isShare && t(" · This link opens only this report.", " · 此链接仅可查看这一期报告")}
-          </p>
-        </>
-      )}
+      {report && (sharing && !isShare
+        ? <SharePanel key={`${report.app}/${report.cadence}/${report.period}`} report={report}
+            preview={data => <ReportContents report={data} isShare />} />
+        : <ReportContents report={report} isShare={isShare} />)}
     </div>
   );
 }

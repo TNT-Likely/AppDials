@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { get, post, patch } from "../api";
+import { Select } from "../components/controls";
 import { LanguageSwitch, t } from "../i18n";
 import { collectorLabel, localField } from "../admin/fields";
 import { adminMessage } from "../admin/messages";
@@ -228,23 +229,20 @@ export function SetupPage() {
                 </div>
               ) : (
                 <form onSubmit={verifyConnection}>
-                  <label className="admin-field">
+                  <div className="admin-field">
                     <span className="af-label">{t("Platform", "平台")}</span>
-                    <select value={providerKey} disabled={busy} onChange={e => pickProvider(e.target.value)}>
-                      {setup?.providers.map(item => <option key={item.key} value={item.key}>{item.name}</option>)}
-                    </select>
-                  </label>
+                    <Select value={providerKey} disabled={busy} onChange={pickProvider} aria-label={t("Platform", "平台")}
+                      options={(setup?.providers ?? []).map(item => ({ value: item.key, label: item.name }))} />
+                  </div>
                   {!!connections.length && (
-                    <label className="admin-field">
+                    <div className="admin-field">
                       <span className="af-label">{t("Connection", "连接")}</span>
-                      <select value={connectionId} disabled={busy} onChange={e => {
+                      <Select value={connectionId} disabled={busy} aria-label={t("Connection", "连接")} onChange={id => {
                         resetConnection();
-                        setConnectionId(Number(e.target.value));
-                      }}>
-                        {connections.map(conn => <option key={conn.id} value={conn.id}>{conn.name}</option>)}
-                        <option value={0}>{t("Add a new connection", "添加新连接")}</option>
-                      </select>
-                    </label>
+                        setConnectionId(Number(id));
+                      }} options={[...connections.map(conn => ({ value: conn.id, label: conn.name })),
+                        { value: 0, label: t("Add a new connection", "添加新连接") }]} />
+                    </div>
                   )}
                   {!connectionId && <fieldset disabled={busy}>
                     <label className="admin-field">
@@ -269,14 +267,13 @@ export function SetupPage() {
             {canChangeConnection && <section className="card onboarding-step">
               <h2>{t("App access", "应用访问权限")}</h2>
               <form onSubmit={verifyApp}>
-                {!!discovered.length && <label className="admin-field">
+                {!!discovered.length && <div className="admin-field">
                   <span className="af-label">{t("Apps found on this account", "此账号下的应用")}</span>
-                  <select value={discovered.some(app => app.id === identifier) ? identifier : ""}
-                    disabled={busy} onChange={e => enterIdentifier(e.target.value)}>
-                    <option value="">{t("Choose an app or enter its ID", "选择应用或输入 ID")}</option>
-                    {discovered.map(app => <option value={app.id} key={app.id}>{app.name ?? app.bundle_id ?? app.id} · {app.id}</option>)}
-                  </select>
-                </label>}
+                  <Select value={discovered.some(app => app.id === identifier) ? identifier : ""}
+                    aria-label={t("Apps found on this account", "此账号下的应用")} disabled={busy} onChange={enterIdentifier}
+                    options={[{ value: "", label: t("Choose an app or enter its ID", "选择应用或输入 ID") },
+                      ...discovered.map(app => ({ value: app.id, label: `${app.name ?? app.bundle_id ?? app.id} · ${app.id}` }))]} />
+                </div>}
                 <label className="admin-field">
                   <span className="af-label">{localField(provider.target_field, provider.key).label}</span>
                   <input placeholder={providerKey === "github" ? "https://github.com/owner/repo" : provider.target_field.placeholder}
@@ -291,15 +288,12 @@ export function SetupPage() {
             {check && <section className="card onboarding-step">
               <h2>{t("Link to a dashboard", "关联应用看板")}</h2>
               <form onSubmit={bindApp}>
-                {!!setup?.apps.some(app => app.enabled) && <label className="admin-field">
+                {!!setup?.apps.some(app => app.enabled) && <div className="admin-field">
                   <span className="af-label">{t("App", "应用")}</span>
-                  <select value={appId} disabled={busy} onChange={e => setAppId(Number(e.target.value))}>
-                    <option value={0}>{t("Create an app", "新建应用")}</option>
-                    {setup.apps.filter(app => app.enabled).map(app => (
-                      <option key={app.id} value={app.id}>{app.name}</option>
-                    ))}
-                  </select>
-                </label>}
+                  <Select value={appId} disabled={busy} aria-label={t("App", "应用")} onChange={id => setAppId(Number(id))}
+                    options={[{ value: 0, label: t("Create an app", "新建应用") },
+                      ...setup.apps.filter(app => app.enabled).map(app => ({ value: app.id, label: app.name }))]} />
+                </div>}
                 {!appId && <div className="onboarding-pair">
                   <label className="admin-field">
                     <span className="af-label">{t("Display name", "显示名称")}</span>

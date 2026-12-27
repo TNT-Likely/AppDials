@@ -339,3 +339,35 @@ class BoardPayload(Base):
     board_key: Mapped[str] = mapped_column(Text, nullable=False)
     payload: Mapped[str] = mapped_column(Text, nullable=False)  # JSON
     built_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class ReportShare(Base):
+    """A single revocable, time-limited snapshot with both display languages."""
+
+    __tablename__ = "report_share"
+    __table_args__ = (Index("ix_report_share_expiry", "expires_at"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    app_id: Mapped[int] = mapped_column(ForeignKey("app.id", ondelete="CASCADE"), nullable=False)
+    subscription_id: Mapped[int | None] = mapped_column(ForeignKey("subscription.id", ondelete="CASCADE"))
+    cadence: Mapped[str] = mapped_column(Text, nullable=False)
+    period: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    snapshot: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class ReviewTriage(Base):
+    """Local decisions survive report replacement and dashboard rebuilds."""
+
+    __tablename__ = "review_triage"
+    app_id: Mapped[int] = mapped_column(ForeignKey("app.id", ondelete="CASCADE"), primary_key=True)
+    source: Mapped[str] = mapped_column(Text, primary_key=True)
+    external_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    review_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    done: Mapped[bool] = mapped_column(Boolean, default=False)
+    snoozed_until: Mapped[date | None] = mapped_column(Date)
+    tags: Mapped[str] = mapped_column(Text, default="[]")
+    fixed_in: Mapped[str] = mapped_column(Text, default="")
+    revision: Mapped[int] = mapped_column(Integer, default=0)

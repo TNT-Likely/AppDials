@@ -38,6 +38,29 @@ export interface DailyPoint {
   unknown_by_type?: Record<string, number> | null;
 }
 
+export interface PurchaseAmounts {
+  purchases: number;
+  sales_usd: number | null;
+  proceeds_usd: number | null;
+  refunds: number | null;
+  adjustment_sales_usd: number | null;
+  adjustment_proceeds_usd: number | null;
+  partial_refund_usd: number | null;
+}
+
+export interface ProductDay extends PurchaseAmounts {
+  date: string;
+  product_id: string;
+  name: string;
+}
+
+export type DownloadKind = "first" | "redownloads" | "updates" | "other";
+
+export type AcquisitionDay = { date: string } & Partial<Record<DownloadKind, {
+  regions: Record<string, number>;
+  sources?: Record<string, number>;
+}>>;
+
 export interface MonthlyPoint {
   month: string;
   value: number | null;
@@ -417,12 +440,19 @@ export interface Metrics {
   sources: NamedValue[];
   /** 仅统计通过其他 App 的链接进入商店的下载（App referrer）。 */
   referrers: { name: string; bundle: string; value: number }[];
+  acquisition: {
+    report: "downloads" | "sales";
+    days: AcquisitionDay[];
+  };
   purchases: {
+    daily: (PurchaseAmounts & { date: string; complete: boolean })[];
+    products: ProductDay[];
+    has_product_detail: boolean;
     lifetime_purchases: number;
-    lifetime_proceeds_usd: number;
+    lifetime_proceeds_usd: number | null;
     first_date: string | null;
     last_date: string | null;
-    items: { name: string; purchases: number; proceeds_usd: number }[];
+    items: { name: string; purchases: number; proceeds_usd: number | null }[];
     methods: { name: string; purchases: number }[];
   };
   /** Play 评分归因：各维度取值的累计均分。Google 不给评分数量 */

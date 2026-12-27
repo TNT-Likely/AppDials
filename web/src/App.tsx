@@ -1,16 +1,16 @@
 import { t, LanguageSwitch, SourceLink } from "./i18n";
-import { useEffect, useRef, useState, type ReactElement } from "react";
-import { HashRouter, Link, NavLink, Navigate, Route, Routes, useLocation, useSearchParams } from "react-router-dom";
+import { lazy, Suspense, useEffect, useReducer, useRef, useState, type ReactElement } from "react";
+import { Link, NavLink, Navigate, Route, Routes, useLocation, useSearchParams } from "react-router-dom";
 import { ApiError, get } from "./api";
-import { AuthProvider, LoginPage, useAuth } from "./auth";
-import { AppsContext, MetricsContext, loadBoard } from "./data";
+import { useAuth } from "./auth";
+import { AppsContext, MetricsContext, RefreshBoardContext, loadBoard } from "./data";
 import type { BoardApp, Metrics } from "./types";
 import type { SourceKey } from "./components/ui";
 import Overview, { OverviewPeriod } from "./boards/Overview";
 import { Icon } from "./components/Icon";
+import { ControlsProvider, Select } from "./components/controls";
 import Releases from "./boards/Releases";
 import Trends from "./boards/Trends";
-import Acquisition from "./boards/Acquisition";
 import Engagement from "./boards/Engagement";
 import Devices from "./boards/Devices";
 import Cohort from "./boards/Cohort";
@@ -23,16 +23,20 @@ import PlayStability from "./boards/PlayStability";
 import PlayRatings from "./boards/PlayRatings";
 import Community from "./boards/Community";
 import Health from "./boards/Health";
-import ConnectionsPage from "./admin/ConnectionsPage";
-import AppsPage from "./admin/AppsPage";
-import CollectorsPage from "./admin/CollectorsPage";
-import RunsPage from "./admin/RunsPage";
-import SubscriptionsPage from "./admin/SubscriptionsPage";
-import SystemPage from "./admin/SystemPage";
-import ReportsPage, { PublicReportShell, shareParamsFromHash } from "./reports/ReportsPage";
 import PortfolioPage, { PortfolioStatus } from "./portfolio/PortfolioPage";
 import type { Portfolio } from "./portfolio/types";
-import { DemoPage, FirstRun, SetupPage } from "./onboarding";
+import { FirstRun, SetupPage } from "./onboarding/SetupPage";
+
+const Acquisition = lazy(() => import("./boards/Acquisition"));
+const Revenue = lazy(() => import("./boards/Revenue"));
+const ConnectionsPage = lazy(() => import("./admin/ConnectionsPage"));
+const AppsPage = lazy(() => import("./admin/AppsPage"));
+const CollectorsPage = lazy(() => import("./admin/CollectorsPage"));
+const RunsPage = lazy(() => import("./admin/RunsPage"));
+const SubscriptionsPage = lazy(() => import("./admin/SubscriptionsPage"));
+const SystemPage = lazy(() => import("./admin/SystemPage"));
+const ReviewInbox = lazy(() => import("./portfolio/ReviewInbox"));
+const ReportsPage = lazy(() => import("./reports/ReportsPage"));
 
 interface BoardDef {
   path: string;
@@ -56,6 +60,7 @@ const GROUPS: GroupDef[] = [
     boards: [
       { path: "/trends", name: t("Trends", "趋势"), el: <Trends /> },
       { path: "/acquisition", name: t("Acquisition", "获客"), el: <Acquisition /> },
+      { path: "/revenue", name: t("Revenue", "收入分析"), el: <Revenue /> },
       { path: "/engagement", name: t("Engagement", "活跃留存"), el: <Engagement /> },
       { path: "/cohort", name: t("Cohorts", "留存 Cohort"), el: <Cohort /> },
       { path: "/devices", name: t("Devices", "设备版本"), el: <Devices /> },
@@ -105,10 +110,13 @@ function ThemeToggle() {
 }
 
 const PORTFOLIO = "/portfolio";
+const INBOX = "/inbox";
+const isGlobal = (path: string) => path === PORTFOLIO || path === INBOX;
 const mainLinks = [
   { path: PORTFOLIO, name: t("All apps", "全部应用"), icon: "apps" },
   { path: "/overview", name: t("Overview", "数据总览"), icon: "overview" },
   { path: "/releases", name: t("Releases", "版本复盘"), icon: "releases" },
+  { path: INBOX, name: t("Inbox", "收件箱"), icon: "inbox" },
   { path: "/reports", name: t("Reports", "周报月报"), icon: "reports" },
 ] as const;
 /** 「全部应用」要凑够两个应用才有东西可比；只有一个应用时不出现，该地址直接跳到总览。 */
@@ -166,7 +174,7 @@ function DashboardNav({ groups, app, link, home, sidebar, allApps }: {
       <Link to={home} className="brand"><span className="dial-mark" />AppDials</Link>
       <nav className="primary-nav" aria-label={t("Analytics", "运营看板")}>
         {primaryLinks(allApps).map(item => (
-          <NavLink to={item.path === PORTFOLIO ? item.path : link(item.path)} key={item.path}>
+          <NavLink to={isGlobal(item.path) ? item.path : link(item.path)} key={item.path}>
             <Icon name={item.icon} />{item.name}
           </NavLink>
         ))}
@@ -237,9 +245,10 @@ function DashboardNav({ groups, app, link, home, sidebar, allApps }: {
 function BoardData({ boardKey, app, children }: { boardKey: string; app: BoardApp; children: ReactElement }) {
   const [data, setData] = useState<Metrics | null>(null);
   const [error, setError] = useState<{ status?: number; message: string } | null>(null);
+  const [revision, refreshBoard] = useReducer(value => value + 1, 0);
 
   useEffect(() => {
-    setData(null);
+    // App or route changes remount BoardData. Keep controls mounted during a manual refresh.
     setError(null);
     let active = true;
     loadBoard(boardKey, app).then(value => {
@@ -250,7 +259,7 @@ function BoardData({ boardKey, app, children }: { boardKey: string; app: BoardAp
       else setError({ message: String(err) });
     });
     return () => { active = false; };
-  }, [app, boardKey]);
+  }, [app, boardKey, revision]);
 
   if (error?.status === 428) {
     return <FirstRun appKey={app.key} />;
@@ -266,7 +275,9 @@ function BoardData({ boardKey, app, children }: { boardKey: string; app: BoardAp
     );
   }
   if (!data) return <p className="empty">{t("Loading data…", "加载数据中…")}</p>;
-  return <MetricsContext value={data}>{children}</MetricsContext>;
+  return <RefreshBoardContext value={refreshBoard}>
+    <MetricsContext value={data}>{children}</MetricsContext>
+  </RefreshBoardContext>;
 }
 
 function DashboardShell() {
@@ -330,21 +341,20 @@ function DashboardShell() {
   const allApps = (apps?.length ?? 0) > 1;
   const primary = primaryLinks(allApps).find(item => item.path === location.pathname);
   const title = primary?.name ?? boards.find(b => b.path === location.pathname)?.name;
-  const portfolio = location.pathname === PORTFOLIO;
+  const globalPage = isGlobal(location.pathname);
   // 有多个应用时首页是「全部应用」
   const home = allApps ? PORTFOLIO : link("/overview");
-  const status = portfolio ? <PortfolioStatus data={portfolioStatus} /> : null;
+  const status = location.pathname === PORTFOLIO ? <PortfolioStatus data={portfolioStatus} /> : null;
   useEffect(() => {
     // The fallback route owns navigation until we have a valid board.
-    // 「全部应用」不属于任何一个应用，不补 ?app=。
-    if (portfolio || !appKey || !title) return;
+    if (globalPage || !appKey || !title) return;
     localStorage.setItem("appdials-app", appKey);
     if (params.get("app") !== appKey) {
       const next = new URLSearchParams(params);
       next.set("app", appKey);
       setParams(next, { replace: true });
     }
-  }, [appKey, title, portfolio, params, setParams]);
+  }, [appKey, title, globalPage, params, setParams]);
 
   const dateText = meta?.data_through_oldest && meta.data_through_oldest !== meta.data_through
     ? t(`${meta.data_through_oldest} – ${meta.data_through}`, `${meta.data_through_oldest} 至 ${meta.data_through}`) : meta?.data_through;
@@ -353,22 +363,20 @@ function DashboardShell() {
     <div className={`dashboard ${sidebar ? "side" : "horizontal"}`}>
       <DashboardNav groups={groups} app={app} link={link} home={home} sidebar={sidebar} allApps={allApps} />
       <div className="workspace-tools">
-        <div className={portfolio ? "workspace-title title-only" : "workspace-title"}>
-          {/* 「全部应用」不属于某个应用：不显示应用切换器，标题也不带应用名 */}
-          {!portfolio && (apps && apps.length > 1 ? (
-            <select aria-label={t("Select app", "选择应用")} className="app-picker" value={appKey}
-              onChange={event => {
+        <div className={globalPage ? "workspace-title title-only" : "workspace-title"}>
+          {!globalPage && (apps && apps.length > 1 ? (
+            <Select aria-label={t("Select app", "选择应用")} className="app-picker" value={appKey ?? ""}
+              options={apps.map(a => ({ value: a.key, label: a.name }))}
+              onChange={value => {
                 const q = new URLSearchParams(location.search);
-                q.set("app", event.target.value);
+                q.set("app", value);
                 q.delete("version");
                 q.delete("source");
                 q.delete("evidence");
                 q.delete("day");
                 q.delete("rt");
                 setParams(q);
-              }}>
-              {apps.map(a => <option key={a.key} value={a.key}>{a.name}</option>)}
-            </select>
+              }} />
           ) : <strong title={app?.name}>{app?.name}</strong>)}
           {sidebar && <h1>{group?.label && `${group.label} · `}{title}</h1>}
         </div>
@@ -380,7 +388,7 @@ function DashboardShell() {
         )}
       </div>
       <main className="workspace">
-        {portfolio && !sidebar && title && (
+        {globalPage && !sidebar && title && (
           <div className="board-title-row"><h1 className="board-title">{title}</h1>{status}</div>
         )}
         {!sidebar && !primary && title && <h1 className="board-title">{group?.label && `${group.label} · `}{title}</h1>}
@@ -390,6 +398,7 @@ function DashboardShell() {
         {app && apps && (
           <AppsContext value={apps}>
             <Routes>
+              <Route path={INBOX} element={<ReviewInbox />} />
               <Route path={PORTFOLIO} element={allApps
                 ? <PortfolioPage onStatus={setPortfolioStatus} />
                 : <Navigate to={link("/overview")} replace />} />
@@ -405,8 +414,7 @@ function DashboardShell() {
         )}
 
         <footer className="foot">
-          {/* 「数据截至」说的是某一个应用；全部应用页不指定应用，日期在表格的「数据」列里 */}
-          {dateText && !portfolio && <Link to={link("/health")}>{t("Data through", "各指标数据截至")} {dateText}</Link>}
+          {dateText && !globalPage && <Link to={link("/health")}>{t("Data through", "各指标数据截至")} {dateText}</Link>}
           <span>AppDials v{__APP_VERSION__}</span>
         </footer>
       </main>
@@ -455,35 +463,17 @@ function AdminShell() {
   );
 }
 
-function Gate() {
-  const { status } = useAuth();
-  const { search } = useLocation();
-  if (status === "checking") {
-    return (
-      <div className="wrap">
-        <p className="empty">{t("Checking session…", "检查登录状态…")}</p>
-      </div>
-    );
-  }
-  const share = shareParamsFromHash();
-  if (share) return <PublicReportShell key={search} share={share} />;
-  if (status === "out") return <LoginPage />;
-  return (
-    <Routes>
-      <Route path="/admin/*" element={<AdminShell />} />
-      <Route path="/setup" element={<SetupPage key={search} />} />
-      <Route path="/*" element={<DashboardShell />} />
-    </Routes>
-  );
-}
-
 export default function App() {
+  const { search } = useLocation();
   return (
-    <HashRouter>
-      <Routes>
-        <Route path="/demo/*" element={<DemoPage />} />
-        <Route path="/*" element={<AuthProvider><Gate /></AuthProvider>} />
-      </Routes>
-    </HashRouter>
+    <ControlsProvider>
+      <Suspense fallback={<p className="empty">{t("Loading…", "加载中…")}</p>}>
+        <Routes>
+          <Route path="/admin/*" element={<AdminShell />} />
+          <Route path="/setup" element={<SetupPage key={search} />} />
+          <Route path="/*" element={<DashboardShell />} />
+        </Routes>
+      </Suspense>
+    </ControlsProvider>
   );
 }

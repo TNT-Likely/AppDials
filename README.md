@@ -22,7 +22,7 @@ Save this as `compose.yml` and run `docker compose up -d` in the same folder. Th
 ```yaml
 services:
   appdials:
-    image: ghcr.io/tnt-likely/appdials:0.7.0
+    image: ghcr.io/tnt-likely/appdials:0.8.0
     ports:
       - "${APPDIALS_BIND:-127.0.0.1}:${APPDIALS_PORT:-8080}:8080"
     environment:
@@ -40,12 +40,12 @@ docker compose up -d
 docker compose logs appdials
 ```
 
-The same image is on Docker Hub as `sunxiao0721/appdials:0.7.0`. Use it in the `image` line when Docker Hub is easier to reach from your server. Each [release](https://github.com/TNT-Likely/AppDials/releases/latest) also attaches a `compose.yml` with that version pinned.
+The same image is on Docker Hub as `sunxiao0721/appdials:0.8.0`. Use it in the `image` line when Docker Hub is easier to reach from your server. Each [release](https://github.com/TNT-Likely/AppDials/releases/latest) also attaches a `compose.yml` with that version pinned.
 
 Without Compose:
 
 ```sh
-docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.7.0
+docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.8.0
 ```
 
 ### Deploy with one click
@@ -72,13 +72,25 @@ One app can link to multiple platforms. Create a connection for each platform, t
 
 The **Overview** compares the last 7, 30 or 90 days with the preceding period. Pick a metric, then select a bar to inspect the underlying days. Each feed has its own latest date. **Data health** shows which reports are late.
 
+## Track revenue and acquisition
+
+[![App Store sales and developer proceeds over 30 days, with purchases and refunds by product](docs/images/revenue.png)](docs/images/revenue.png)
+
+**App Store → Revenue** shows estimated sales and developer proceeds in USD from App Store Purchases. Choose 7, 30 or 90 days or set a custom range. Expand a product to see its daily net purchases, full refunds, partial refunds and other negative adjustments. Period changes appear when both windows have complete coverage.
+
+Use **App Store → Acquisition** to see which territories or sources drove a change. Switch between first-time downloads, redownloads and updates. Older installations can recover product and source details by replaying saved Apple Analytics reports in **Data health**.
+
 ## Review a release
 
 [![AppDials displaying an iOS rollout timeline and seven-day comparison with partial report coverage](docs/images/release-review.png)](docs/images/release-review.png)
 
 **Releases** compares 1, 3, 7, or 14 days at the same stage of a rollout. Confirm the start date, mark a campaign or store change on the timeline, and inspect the daily reports behind each metric. AppDials labels platform date estimates, overlapping releases, and missing data. Set optional checkpoint reminders under **Rollout date and reminders**.
 
-**Reports** creates weekly and monthly summaries. Share a signed link for one app and period, or schedule delivery through Telegram, Bark, Feishu, DingTalk, WeCom or a webhook. Anyone with a signed link can read that summary.
+## Share a weekly or monthly report
+
+In **Reports → Share report**, choose the sections and preview exactly what a reader will see. Revenue, ratings and referrals are hidden by default. Each link opens a read-only snapshot of one app and period, in English or Simplified Chinese. Anyone with the link can view it until it expires or you revoke it under **Active links**.
+
+Choose 1, 7, 30 or 90 days for a new link. Scheduled weekly links last 7 days and monthly links last 30 days. After upgrading to 0.8.0, older links have a 30-day grace period with reduced detail. You can change the window or disable all older links under **Active links**.
 
 ## All apps and the daily brief
 
@@ -88,7 +100,15 @@ The **Overview** compares the last 7, 30 or 90 days with the preceding period. P
 
 The table shows each app’s latest reported week. Sort by downloads or installs to compare apps on one platform over a shared week with complete reports. Ratings and stars use the latest available values. The table explains any exclusions.
 
+Open **Inbox** from the navigation or a low-rating alert to search App Store and Google Play reviews across apps. Filter by version, rating, language, reply status or tag. Add a fix version, bring a review back tomorrow or mark it done. AppDials saves these actions locally and tracks store replies separately.
+
 A **daily brief** sends the digest once a day to Telegram, Bark, Feishu, DingTalk, WeCom or a webhook, with a link to the page. Lines that are still there on later days say how long they have lasted. Set the time, the channel and whether quiet days stay silent under **Settings → Subscriptions**.
+
+## Fill gaps and export data
+
+Open **Data health → Repair history** to check an Apple sales account by month. Select up to 31 missing days. AppDials uses saved originals first and requests eligible missing reports from Apple. Sales reports cover the account, so a repair can refresh other apps on the same connection. **Settings → Run history** shows the outcome.
+
+In **Data health → Export data**, select an app and a date range to download daily metrics or App Store product rows as CSV or JSON. Missing values stay blank in CSV and `null` in JSON. Use a full backup to move the installation.
 
 ## Run it on your server
 

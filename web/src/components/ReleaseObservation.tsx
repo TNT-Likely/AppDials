@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { api, del, post, put } from "../api";
 import { changePercent, ComparisonChart, Delta } from "./ComparisonChart";
 import { Card } from "./ui";
+import { DateField, Select, useConfirm } from "./controls";
 import { fmt, round } from "../data";
 import { locale, t } from "../i18n";
 import type { Feedback, ReleaseWindow, Retrospective } from "../types";
@@ -120,9 +121,10 @@ function ObservationSettings({ data, selection, horizon, refresh }: {
     <summary>{t("Rollout date and reminders", "放量日期与提醒")}</summary>
     <form onSubmit={save} className="release-form">
       <div className="release-fields">
-        <label>{t("Confirmed date", "确认放量日")}
-          <input type="date" min="1900-01-01" max="9998-12-31" value={date} onChange={e => setDate(e.target.value)} />
-        </label>
+        <div className="release-field">{t("Confirmed date", "确认放量日")}
+          <DateField min="1900-01-01" max="9998-12-31" value={date} onChange={setDate}
+            aria-label={t("Confirmed date", "确认放量日")} />
+        </div>
         <label>{t("Time zone", "时区")}
           <input required placeholder="Asia/Shanghai" value={timezone} onChange={e => setZone(e.target.value)} />
         </label>
@@ -135,14 +137,12 @@ function ObservationSettings({ data, selection, horizon, refresh }: {
       <label>{t("Release notes", "复盘备注")}
         <textarea rows={2} maxLength={2000} value={note} onChange={e => setNote(e.target.value)} />
       </label>
-      <label>{t("Reminder channel", "提醒渠道")}
-        <select value={notification.channel_id ?? ""} onChange={e => setNotification({
-          ...notification, channel_id: e.target.value ? Number(e.target.value) : null,
-        })}>
-          <option value="">{t("Off", "关闭")}</option>
-          {data.channels.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </select>
-      </label>
+      <div className="release-field">{t("Reminder channel", "提醒渠道")}
+        <Select value={notification.channel_id ?? ""} aria-label={t("Reminder channel", "提醒渠道")}
+          onChange={id => setNotification({ ...notification, channel_id: id ? Number(id) : null })}
+          options={[{ value: "", label: t("Off", "关闭") },
+            ...data.channels.map(c => ({ value: c.id, label: c.name }))]} />
+      </div>
       {notification.channel_id !== null && <fieldset>
         <legend>{t("Checkpoint", "观察点")}</legend>
         <div className="release-options">
@@ -189,6 +189,10 @@ function EventTimeline({ data, selection, refresh, focus, readOnly }: {
   refresh: () => void;
   focus: (date: string) => void;
 }) {
+  const confirm = useConfirm();
+  const [date, setDate] = useState(data.date);
+  const [kind, setKind] = useState("campaign");
+  useEffect(() => { setDate(data.date); }, [data.date]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -199,10 +203,12 @@ function EventTimeline({ data, selection, refresh, focus, readOnly }: {
     setError("");
     try {
       await post("/api/releases/events", {
-        app: selection.app, source: selection.source, date: values.get("date"), kind: values.get("kind"),
+        app: selection.app, source: selection.source, date, kind,
         title: values.get("title"), note: values.get("note"),
       });
       form.reset();
+      setDate(data.date);
+      setKind("campaign");
       refresh();
     } catch (err) {
       setError(errorText(err));
@@ -211,7 +217,11 @@ function EventTimeline({ data, selection, refresh, focus, readOnly }: {
     }
   }
   async function remove(event: Event) {
-    if (!window.confirm(t(`Remove “${event.title}” from the timeline?`, `从时间轴删除「${event.title}」？`))) return;
+    if (!await confirm({
+      title: t("Remove event?", "删除事件？"),
+      message: t(`Remove “${event.title}” from the timeline?`, `从时间轴删除「${event.title}」？`),
+      action: t("Remove", "删除"),
+    })) return;
     setBusy(true);
     setError("");
     try {
@@ -245,11 +255,14 @@ function EventTimeline({ data, selection, refresh, focus, readOnly }: {
       <summary>{t("Add event", "添加事件")}</summary>
       <form className="release-form" onSubmit={submit}>
         <div className="release-fields">
-          <label>{t("Date", "日期")}<input name="date" type="date" min={data.days[0]?.date} max={data.days.at(-1)?.date}
-            defaultValue={data.date} required /></label>
-          <label>{t("Type", "类型")}<select name="kind" defaultValue="campaign">
-            {eventKinds.map(kind => <option key={kind} value={kind}>{kindName(kind)}</option>)}
-          </select></label>
+          <div className="release-field">{t("Date", "日期")}
+            <DateField aria-label={t("Date", "日期")} value={date} onChange={setDate}
+              min={data.days[0]?.date} max={data.days.at(-1)?.date} required />
+          </div>
+          <div className="release-field">{t("Type", "类型")}
+            <Select aria-label={t("Type", "类型")} value={kind} onChange={setKind}
+              options={eventKinds.map(value => ({ value, label: kindName(value) }))} />
+          </div>
         </div>
         <label>{t("Title", "标题")}<input name="title" required maxLength={120} /></label>
         <label>{t("Notes", "备注")}<textarea name="note" rows={2} maxLength={2000} /></label>

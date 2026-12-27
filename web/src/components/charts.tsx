@@ -112,6 +112,7 @@ export interface Marker {
 
 interface AreaChartProps {
   points: Point[];
+  label?: string;
   height?: number;
   color?: string;
   yFmt?: (n: number) => string;
@@ -129,6 +130,7 @@ interface AreaChartProps {
 
 export function AreaChart({
   points,
+  label,
   height = 210,
   color = "var(--series-1)",
   yFmt = fmt,
@@ -141,8 +143,11 @@ export function AreaChart({
   const svgRef = useRef<SVGSVGElement>(null);
   const [hover, setHover] = useState<{ i: number; left: number; top: number } | null>(null);
 
-  const allY = [...points, ...(overlay?.points ?? [])].flatMap((point) =>
-    point.y == null ? [] : [point.y]);
+  // Align the two series by date, including gaps and different start dates.
+  const overlayByDate = new Map(overlay?.points.map(point => [point.label ?? point.x, point.y]));
+  const values = points.map(point => point.y);
+  const secondary = overlay ? points.map(point => overlayByDate.get(point.label ?? point.x) ?? null) : [];
+  const allY = [...values, ...secondary].filter(value => value != null);
   if (!allY.length)
     return (
       <div className="chart" ref={wrapRef}>
@@ -151,7 +156,6 @@ export function AreaChart({
     );
 
   const H = height;
-  const pad = { t: 12, r: 14, b: 26, l: 46 };
   const dataMax = Math.max(...allY);
   const dataMin = Math.min(...allY);
   // 非零基时留出 15% 的余量，让曲线不贴边
@@ -164,6 +168,9 @@ export function AreaChart({
       ? Math.max(0, padded)
       : padded;
   const top = zeroBased ? niceTop(dataMax) : Math.ceil(dataMax + pad15);
+  const ticks = [0, 1, 2, 3, 4].map(i => min + ((top - min) * i) / 4);
+  const tickLabels = ticks.map(v => v === 0 ? "0" : yFmt(Math.round(v * 100) / 100));
+  const pad = { t: 12, r: 14, b: 26, l: Math.max(46, ...tickLabels.map(text => 8 + text.length * 7)) };
   const sx = (i: number) =>
     pad.l +
     (points.length === 1
@@ -171,21 +178,36 @@ export function AreaChart({
       : (i * (W - pad.l - pad.r)) / (points.length - 1));
   const sy = (v: number) =>
     H - pad.b - ((v - min) / (top - min)) * (H - pad.t - pad.b);
+  const baseline = sy(zeroBased ? 0 : min);
 
-  const segments: { from: number; to: number; path: string }[] = [];
-  points.forEach((point, i) => {
-    if (point.y == null) return;
-    const coordinates = `${sx(i)},${sy(point.y)}`;
-    const current = segments.at(-1);
-    if (current?.to === i - 1) {
-      current.path += `L${coordinates}`;
-      current.to = i;
-    } else {
-      segments.push({ from: i, to: i, path: `M${coordinates}` });
-    }
-  });
-  const step = points.length <= 12 ? 1 : Math.ceil(points.length / 6);
-  const ticks = [0, 1, 2, 3, 4].map((i) => min + ((top - min) * i) / 4);
+  function series(data: (number | null)[], stroke: string, shaded: boolean) {
+    const segments: { from: number; to: number; path: string }[] = [];
+    data.forEach((value, i) => {
+      if (value == null) return;
+      const coordinates = `${sx(i)},${sy(value)}`;
+      const current = segments.at(-1);
+      if (current?.to === i - 1) {
+        current.path += `L${coordinates}`;
+        current.to = i;
+      } else {
+        segments.push({ from: i, to: i, path: `M${coordinates}` });
+      }
+    });
+    return segments.map(({ from, to, path }) => from === to ? (
+      <circle key={from} cx={sx(from)} cy={sy(data[from]!)} r={3} fill={stroke} />
+    ) : (
+      <g key={from}>
+        {shaded && <path d={`${path}L${sx(to)},${baseline}L${sx(from)},${baseline}Z`} fill={stroke} opacity={0.12} />}
+        <path d={path} fill="none" stroke={stroke} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+      </g>
+    ));
+  }
+  // Space labels evenly, including both endpoints. A forced final tick can
+  // otherwise sit on top of the preceding date for custom-length periods.
+  const tickCount = Math.min(points.length, points.length <= 12 ? 12 : 7,
+    Math.max(2, 1 + Math.floor((W - pad.l - pad.r) / 58)));
+  const tickIndexes = Array.from({ length: tickCount }, (_, index) =>
+    Math.round(index * (points.length - 1) / Math.max(1, tickCount - 1)));
 
   const onMove = (ev: React.PointerEvent<SVGSVGElement>) => {
     const svg = svgRef.current;
@@ -204,8 +226,8 @@ export function AreaChart({
     const value = points[best].y;
     setHover({
       i: best,
-      left: Math.min(Math.max(sx(best) - 40, 0), Math.max(W - 150, 0)),
-      top: value == null ? pad.t : sy(value) - 42,
+      left: Math.min(Math.max(sx(best) - 40, 0), Math.max(W - (overlay && label ? 230 : 150), 0)),
+      top: value == null ? pad.t : Math.max(0, sy(value) - (overlay && label ? 86 : 42)),
     });
   };
 
@@ -232,10 +254,13 @@ export function AreaChart({
               fontSize={11}
               fontFamily="inherit"
             >
-              {i === 0 ? String(Math.round(v * 100) / 100) : yFmt(Math.round(v * 100) / 100)}
+              {tickLabels[i]}
             </text>
           </g>
         ))}
+        {zeroBased && min < 0 && (
+          <line x1={pad.l} x2={W - pad.r} y1={baseline} y2={baseline} stroke="var(--axis)" />
+        )}
 
         {/* 发版标注画在曲线下层，避免盖住数据 */}
         {markers.map((m) => {
@@ -266,50 +291,22 @@ export function AreaChart({
           );
         })}
 
-        {segments.map(({ from, to, path }) => (
-          <g key={from}>
-            <path d={`${path}L${sx(to)},${sy(min)}L${sx(from)},${sy(min)}Z`} fill={color} opacity={0.12} />
-            <path d={path} fill="none" stroke={color} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
-          </g>
+        {series(values, color, true)}
+        {overlay && series(secondary, overlay.color ?? "var(--series-2)", false)}
+
+        {tickIndexes.map(i => (
+          <text
+            key={`t${i}`}
+            x={sx(i)}
+            y={H - pad.b + 16}
+            textAnchor="middle"
+            fill="var(--ink-3)"
+            fontSize={11}
+            fontFamily="inherit"
+          >
+            {points[i].x}
+          </text>
         ))}
-
-        {overlay && overlay.points.length > 1 && (() => {
-          // 按 label 对齐到主序列的 x 位置，两条线长度不同也能叠准
-          const idx = new Map(points.map((p, i) => [p.label ?? p.x, i]));
-          const seg = overlay.points
-            .map((p) => ({ i: idx.get(p.label ?? p.x), y: p.y }))
-            .filter((s): s is { i: number; y: number | null } => s.i !== undefined)
-            .sort((a, b) => a.i - b.i);
-          if (seg.length < 2) return null;
-          const d = seg.map((s, k) => s.y == null ? "" :
-            `${k && seg[k - 1].y != null && seg[k - 1].i === s.i - 1 ? "L" : "M"}${sx(s.i)},${sy(s.y)}`).join("");
-          return (
-            <path
-              d={d}
-              fill="none"
-              stroke={overlay.color ?? "var(--series-2)"}
-              strokeWidth={2}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          );
-        })()}
-
-        {points.map((p, i) =>
-          i % step === 0 || i === points.length - 1 ? (
-            <text
-              key={`t${i}`}
-              x={sx(i)}
-              y={H - pad.b + 16}
-              textAnchor="middle"
-              fill="var(--ink-3)"
-              fontSize={11}
-              fontFamily="inherit"
-            >
-              {p.x}
-            </text>
-          ) : null,
-        )}
 
         {points.map((p, i) =>
           p.estimated && p.y != null ? (
@@ -325,13 +322,25 @@ export function AreaChart({
         )}
       </svg>
 
-      {active && hover && (
+      {active && hover && (overlay && label ? (
+        <div className="tip stack" style={{ opacity: 1, left: hover.left, top: hover.top }}>
+          <span className="k">{active.label ?? active.x}</span>
+          <span className="row">
+            <span className="swatch" style={{ background: color }} />
+            {label} <span className="v">{active.y != null ? yFmt(active.y) : "—"}</span>
+          </span>
+          <span className="row">
+            <span className="swatch" style={{ background: overlay.color ?? "var(--series-2)" }} />
+            {overlay.label} <span className="v">{secondary[hover.i] != null ? yFmt(secondary[hover.i]!) : "—"}</span>
+          </span>
+        </div>
+      ) : (
         <div className="tip" style={{ opacity: 1, left: hover.left, top: hover.top }}>
           <span className="k">{active.label || active.x}</span>{" "}
           <span className="v">{active.y == null ? t("No data", "无数据") : yFmt(active.y)}</span>
           {active.estimated && <span className="k">{t(" (estimate)", "（估读）")}</span>}
         </div>
-      )}
+      ))}
     </div>
   );
 }

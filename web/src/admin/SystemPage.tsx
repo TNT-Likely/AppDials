@@ -116,9 +116,9 @@ export default function SystemPage() {
           </label>
         </div>
         <div className="admin-actions" style={{ marginTop: 10 }}>
-          <label className="btn">
+          <label className="btn file-action">
             {t("Import backup…", "导入备份…")}
-            <input type="file" accept=".gz,.tar.gz" hidden
+            <input type="file" accept=".gz,.tar.gz"
                    onChange={(e) => {
                      const f = e.target.files?.[0];
                      if (f) doImport(f);

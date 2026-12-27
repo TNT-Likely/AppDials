@@ -84,10 +84,10 @@ def next_run(db, now: datetime | None = None) -> str | None:
         return None
     local = local_now(now)
     due = _due(settings(db), local)
-    if local < due:
-        target = due
-    elif settled(read(db, "brief_status", {}), local.date()):
+    if settled(read(db, "brief_status", {}), local.date()):
         target = due + timedelta(days=1)
+    elif local < due:
+        target = due
     else:
         target = local  # overdue: goes out on the next quarter-hour check
     return target.isoformat()

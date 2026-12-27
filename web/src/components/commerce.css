@@ -1,0 +1,90 @@
+/* Shared date controls and drill-down tables on the App Store boards. */
+.commerce-card { container: commerce / inline-size; }
+.commerce-toolbar, .commerce-period, .commerce-filters, .commerce-dates, .commerce-coverage {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.commerce-toolbar { justify-content: space-between; }
+.commerce-toolbar h2, .commerce-toolbar .legend { margin: 0; }
+.commerce-toolbar .legend { font-size: 12px; }
+.commerce-toolbar small, .commerce-coverage { color: var(--ink-3); font-size: 12px; }
+.commerce-toolbar .period-picker { background: var(--surface-sunk); }
+.commerce-period, .commerce-filters { max-width: 100%; gap: 8px; }
+.commerce-dates { gap: 5px; color: var(--ink-3); }
+.commerce-coverage { margin: 9px 0 18px; gap: 4px 18px; }
+.commerce-coverage b { color: var(--ink); font-weight: 600; }
+.commerce-coverage .incomplete { color: var(--warning); }
+.commerce-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px;
+  padding: 18px 0;
+  margin: 0 0 16px;
+  border-block: 1px solid var(--rule);
+}
+.commerce-metric { display: flex; flex-direction: column; gap: 4px; color: var(--ink-3); font-size: 13px; }
+.commerce-metric > span { flex-grow: 1; }
+.commerce-metric strong {
+  font-size: clamp(22px, 3.2cqi, 32px);
+  line-height: 1.2;
+  letter-spacing: -.035em;
+  font-weight: 580;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.commerce-metric small { font-size: 12px; }
+.commerce-card .data :is(th, td) { white-space: nowrap; padding-block: 10px; }
+.commerce-card .data th { z-index: 1; }
+.commerce-card .data tr:last-child > td { border-bottom: 0; }
+.commerce-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: none;
+  padding: 2px 0;
+  border: 0;
+  color: var(--ink);
+  text-align: left;
+  font-weight: 530;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: min(112px, 35cqi);
+  max-width: max(125px, 34cqi);
+}
+.commerce-row:hover, .commerce-row[aria-expanded="true"] { color: var(--accent); }
+.commerce-row svg { flex: none; color: var(--ink-3); transform: rotate(-90deg); }
+.commerce-row[aria-expanded="true"] svg { transform: none; }
+.commerce-row small { display: block; color: var(--ink-3); font-size: 11px; font-weight: 430; }
+.commerce-value {
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  width: min(100%, 210px);
+  align-items: center;
+  gap: 14px;
+}
+.commerce-bar { width: 100%; height: 6px; min-width: 58px; border-radius: 99px; background: var(--surface-sunk); }
+.commerce-bar i { display: block; height: 100%; border-radius: inherit; background: var(--series-1); }
+.commerce-bar i.negative { background: var(--series-2); }
+.commerce-total { font-weight: 630; }
+.commerce-card .data td.commerce-detail { padding: 0 12px 12px; background: var(--surface-sunk); }
+.commerce-detail .scroll-x { max-height: 270px; border-radius: 10px; background: var(--surface); }
+.commerce-detail table.data { margin-top: 0; }
+.commerce-detail .tbl-toggle { margin: 9px 0; }
+@container commerce (max-width: 680px) {
+  .commerce-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .commerce-value { display: inline-block; width: auto; }
+  .commerce-bar { display: none; }
+  .commerce-toolbar small { width: 100%; }
+}
+@container commerce (max-width: 360px) {
+  .commerce-dates { width: 100%; justify-content: space-between; gap: 1px; }
+  .commerce-dates .ui-date-group { padding-inline: 4px 1px; gap: 1px; font-size: 12px; }
+  .commerce-dates .ui-picker-button { width: 25px; }
+  .commerce-dates .ui-segment { padding: 0; }
+  .commerce-toolbar .period-picker button { padding-inline: 9px; }
+  .commerce-metric { font-size: 12px; }
+  .commerce-metric small { font-size: 11px; }
+  .commerce-coverage { margin-bottom: 14px; }
+}

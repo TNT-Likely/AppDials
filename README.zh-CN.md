@@ -22,7 +22,7 @@
 ```yaml
 services:
   appdials:
-    image: ghcr.io/tnt-likely/appdials:0.7.0
+    image: ghcr.io/tnt-likely/appdials:0.8.0
     ports:
       - "${APPDIALS_BIND:-127.0.0.1}:${APPDIALS_PORT:-8080}:8080"
     environment:
@@ -40,12 +40,12 @@ docker compose up -d
 docker compose logs appdials
 ```
 
-同一个镜像也发布在 Docker Hub：`sunxiao0721/appdials:0.7.0`。服务器访问 Docker Hub 更方便时，把 `image` 一行换成它即可。每个[版本](https://github.com/TNT-Likely/AppDials/releases/latest)的发布页也会附带固定版本的 `compose.yml`。
+同一个镜像也发布在 Docker Hub：`sunxiao0721/appdials:0.8.0`。服务器访问 Docker Hub 更方便时，把 `image` 一行换成它即可。每个[版本](https://github.com/TNT-Likely/AppDials/releases/latest)的发布页也会附带固定版本的 `compose.yml`。
 
 不用 Compose 时：
 
 ```sh
-docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.7.0
+docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.8.0
 ```
 
 ### 一键部署
@@ -72,13 +72,25 @@ docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appd
 
 「数据总览」支持最近 7、30、90 天与上一周期对比。点指标卡切换趋势，点柱子查看逐日明细。每项指标按自身最新的数据日期计算，「数据健康」会标出更新延迟的报告。
 
-## 版本复盘与报告
+## 收入与获客分析
+
+[![App Store 近 30 天销售额、开发者收益及各商品的购买和退款明细](docs/images/revenue-zh.png)](docs/images/revenue-zh.png)
+
+「App Store → 收入分析」展示 Apple 购买报表中的销售额与开发者收益，金额为美元估算值。可选择近 7、30、90 天或自定义区间。展开商品可查看每天的净购买笔数、全额退款、部分退款和其他负调整。两个周期的报表都齐全后显示环比变化。
+
+在「App Store → 获客」里，可以分别查看首次下载、重新下载和更新，按地区或来源追查变化。旧版用户可以在「数据健康」中离线重算已保存的 Apple Analytics 原件，补齐商品与获客明细。
+
+## 版本复盘
 
 [![iOS 放量时间轴及带数据覆盖标记的七天对照](docs/images/release-review.png)](docs/images/release-review.png)
 
 「版本复盘」可比较发版前后 1、3、7 或 14 天。确认放量日期，标注同期推广或商店改动，并查看每项变化对应的逐日数据。页面会标明平台估计日期、版本重叠和数据缺口。在「放量日期与提醒」中可订阅各观察点。
 
-「周报月报」可生成单个应用、单个周期的签名分享链接。拿到链接的人可以免登录查看该期汇总。也可以通过 Telegram、Bark、飞书、钉钉、企业微信或 Webhook 定时接收报告。
+## 分享周报和月报
+
+在「周报月报 → 分享报告」里勾选要展示的内容，预览收件人实际看到的报告。收入、评分和引荐来源默认隐藏。每个链接对应一款应用、一个周期的只读快照，支持中英文切换。持有链接的人可以免登录查看，直到链接过期或你在「有效链接」中撤销它。
+
+手动创建的链接可选 1、7、30 或 90 天。订阅推送中的周报链接有效期为 7 天，月报为 30 天。升级至 0.8.0 后，旧链接默认保留 30 天的精简汇总访问权限，可在「有效链接」中调整期限或立即停用全部旧链接。
 
 ## 全部应用与每日简报
 
@@ -88,7 +100,15 @@ docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appd
 
 表格默认显示各应用最近一周的数据。按下载或安装排序时，系统选择同一平台上所有参排应用都有完整数据的一周。评分和 Star 使用最近一次采集的数值。未参与排名的应用会单列原因。
 
+从导航或低分提醒进入「收件箱」，可以跨应用搜索 App Store 和 Google Play 评论，按版本、星级、语言、回复状态或标签筛选。可记录修复版本、留到明天处理或标记已处理。操作保存在本地，商店回复状态随评论单独同步。
+
 「每日简报」每天把这份摘要推送一次到 Telegram、Bark、飞书、钉钉、企业微信或 Webhook，并附上页面链接。之后几天仍然存在的事项会标注已经持续的天数。发送时间、渠道，以及没有事项时是否保持安静，都在「管理 → 订阅推送」里设置。
+
+## 历史补采与数据导出
+
+在「数据健康 → 历史补采」按月检查 Apple 账号的销售日报，一次可选最多 31 个缺报日期。系统优先恢复本地原件，再向 Apple 请求仍可下载的缺报。销售日报按账号提供，补采会同步更新同一连接下受影响的应用。可在「管理 → 执行记录」查看结果。
+
+在「数据健康 → 导出数据」中选择应用和日期范围，下载 CSV 或 JSON 格式的每日指标、App Store 商品明细。缺失值在 CSV 中留空，在 JSON 中为 `null`。迁移整个实例时请使用完整备份。
 
 ## 部署配置
 

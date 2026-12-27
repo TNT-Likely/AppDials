@@ -500,6 +500,15 @@ def test_purchase_report_compares_only_complete_periods(db, report_app):
     assert complete["Developer proceeds"]["delta_abs"] == -6
     assert complete["Proceeds through this period"]["value"] == 22
 
+    # A delivered row can be missing its currency column. Keep purchases usable
+    # without treating the absent proceeds as a zero in reports or shared snapshots.
+    payload["purchases_daily"][-1]["proceeds_usd"] = None
+    missing = report_rows(days)
+    assert missing["Purchases"]["value"] == 5
+    assert missing["Developer proceeds"]["value"] is None
+    assert missing["Developer proceeds"]["delta_abs"] is None
+    assert missing["Proceeds through this period"]["value"] is None
+
 
 def test_report_api_dual_auth(db, report_app):
     from fastapi.testclient import TestClient
@@ -539,6 +548,133 @@ def test_report_api_dual_auth(db, report_app):
     # 周期格式不合法 → 400 而不是 500
     assert client.get("/api/reports/weekly/garbage?app=TestReport").status_code == 400
     assert client.get("/api/reports/daily/2026-W31?app=TestReport").status_code == 400
+
+
+def _share_token(url):
+    from urllib.parse import parse_qs, urlsplit
+
+    return parse_qs(urlsplit(url).fragment.split("?", 1)[1])["rt"][0]
+
+
+def test_controlled_report_snapshot_and_revocation(db, report_app):
+    from datetime import timedelta
+
+    from fastapi.testclient import TestClient
+
+    from src.main import app as api
+    from src.models import ReportShare, Series, utcnow
+
+    owner, guest = TestClient(api), TestClient(api)
+    path = "/api/reports/weekly/2026-W31?app=TestReport"
+    shares = "/api/reports/shares"
+    selection = {"app": report_app.key, "cadence": "weekly", "period": "2026-W31",
+                 "sections": ["ios_downloads"], "include_trends": True}
+    assert guest.get(shares + "?app=TestReport").status_code == 401
+    assert guest.post(shares + "/preview", json=selection).status_code == 401
+    assert guest.post(shares, json=selection).status_code == 401
+    assert owner.post("/api/auth/login", json={"password": "test-password-123"}).status_code == 200
+    full = owner.get(path + "&legacy=false").json()
+    assert not {"share_url", "share_token"}.intersection(full)
+    defaults = {field["key"] for field in full["share_fields"] if field["selected"]}
+    assert "ios_downloads" in defaults
+    assert not defaults.intersection({"ios_purchases", "ios_ratings", "play_store", "ios_referrals"})
+    for bad in ({"sections": []}, {"sections": ["daily"]}, {"days": 0}, {"days": 91}, {"unknown": True}):
+        assert owner.post(shares, json={**selection, **bad}).status_code == 422
+    result = owner.post(shares + "/preview?lang=en", json=selection).json()
+    preview = result["report"]
+    assert [s["key"] for s in preview["sections"]] == ["ios_downloads"]
+    assert [trend["key"] for trend in preview["trends"]] == ["downloads"]
+    assert not {"share_url", "share_token", "daily", "share_fields"}.intersection(preview)
+    assert preview["insights"] == []
+    request = {**selection, "name": "Internal recipient", "preview_revision": result["revision"]}
+    first = owner.post(shares + "?lang=en", json=request).json()
+    second = owner.post(shares, json={**selection, "sections": ["ios_purchases"], "days": 1}).json()
+    token = _share_token(first["url"])
+    other = _share_token(second["url"])
+    assert first["id"] != second["id"] and token != other
+    assert len(owner.get(shares + "?app=TestReport").json()["links"]) == 2
+    assert guest.get(path + "&rt=" + first["id"]).status_code == 401
+    assert guest.get(path + "&rt=错").status_code == 401
+    assert guest.get(path.replace("W31", "W30") + "&rt=" + token).status_code == 401
+    assert guest.get(path.replace("TestReport", "Other") + "&rt=" + token).status_code == 401
+    # A signed-in visitor following the same link must see the same cropped snapshot.
+    shared = owner.get(path + "&lang=en", headers={"X-Report-Token": token})
+    assert "no-store" in shared.headers["Cache-Control"]
+    assert {k: v for k, v in shared.json().items() if k != "generated_at"} == {
+        k: v for k, v in preview.items() if k != "generated_at"}
+    assert "Internal recipient" not in shared.text
+    assert guest.get(path + "&rt=" + token).json()["sections"][0]["rows"][0]["label"] == "首次下载"
+    sales = db.query(Series).filter_by(key="apple:rpt:sales_daily").one()
+    sales.payload = "{}"
+    db.commit()
+    assert owner.post(shares + "?lang=en", json=request).status_code == 409
+    assert guest.get(path + "&lang=en&rt=" + token).json() == shared.json()
+    delete_path = f"{shares}/{first['id']}"
+    assert guest.delete(delete_path).status_code == 401
+    assert owner.delete(delete_path).status_code == owner.delete(delete_path).status_code == 200
+    assert owner.get(path + "&rt=" + token).status_code == 401
+    assert guest.get(path + "&rt=" + other).json()["sections"][0]["key"] == "ios_purchases"
+    db.get(ReportShare, second["id"]).expires_at = utcnow() - timedelta(seconds=1)
+    db.commit()
+    assert guest.get(path + "&rt=" + other).status_code == 401
+    assert owner.get(shares + "?app=TestReport").json()["links"] == []
+
+
+def test_legacy_window_and_subscription_links(db, report_app, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from src.main import app as api
+    from src.models import NotifyChannel, ReportShare, Setting, Subscription
+    from src.security import report_token
+    from src.services import report_sender, report_shares
+
+    owner, guest = TestClient(api), TestClient(api)
+    owner.post("/api/auth/login", json={"password": "test-password-123"})
+    path = "/api/reports/weekly/2026-W31?app=TestReport"
+    legacy = path + "&rt=" + report_token("TestReport", "weekly", "2026-W31")
+    config = db.get(Setting, report_shares.LEGACY_UNTIL)
+    previous = config.value
+    channel = NotifyChannel(name="Lab", type="webhook")
+    db.add(channel)
+    db.flush()
+    sub = Subscription(app_id=report_app.id, cadence="weekly", channel_id=channel.id)
+    db.add(sub)
+    db.commit()
+    sent = []
+    monkeypatch.setattr(report_sender.report, "_today_local", lambda: date(2026, 8, 3))
+    monkeypatch.setattr(report_sender, "public_url", lambda db: "https://reports.example")
+    monkeypatch.setattr(report_sender.notify, "send", lambda *args: sent.append(args[-1]))
+    endpoint = "/api/reports/shares/legacy"
+    try:
+        assert guest.put(endpoint, json={"days": 0}).status_code == 401
+        assert owner.put(endpoint, json={"days": 0}).json()["legacy_until"] is None
+        assert guest.get(legacy).status_code == 401
+        report_sender.send_subscription(sub.id)
+        assert sent[0].startswith("https://reports.example/#/reports?")
+        link = path + "&rt=" + _share_token(sent[0])
+        public = guest.get(link).json()
+        assert {s["key"] for s in public["sections"]} == report_shares.DEFAULT_SECTIONS
+        assert not public["insights"] and "daily" not in public
+        record = db.query(ReportShare).filter_by(subscription_id=sub.id).one()
+        assert (record.expires_at - record.created_at).days == 7
+        assert owner.put(endpoint, json={"days": 7}).json()["legacy_until"]
+        assert guest.get(legacy).status_code == 200
+        assert owner.delete(f"/api/reports/shares/{record.id}").status_code == 200
+        assert guest.get(link).status_code == 401
+
+        def fail(*args):
+            raise RuntimeError("Delivery failed.")
+
+        monkeypatch.setattr(report_sender.notify, "send", fail)
+        report_sender.send_subscription(sub.id)
+        db.refresh(sub)
+        assert sub.last_status == "failed"
+        assert not db.query(ReportShare).filter_by(subscription_id=sub.id).count()
+    finally:
+        db.refresh(config)
+        config.value = previous
+        db.delete(channel)
+        db.commit()
 
 
 def test_delayed_sales_suppresses_only_incomplete_metrics(db, report_app):

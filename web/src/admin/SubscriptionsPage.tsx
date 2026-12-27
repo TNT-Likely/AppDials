@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { del, get, patch, post, put } from "../api";
+import { Select, useConfirm } from "../components/controls";
 import { t } from "../i18n";
 import { channelLabel } from "./fields";
 import { adminMessage } from "./messages";
@@ -21,6 +22,7 @@ function defaultSchedule(cadence: string) {
 }
 
 export default function SubscriptionsPage() {
+  const confirm = useConfirm();
   const [types, setTypes] = useState<ChannelType[]>([]);
   const [channels, setChannels] = useState<ChannelRow[]>([]);
   const [subs, setSubs] = useState<SubscriptionRow[]>([]);
@@ -93,13 +95,17 @@ export default function SubscriptionsPage() {
       .finally(() => setTesting(null));
   };
 
-  const removeChannel = (ch: ChannelRow) => {
+  const removeChannel = async (ch: ChannelRow) => {
     const count = ch.subscription_count;
     const extra = count ? t(
       ` This also deletes ${count} ${count === 1 ? "subscription" : "subscriptions"}.`,
       `其下 ${count} 条订阅会一并删除。`,
     ) : "";
-    if (!window.confirm(t(`Delete “${ch.name}”?`, `删除渠道「${ch.name}」？`) + extra)) return;
+    if (!await confirm({
+      title: t(`Delete “${ch.name}”?`, `删除渠道「${ch.name}」？`),
+      message: t("Notifications to this channel will stop.", "发往此渠道的通知将停止。") + extra,
+      action: t("Delete channel", "删除渠道"),
+    })) return;
     run(show, async () => { await del(`/api/notify/channels/${ch.id}`); await reload(); }, t("Deleted", "已删除"));
   };
 
@@ -129,9 +135,13 @@ export default function SubscriptionsPage() {
     await reload();
   }, t("Schedule updated", "发送时间已更新"));
 
-  const removeSub = (s: SubscriptionRow) => {
+  const removeSub = async (s: SubscriptionRow) => {
     const label = `${s.app_name} ${CADENCE_LABEL[s.cadence]} → ${s.channel_name}`;
-    if (!window.confirm(t(`Delete the subscription “${label}”?`, `删除「${label}」的订阅？`))) return;
+    if (!await confirm({
+      title: t("Delete subscription?", "删除订阅？"),
+      message: t(`Stop sending “${label}” and revoke its shared links.`, `停止发送「${label}」，同时撤销此订阅的分享链接。`),
+      action: t("Delete subscription", "删除订阅"),
+    })) return;
     run(show, async () => { await del(`/api/notify/subscriptions/${s.id}`); await reload(); }, t("Deleted", "已删除"));
   };
 
@@ -163,11 +173,8 @@ export default function SubscriptionsPage() {
         title={t("Notification channels", "通知渠道")}
         actions={
           <span className="admin-actions">
-            <select value={newType} onChange={(e) => setNewType(e.target.value)}>
-              {types.map((type) => (
-                <option key={type.key} value={type.key}>{channelLabel(type.key, type.name)}</option>
-              ))}
-            </select>
+            <Select value={newType} onChange={setNewType} aria-label={t("Channel type", "渠道类型")}
+              options={types.map(type => ({ value: type.key, label: channelLabel(type.key, type.name) }))} />
             <button className="btn" onClick={startCreate}>{t("＋ Add", "＋ 添加")}</button>
           </span>
         }
@@ -235,20 +242,16 @@ export default function SubscriptionsPage() {
           )}
         </p>
         <div className="admin-inline-form">
-          <select value={subChannel} onChange={(e) => setSubChannel(e.target.value ? Number(e.target.value) : "")}>
-            <option value="">{t("Select a channel…", "选择渠道…")}</option>
-            {channels.filter((c) => c.enabled).map((c) => (
-              <option key={c.id} value={c.id}>{c.name}</option>
-            ))}
-          </select>
-          <select value={subApp} onChange={(e) => setSubApp(e.target.value ? Number(e.target.value) : "")}>
-            <option value="">{t("Select an app…", "选择 App…")}</option>
-            {apps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-          </select>
-          <select value={subCadence} onChange={(e) => setSubCadence(e.target.value)}>
-            <option value="weekly">{CADENCE_LABEL.weekly}</option>
-            <option value="monthly">{CADENCE_LABEL.monthly}</option>
-          </select>
+          <Select value={subChannel} onChange={id => setSubChannel(id ? Number(id) : "")}
+            aria-label={t("Subscription channel", "订阅渠道")}
+            options={[{ value: "", label: t("Select a channel…", "选择渠道…") },
+              ...channels.filter(c => c.enabled).map(c => ({ value: c.id, label: c.name }))]} />
+          <Select value={subApp} onChange={id => setSubApp(id ? Number(id) : "")}
+            aria-label={t("Subscription app", "订阅应用")}
+            options={[{ value: "", label: t("Select an app…", "选择应用…") },
+              ...apps.map(a => ({ value: a.id, label: a.name }))]} />
+          <Select value={subCadence} onChange={setSubCadence} aria-label={t("Frequency", "频率")}
+            options={Object.entries(CADENCE_LABEL).map(([value, label]) => ({ value, label }))} />
           <input
             value={subCron}
             onChange={(e) => setSubCron(e.target.value)}
@@ -313,8 +316,8 @@ export default function SubscriptionsPage() {
           />
           <span className="af-help">
             {t(
-              "Enter an AppDials URL that recipients can open. Each signed link grants access to one report without signing in. Leave blank to omit links.",
-              "填写收件人可以打开的 AppDials 地址。每个签名链接仅允许免登录查看当期报告。留空则消息不带链接。",
+              "Enter a URL recipients can open. Weekly links expire after 7 days, monthly links after 30. Revoke links under Reports. Leave blank to omit links.",
+              "填写收件人可以打开的 AppDials 地址。周报链接 7 天到期，月报链接 30 天到期，可在周报月报中撤销。留空则消息不带链接。",
             )}
           </span>
         </label>

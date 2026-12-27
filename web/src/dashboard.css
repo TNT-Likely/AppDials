@@ -148,6 +148,7 @@ a.source-link:hover, .language-switch:hover { color: var(--accent); }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .workspace-title .app-picker { max-width: min(210px, 60%); font-weight: 600; }
+.app-picker .ui-field { border-color: transparent; border-radius: 99px; box-shadow: var(--shadow); font-weight: 620; }
 .period-picker { gap: 1px; background: var(--surface); width: max-content; padding: 4px; border-radius: 99px; }
 .period-picker button {
   color: var(--ink-3);
@@ -472,13 +473,16 @@ button.grain {
   .workspace-title strong { font-size: 19px; }
   .workspace-title h1 { font-size: 12px; padding-left: 9px; }
 }
-@media (max-width: 790px) {
+@media (max-width: 860px) {
   .horizontal { grid-template-columns: minmax(0, 1fr) auto auto; }
   .horizontal .primary-nav { grid-row: 2; grid-column: 1 / -1; width: 100%; }
-  .horizontal .primary-nav a { flex: 1; font-size: 13px; }
+  .horizontal .primary-nav a { flex: auto; font-size: 13px; padding-inline: 6px; }
   .horizontal .workspace-tools { grid-area: 1 / 2; }
   .horizontal .more-nav { grid-area: 1 / 3; }
-  .horizontal .workspace-title:not(:has(strong)) { max-width: 23vw; }
+  .horizontal .workspace-title:not(:has(strong)) { max-width: min(43vw, 200px); }
+  .horizontal .workspace-tools:has(.period-picker) .workspace-title { max-width: min(30vw, 145px); }
+  .horizontal .app-picker { width: auto; }
+  .horizontal .app-picker .ui-field { min-height: 33px; padding: 5px 8px; gap: 4px; font-size: 12px; }
 }
 @media (max-width: 620px) {
   :root { --inset: 14px; --radius: 16px; }
@@ -489,14 +493,14 @@ button.grain {
   .more-nav > .icon-btn { width: 33px; height: 33px; }
   .horizontal .brand { font-size: 16px; gap: 5px; }
   .brand .dial-mark { width: 21px; height: 21px; }
-  .horizontal:has(.app-picker) .brand { font-size: 0; }
+  .horizontal:has(.app-picker):has(.workspace-tools .period-picker) .brand { font-size: 0; gap: 0; }
 }
 @media (max-width: 370px) {
   .horizontal { column-gap: 5px; }
   .horizontal .brand { font-size: 14px; gap: 4px; }
   .brand .dial-mark { width: 19px; height: 19px; }
   .period-picker button { padding-inline: 7px; }
-  .horizontal .primary-nav a { font-size: 12px; padding: 6px; }
+  .horizontal .primary-nav a { font-size: 12px; padding: 6px 3px; }
 }
 
 :lang(en) .feed-dates { margin-inline: 10px; font-size: 12px; }

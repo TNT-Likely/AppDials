@@ -2,28 +2,41 @@
 
 English · [简体中文](roadmap.zh-CN.md) · [Project overview](../README.md)
 
-**Proposal · December 27, 2026**
-
-Baseline [0.4.0 · 81ddc41](https://github.com/TNT-Likely/AppDials/tree/81ddc414e3764f83662df3265dae656954224068). Versions and effort estimates indicate the proposed order. No dates are committed. The [issue tracker](https://github.com/TNT-Likely/AppDials/issues) provided too little evidence to prioritize later features by demand.
+**Updated December 27, 2026 · AppDials 0.8.0**
 
 ## What should a developer be able to decide?
 
-**After shipping an update, what changed, what evidence can I trust, and what should I investigate next?** AppDials should answer that question on the developer’s own server, using store reports and GitHub snapshots without an in-app SDK.
+**After shipping an update, what changed, what evidence can I trust, and what should I investigate next?** AppDials brings store reports and GitHub snapshots together on the developer’s server, without an in-app SDK.
 
-The current product has 11 collectors and 16 dashboards across three platforms. Developers can already read what needs attention across all apps, compare apps, review seven days on either side of a release, schedule reports, receive alerts and a daily brief, and verify backups. Keep single-app navigation simple, support English and Simplified Chinese on desktop and mobile, and build on the existing dashboards.
+| Version | Outcome |
+| --- | --- |
+| 0.6.0 | Try the demo, connect an app, track a rollout and inspect the evidence |
+| 0.7.0 | Compare apps over a common week and receive a daily brief |
+| 0.8.0 | Investigate revenue and acquisition, triage reviews, repair missing data, export rows and control report access |
+| 0.9.x · Candidate | Tune alerts by app and extend coverage using verified store samples |
+| 1.0 · Candidate | Verify upgrades, recovery and sustained operation across both supported architectures |
 
-| Proposed milestone | Outcome | Estimated effort |
-| --- | --- | --- |
-| 0.4.1 · P0 | Trust collection results and purchase comparisons | 3–5 days |
-| 0.4.2 · P0 | Trust release dates, review counts and app selection | 3–5 days |
-| 0.5.0 · P1 | Try a working example, then connect a real app | 5–8 days |
-| 0.6.0 · P1 | Follow a rollout and investigate changes | 8–12 days |
-| 0.7.0 · P1 | See what needs attention across all apps | Done |
-| 0.7.x · Candidate | Triage reviews and control alerts | Validate demand |
-| 0.8.x · Candidate | Explain purchase and acquisition changes | Validate source data |
-| 0.9.x → 1.0 · Candidate | Repair, upgrade, restore and share with confidence | Scope after recovery trials |
+## 0.8.0 · Revenue, reviews and data management
 
-One developer familiar with the codebase would need roughly **11–18 working days through 0.5.0** or **19–30 through 0.6.0**. Estimates include implementation, regression tests, localization and deployment checks. Platform processing, permissions and external pilots add calendar time.
+- **Revenue and acquisition.** Compare equal windows of App Store sales and proceeds. Drill down to product, refund and adjustment rows, or inspect a change in downloads by territory or source. Show incomplete periods explicitly. [Commerce tests](../tests/providers/test_commerce.py)
+- **Review inbox.** Follow a low-rating alert, search both stores, tag a review, record its fix version or bring it back tomorrow. Local status and store replies have separate histories. [Inbox tests](../tests/api/test_inbox.py)
+- **Repair and export.** Select gaps in Apple sales reports by month, prefer local originals and replay saved Analytics reports offline. Export daily metrics or product rows for one app and period as CSV or JSON. [Data management tests](../tests/api/test_data_tools.py)
+- **Controlled sharing.** Preview selected sections and share a bilingual, expiring snapshot. Revoke one link at a time. Existing links have an adjustable 30-day transition. [Report tests](../tests/services/test_report.py)
+- **Interface.** Use the same keyboard-accessible selectors, date and time fields, number inputs and confirmation dialogs throughout the dashboard, onboarding and settings. [Shared controls](../web/src/components/controls.tsx)
+
+## Next candidates
+
+**0.9.x · Alert controls.** Evaluate per-app thresholds, minimum volumes, quiet hours, routing and acknowledgments. Test repeated failures and recovery across several apps. Trial redacted issue drafts from reviews and release images with hidden totals.
+
+**0.9.x · Additional store data.** Reconcile Play sales and earnings using sanitized samples, preserving original currencies, refunds and fees. Check the App Crashes report against real data before setting iOS alert thresholds. Subscription analytics depend on reliable lifecycle events.
+
+**1.0 · Recovery and reliability.** Automate browser checks and upgrade trials for both architectures. Restore a database, original reports and a separately held key into an empty instance and reconcile the results. Verify rollback with a copy of a 0.4.0 volume. Exercise outages, restarts, delayed reports, partial updates and failed backups in a 30-day pilot.
+
+Prioritize the next milestone using voluntary feedback. Observe five first-time installations, then follow three developers through two releases each. Record which actions require help, which data they reconcile manually and which features they return to.
+
+## Earlier design notes
+
+The following sections preserve the original regression scenarios and design targets, starting from [0.4.0](https://github.com/TNT-Likely/AppDials/tree/81ddc414e3764f83662df3265dae656954224068). The work originally planned for 0.4.x and 0.5.0 was grouped into the 0.6.0 milestone.
 
 ## 0.4.x · Close known reporting gaps
 
@@ -86,24 +99,3 @@ Test a single launch, two patches in 48 hours, a promotion and a delayed report.
 4. **One push a day.** [brief_sender.py](../src/services/brief_sender.py) sends the digest once the configured time has passed in the server time zone. A failed delivery is retried on later checks, at most four times a day. A delivered brief is not repeated. A line that is still there on later days says how long it has lasted. “Only when needed” keeps quiet days silent.
 
 **Checks.** [Tests](../tests/services/test_portfolio.py) cover an App Store app, a Play-only app, a GitHub-only app and an app on both stores. The two store apps share a version name and review IDs without mixing. Ten similar reviews become one line that still lists each review. Delays are judged on the UTC day, as the dashboards judge them. Replaying 266 days of a real installation through the detector produced low-rating lines on sixteen days and nothing else.
-
-**Not in this release.** A review inbox with tags and fix versions, per-app thresholds and quiet hours, and acknowledging alerts. iOS crash spikes are not detected yet: few installations have the App Crashes report, so there is no real sample to set a threshold by.
-
-## Later milestones
-
-**0.7.x · Review inbox and alert controls.** Build on the All apps page and the daily brief. Merge store reviews into a searchable inbox with local tags, status, fix versions and redacted issue drafts. Keep store replies distinct from local actions. Add per-app thresholds, minimum volumes, quiet hours and routing, and let alerts be acknowledged. A mixed iOS, Play and GitHub installation must group related alerts while keeping identical review IDs and versions isolated by app and platform. Detect iOS crash spikes once real reports show a safe threshold.
-
-**0.8.x · Revenue and acquisition.** Begin with Apple purchases, sales, proceeds, adjustments and CSV export. Rebuild daily product totals from source reports. Keep future transactions out of earlier reports. Explain changes by territory or source without adding overlapping breakdowns. For Play, validate [estimated sales and earnings](https://support.google.com/googleplay/android-developer/answer/6135870/download-and-export-monthly-reports) separately with sanitized samples. Preserve currencies and distinguish refunds and fees. Require lifecycle data before calculating recurring revenue or churn.
-
-**0.9.x · Operations and sharing.** Extend [Data health](../web/src/boards/Health.tsx) with a coverage calendar, scoped retries and offline replay previews. Introduce expiring, individually revocable shares and optional release images with hidden totals. Exclude revenue, review text and private notes by default. Provide a transition for old links and per-app CSV or JSON export. Keep annotations and alert history independent of derived dashboards. Profile SQLite queries before adding reporting tables.
-
-**1.0 · Reliability checks.** Run public synthetic fixtures, browser interactions and upgrade tests for both architectures. Restore the database, original reports and separately held master key into an empty instance and reconcile key totals. Verify rollback using a copy of a 0.4.0 volume. Exercise outages, restarts, late data, partial refreshes and failed backups over a 30-day pilot. Check for silent loss and duplicate alerts.
-
-## How to change the order
-
-- Start with five volunteer testers. If fewer than four complete the demo and GitHub setup unaided, fix the most common blocker.
-- Follow three developers through two releases each. If fewer than two use the release review again on their own, simplify the workflow before adding platforms.
-- Move Apple revenue ahead of the review inbox if at least three testers reconcile it manually each week and rarely switch apps. Repeated export requests would justify a read-only CLI or API.
-- Use locally timed tasks and voluntary feedback. These thresholds are pilot targets. Do not enable telemetry by default.
-
-[Appfigures](https://news.appfigures.com/) covers multi-app analytics, [Appbot](https://appbot.co/features/) organizes feedback and [RevenueCat](https://www.revenuecat.com/docs/dashboard-and-metrics/charts/monthly-recurring-revenue-movement-chart) analyzes subscription movements. AppDials should connect store reports, GitHub releases and a developer’s own timeline on their server. Defer a general dashboard builder, multi-tenancy, keyword scraping, native clients and automatic replies. Revisit AI summaries when users can control data sharing and trace each statement back to evidence.
