@@ -34,6 +34,7 @@ interface ReportRow {
 }
 
 interface ReportSection {
+  key: string;
   title: string;
   source: string;
   note: string;

@@ -1,7 +1,8 @@
 import { Card, DataTable, KpiRow, SourceBadges } from "../components/ui";
 import type { SourceKey } from "../components/ui";
 import DataTools from "../components/DataTools";
-import { fmt, useBoardLinkPrefix, useMetrics } from "../data";
+import { demo } from "../demo/mode";
+import { fmt, useMetrics } from "../data";
 import { displayText, t } from "../i18n";
 
 const STATE_TEXT: Record<string, string> = {
@@ -15,7 +16,6 @@ const PLAT_SRC: Record<string, SourceKey> = { iOS: "ios", Android: "play", GitHu
 
 export default function Health() {
   const d = useMetrics();
-  const prefix = useBoardLinkPrefix();
   const fresh = d.freshness ?? [];
   const worst = fresh.reduce((m, r) => Math.max(m, r.lag_days ?? 0), 0);
   const c = d.coverage ?? {};
@@ -49,7 +49,7 @@ export default function Health() {
         ]} />
       </div>}
 
-      {!prefix && d.app.key && <DataTools app={d.app.key} key={d.app.key}
+      {!demo && d.app.key && <DataTools app={d.app.key} key={d.app.key}
         apple={!!d.app.apple_id} recentGap={recoverable[0]} />}
 
       <Card

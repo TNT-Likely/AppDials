@@ -1,14 +1,13 @@
 import { Link } from "react-router-dom";
 import { AreaChart } from "../components/charts";
 import { Card, DataTable, KpiRow, SourceBanner } from "../components/ui";
-import { fmt, useBoardLinkPrefix, useMetrics } from "../data";
+import { fmt, useMetrics } from "../data";
 import { t } from "../i18n";
 
 const DAY = 86_400_000;
 
 export default function Trends() {
   const d = useMetrics();
-  const prefix = useBoardLinkPrefix();
   const daily = d.daily_downloads ?? [];
   const weekly = d.weekly_downloads ?? [];
   const ma = d.moving_average_7d ?? [];
@@ -102,7 +101,7 @@ export default function Trends() {
         hint={t("Compares seven days on either side of the confirmed rollout date or platform estimate. Nearby releases can affect both windows.",
           "按已确认的放量日或平台估计日期比较前后各 7 天的下载量。相邻版本可能影响观察窗口。")}
       >
-        <Link className="review-link" to={`${prefix}/releases?app=${encodeURIComponent(d.app.key ?? "")}&source=ios`}>{t("View conversion, updates and reviews by release →", "按版本查看转化、更新和评论 →")}</Link>
+        <Link className="review-link" to={`/releases?app=${encodeURIComponent(d.app.key ?? "")}&source=ios`}>{t("View conversion, updates and reviews by release →", "按版本查看转化、更新和评论 →")}</Link>
         <DataTable
           columns={[t("Version", "版本"), t("Date", "日期"), t("7 days before", "前 7 天"), t("7 days after", "后 7 天"), t("Change", "变化"), t("Window", "归因可靠性")]}
           rows={impact.map((r) => [

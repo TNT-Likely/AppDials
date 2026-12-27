@@ -2,11 +2,12 @@
   "name": "appdials-web",
   "private": true,
   "license": "AGPL-3.0-only",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:site": "tsc -b && vite build --mode site --outDir ../.cache/pages/AppDials && node build-site.mjs",
     "preview": "vite preview",
     "typecheck": "tsc -b --noEmit"
   },

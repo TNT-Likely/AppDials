@@ -4,7 +4,7 @@
 <h1 align="center">AppDials</h1>
 <p align="center"><strong>Self-hosted app analytics for the App Store, Google Play and GitHub</strong></p>
 <p align="center">
-  English · <a href="README.zh-CN.md">简体中文</a> · <a href="#quick-start">Quick start</a> · <a href="docs/roadmap.md">Roadmap</a> · <a href="LICENSE">AGPL-3.0-only</a>
+  English · <a href="README.zh-CN.md">简体中文</a> · <a href="https://tnt-likely.github.io/AppDials/">Website</a> · <a href="https://tnt-likely.github.io/AppDials/#/demo/overview">Live demo</a> · <a href="https://tnt-likely.github.io/AppDials/#/guide">Guide</a> · <a href="#quick-start">Quick start</a> · <a href="docs/roadmap.md">Roadmap</a> · <a href="LICENSE">AGPL-3.0-only</a>
 </p>
 
 Did the last release change downloads, conversion or crash counts? AppDials brings store reports and GitHub activity into one dashboard. It runs on your own server and reads the accounts you connect. You can get started without adding an SDK to your app.
@@ -12,6 +12,14 @@ Did the last release change downloads, conversion or crash counts? AppDials brin
 [![AppDials showing download trends, daily comparisons, acquisition sources and dark mode](docs/images/demo.gif)](docs/images/overview.png)
 
 *Orbit Notes is a fictional app. The demo uses 220 days of synthetic data.* [Full-resolution dashboard](docs/images/overview.png)
+
+## Try it with your own data
+
+[Explore four sample apps](https://tnt-likely.github.io/AppDials/#/demo/overview) without signing in. Open a release to compare trends before and after rollout. **Acquisition insights** highlights the day with the biggest change in downloads or installs. For late or incomplete reports, follow the link to **Data health** to check coverage.
+
+Already have store reports? [Open the local importer](https://tnt-likely.github.io/AppDials/#/demo/import) and drop in Apple daily sales reports (TSV, TXT or gzip) or Google Play installs overview files (CSV), up to 16 MB per batch after decompression. You can also try a downloadable sample. Choose an app, review new, repeated and changed dates, then decide whether to save.
+
+Files stay on your device. Saving keeps the app name, identifier and daily totals in this browser profile. The demo and your own dashboard store results separately. Keep the originals, since clearing site data removes local results. For scheduled collection, follow the [setup guide](https://tnt-likely.github.io/AppDials/#/guide) to deploy AppDials and connect an account.
 
 ## Quick start
 
@@ -22,7 +30,7 @@ Save this as `compose.yml` and run `docker compose up -d` in the same folder. Th
 ```yaml
 services:
   appdials:
-    image: ghcr.io/tnt-likely/appdials:0.8.0
+    image: ghcr.io/tnt-likely/appdials:0.9.0
     ports:
       - "${APPDIALS_BIND:-127.0.0.1}:${APPDIALS_PORT:-8080}:8080"
     environment:
@@ -40,12 +48,12 @@ docker compose up -d
 docker compose logs appdials
 ```
 
-The same image is on Docker Hub as `sunxiao0721/appdials:0.8.0`. Use it in the `image` line when Docker Hub is easier to reach from your server. Each [release](https://github.com/TNT-Likely/AppDials/releases/latest) also attaches a `compose.yml` with that version pinned.
+The same image is on Docker Hub as `sunxiao0721/appdials:0.9.0`. Use it in the `image` line when Docker Hub is easier to reach from your server. Each [release](https://github.com/TNT-Likely/AppDials/releases/latest) also attaches a `compose.yml` with that version pinned.
 
 Without Compose:
 
 ```sh
-docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.8.0
+docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.9.0
 ```
 
 ### Deploy with one click
@@ -56,7 +64,7 @@ The button reads [`render.yaml`](render.yaml): the published image, a 1 GB disk 
 
 Open [localhost:8080](http://localhost:8080) and choose **Try demo** to explore synthetic data offline. To connect your own data, sign in with the generated password from the first startup logs or `data/.initial_admin_password`, then change it in **Settings → System**.
 
-Start with a GitHub repository URL such as `https://github.com/TNT-Likely/AppDials` in the setup wizard. Public repositories can use anonymous requests.
+The setup wizard accepts App Store and Google Play listing links, numeric Apple IDs and Android package names. To start with a public project, paste a GitHub repository URL such as `https://github.com/TNT-Likely/AppDials`. Public repositories can use anonymous requests.
 
 If GitHub reports a rate limit, wait for the quota to reset or add a token to the connection and run the collector again.
 
@@ -85,6 +93,12 @@ Use **App Store → Acquisition** to see which territories or sources drove a ch
 [![AppDials displaying an iOS rollout timeline and seven-day comparison with partial report coverage](docs/images/release-review.png)](docs/images/release-review.png)
 
 **Releases** compares 1, 3, 7, or 14 days at the same stage of a rollout. Confirm the start date, mark a campaign or store change on the timeline, and inspect the daily reports behind each metric. AppDials labels platform date estimates, overlapping releases, and missing data. Set optional checkpoint reminders under **Rollout date and reminders**.
+
+## Share a recap or publish a profile
+
+[Create a recap](https://tnt-likely.github.io/AppDials/#/demo/recap) for a month, year, release, milestone, open-source project or your whole portfolio. Choose a main metric, language and aspect ratio. You can hide exact figures and decide separately whether to include iOS proceeds. Preview the card, download the PNG and copy the caption.
+
+For ongoing updates, [preview a public profile](https://tnt-likely.github.io/AppDials/#/demo/profile). On your own instance, choose the metrics and recent releases you want to show, check the visitor view and publish. Anyone with the link can see the selected data and future updates. Copy live badge Markdown into your README using a publicly reachable server. Unpublishing disables the page and badges, though external sites may cache older images.
 
 ## Share a weekly or monthly report
 

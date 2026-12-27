@@ -3,14 +3,11 @@ import { useSearchParams } from "react-router-dom";
 import { Card } from "../components/ui";
 import { Select } from "../components/controls";
 import { useMetrics } from "../data";
-import type { Retrospective } from "../types";
-import { ReleaseObservation, type Observation } from "../components/ReleaseObservation";
+import { ReleaseObservation } from "../components/ReleaseObservation";
 
 export { FeedbackList } from "../components/FeedbackList";
 
-export default function Releases({ demoObservation }: {
-  demoObservation?: (release: Retrospective, days: number) => Observation;
-}) {
+export default function Releases() {
   const d = useMetrics();
   const [params, setParams] = useSearchParams();
   const all = d.retrospective ?? [];
@@ -48,6 +45,6 @@ export default function Releases({ demoObservation }: {
         }))} />
     </div>
     {d.app.key && <ReleaseObservation app={d.app.key} selected={selected}
-      nextVersion={version => choose(source, version)} demoObservation={demoObservation} />}
+      nextVersion={version => choose(source, version)} />}
   </>;
 }

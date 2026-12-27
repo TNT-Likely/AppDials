@@ -2,7 +2,7 @@
 
 English · [简体中文](roadmap.zh-CN.md) · [Project overview](../README.md)
 
-**Updated December 27, 2026 · AppDials 0.8.0**
+**Updated December 27, 2026 · AppDials 0.9.0**
 
 ## What should a developer be able to decide?
 
@@ -13,8 +13,16 @@ English · [简体中文](roadmap.zh-CN.md) · [Project overview](../README.md)
 | 0.6.0 | Try the demo, connect an app, track a rollout and inspect the evidence |
 | 0.7.0 | Compare apps over a common week and receive a daily brief |
 | 0.8.0 | Investigate revenue and acquisition, triage reviews, repair missing data, export rows and control report access |
+| 0.9.0 | Try the dashboard online, import reports locally, investigate acquisition changes and share recaps, profiles and badges |
 | 0.9.x · Candidate | Tune alerts by app and extend coverage using verified store samples |
 | 1.0 · Candidate | Verify upgrades, recovery and sustained operation across both supported architectures |
+
+## 0.9.0 · From a first chart to a public update
+
+- **Try and connect.** Open the [website](https://tnt-likely.github.io/AppDials/), [explore four sample apps](https://tnt-likely.github.io/AppDials/#/demo/overview) and follow the [guide](https://tnt-likely.github.io/AppDials/#/guide) to deploy. The setup wizard accepts a public GitHub repository or a listing link from either store.
+- **Local reports.** Drop in Apple daily sales or Google Play installs overview reports. Check trends and overlapping dates for each app before saving in the browser, separately from server collections. [Importer tests](../web/src/importer/parse.test.mjs)
+- **Acquisition insights.** Compare adjacent periods of equal length and identify the days and apps that moved most. Follow coverage links when reports are late or incomplete. [Insight tests](../web/src/insights/rules.test.mjs)
+- **Sharing.** Export a recap PNG with an English or Chinese caption and optional exact figures. Publish a live profile on your server, embed metric badges and revoke access when needed. [Profile tests](../tests/api/test_public_profiles.py)
 
 ## 0.8.0 · Revenue, reviews and data management
 
@@ -26,7 +34,7 @@ English · [简体中文](roadmap.zh-CN.md) · [Project overview](../README.md)
 
 ## Next candidates
 
-**0.9.x · Alert controls.** Evaluate per-app thresholds, minimum volumes, quiet hours, routing and acknowledgments. Test repeated failures and recovery across several apps. Trial redacted issue drafts from reviews and release images with hidden totals.
+**0.9.x · Alert controls.** Evaluate per-app thresholds, minimum volumes, quiet hours, routing and acknowledgments. Test repeated failures and recovery across several apps. Trial redacted issue drafts from reviews.
 
 **0.9.x · Additional store data.** Reconcile Play sales and earnings using sanitized samples, preserving original currencies, refunds and fees. Check the App Crashes report against real data before setting iOS alert thresholds. Subscription analytics depend on reliable lifecycle events.
 

@@ -1,7 +1,7 @@
 import { t, displayText } from "../i18n";
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { fmt, round, useBoardLinkPrefix } from "../data";
+import { fmt, round } from "../data";
 import type { Metrics, NamedValue } from "../types";
 import { Sparkline } from "./charts";
 import { aggregate, changePercent, ComparisonChart, Delta, shortDate, type Sample } from "./ComparisonChart";
@@ -174,7 +174,6 @@ function SourcePanel({ rows, downloads }: { rows: NamedValue[]; downloads: boole
 }
 
 function VersionPanel({ releases, query }: { releases: Metrics["recent_releases"]; query: string }) {
-  const prefix = useBoardLinkPrefix();
   const ios = releases.some(row => row.source === "ios");
   const items = releases.filter(row => row.source === (ios ? "ios" : "play"));
   const max = Math.max(1, ...items.map(row => row.after.count ?? 0));
@@ -182,7 +181,7 @@ function VersionPanel({ releases, query }: { releases: Metrics["recent_releases"
     <section className="card version-panel">
       <div className="panel-heading">
         <h2>{t("Releases", "版本复盘")}</h2>
-        <Link className="icon-btn" to={`${prefix}/releases?${query}`} aria-label={t("Review releases", "查看版本复盘")}><Icon name="open" size={15} /></Link>
+        <Link className="icon-btn" to={`/releases?${query}`} aria-label={t("Review releases", "查看版本复盘")}><Icon name="open" size={15} /></Link>
       </div>
       <div className="version-list">
         {items.map(row => {
@@ -192,7 +191,7 @@ function VersionPanel({ releases, query }: { releases: Metrics["recent_releases"
           return (
             <Link key={row.version + row.date}
               title={t(`${row.date} · ${fmt(row.before.count)} in the previous week · ${row.after.coverage}/7 days after`, `${row.date} · 前 7 天 ${fmt(row.before.count)} 次 · 后 7 天覆盖 ${row.after.coverage}/7 天`)}
-              to={`${prefix}/releases?${query}&source=${row.source}&version=${encodeURIComponent(row.version)}`}>
+              to={`/releases?${query}&source=${row.source}&version=${encodeURIComponent(row.version)}`}>
               <span>{row.version}</span>
               <span className="version-track"><i style={{ backgroundColor: color, width: `${(count ?? 0) / max * 100}%` }} /></span>
               <b>{fmt(count)}</b>
@@ -207,7 +206,6 @@ function VersionPanel({ releases, query }: { releases: Metrics["recent_releases"
 }
 
 export function OverviewPanels({ data, days, query }: { data: Metrics; days: number; query: string }) {
-  const prefix = useBoardLinkPrefix();
   const baseline = (data.sources ?? []).filter(row => row.value > 0);
   const sources = baseline.length ? baseline : (data.download_dimensions?.source ?? []).filter(row => row.value > 0);
   sources.sort((a, b) => b.value - a.value);
@@ -234,7 +232,7 @@ export function OverviewPanels({ data, days, query }: { data: Metrics; days: num
             <div className="panel-heading"><h2>{t("Channels", "渠道快照")}</h2><span>{t("All time", "累计")}</span></div>
             <div className="channel-list">
               {channels.map(channel => (
-                <Link to={`${prefix}${channel.path}?${query}`} key={channel.name} title={channel.note && displayText(channel.note)}>
+                <Link to={`${channel.path}?${query}`} key={channel.name} title={channel.note && displayText(channel.note)}>
                   <span>{channel.name}<small>{displayText(channel.label.replace("累计", ""))}</small></span>
                   <strong>{typeof channel.value === "number" ? fmt(channel.value) : channel.value}</strong>
                 </Link>

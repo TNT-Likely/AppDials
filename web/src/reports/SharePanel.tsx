@@ -1,3 +1,4 @@
+import { demo } from "../demo/mode";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ApiError, del, get, post, put } from "../api";
 import { Select, useConfirm } from "../components/controls";
@@ -157,8 +158,8 @@ function ShareEditor({ report, preview, saving, setSaving, onCreated }: SharePro
             <Select aria-label={t("Expires in", "有效期")} value={days} options={durations}
               disabled={saving} onChange={setDays} />
           </div>
-          <button className="btn primary" disabled={!ready || saving} onClick={create}>
-            {saving ? t("Creating…", "创建中…") : t("Create link", "创建链接")}
+          <button className="btn primary" disabled={demo || !ready || saving} onClick={create}>
+            {demo ? t("Preview only", "仅供预览") : saving ? t("Creating…", "创建中…") : t("Create link", "创建链接")}
           </button>
         </div>
         {error && <p className="share-error" role="alert">
