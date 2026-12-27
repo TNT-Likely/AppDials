@@ -240,6 +240,28 @@ def test_ten_similar_reviews_merge_but_stay_readable():
     assert signals.review_group(app, "ios", [], releases, TODAY, 0) is None
 
 
+def test_one_account_failure_is_one_line_in_each_wording():
+    from src.services import signals
+
+    def failure(collector, kind="failed"):
+        return {"key": f"{kind}:1", "category": "collection", "level": "alert", "order": 0, "size": 1,
+                "apps": ["notes"], "href": "/admin/runs", "connection": 7, "connection_name": "Studio",
+                "collector": collector, "kind": kind, "text_zh": "x", "text_en": "x"}
+
+    line = signals.digest([failure("apple.sales"), failure("apple.reviews"), failure("apple.ratings")])
+    item = line["groups"][0]["items"]
+    assert len(item) == 1 and item[0]["key"] == "collectors:7:failed" and len(item[0]["children"]) == 3
+    assert item[0]["text_zh"] == "Studio · 3 个采集器连续失败：apple.sales、apple.reviews、apple.ratings"
+    assert item[0]["text_en"] == "Studio · 3 collectors failing: apple.sales, apple.reviews, apple.ratings"
+    rebuilt = signals.digest([failure("apple.sales", "rebuild"), failure("apple.reviews", "rebuild")])
+    item = rebuilt["groups"][0]["items"][0]
+    assert item["key"] == "collectors:7:rebuild" and item["text_zh"] == "Studio · 2 个采集器的看板重建失败：apple.sales、apple.reviews"
+    assert item["text_en"] == "Studio · 2 collectors with a failed dashboard rebuild: apple.sales, apple.reviews"
+    # A cause with one part today keeps its own sentence and the same name it will have when it grows.
+    single = signals.digest([failure("apple.sales")])["groups"][0]["items"][0]
+    assert single["key"] == "collectors:7:failed" and single["text_zh"] == "x" and "children" not in single
+
+
 def test_monitor_alerts_come_from_the_same_detector(db, monkeypatch, portfolio_apps):
     from src.models import Setting
     from src.services import automation

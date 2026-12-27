@@ -1,9 +1,9 @@
 """Signals that need attention across every app.
 
-One detector feeds two readers: the instant alerts in automation.monitor (what
-changed since the last check) and the daily brief (what is worth reading now).
-Detection rules live here only, so the alert, the push and the All apps page
-describe the same data the same way.
+One detector feeds three readers: the instant alerts in automation.monitor (what
+changed since the last check), the All apps page and the daily brief (what is
+worth reading now). Detection rules live here only, so all three describe the
+same data the same way.
 
 A signal is a plain dict:
   key        stable identifier. Alert state is diffed on it, so it must not
@@ -77,10 +77,10 @@ def _store(source: str) -> str:
 def utc_today() -> date:
     """The clock every "how late is this report" check uses.
 
-    Report dates and the dashboards' own lag figures are counted in UTC days. A
-    server west of UTC would otherwise call every report late for a few hours
-    after local midnight, and call the GitHub snapshot late before 08:00 in
-    Asia/Shanghai, where its UTC day key still says yesterday.
+    Report dates and the dashboards' own lag figures are counted in UTC days. On a
+    server east of UTC the local date is already tomorrow for a few hours after
+    local midnight, which would call every report a day late: before 08:00 in
+    Asia/Shanghai the GitHub snapshot's UTC day key still says yesterday.
     """
     return datetime.now(timezone.utc).date()
 
@@ -351,11 +351,18 @@ def _merge(signals: list[dict]) -> list[dict]:
             out.append({**first, "key": key})
         elif name == "collectors":
             keys = "、".join(signal["collector"] for signal in group)
+            names = ", ".join(signal["collector"] for signal in group)
+            count = len(group)
+            if first["kind"] == "failed":
+                text_zh = f"{first['connection_name']} · {count} 个采集器连续失败：{keys}"
+                text_en = f"{first['connection_name']} · {count} collectors failing: {names}"
+            else:
+                text_zh = f"{first['connection_name']} · {count} 个采集器的看板重建失败：{keys}"
+                text_en = (f"{first['connection_name']} · {count} collectors with a failed "
+                           f"dashboard rebuild: {names}")
             out.append({**first, "key": key, "children": group,
                         "size": sum(signal["size"] for signal in group),
-                        "text_zh": f"{first['connection_name']} · {len(group)} 个采集器连续失败：{keys}",
-                        "text_en": (f"{first['connection_name']} · {len(group)} collectors failing: "
-                                    ", ".join(signal["collector"] for signal in group))})
+                        "text_zh": text_zh, "text_en": text_en})
         else:
             # Name the feed that is the most overdue beyond what its platform promises.
             worst = max(group, key=lambda signal: (signal["size"], signal["lag_days"]))
