@@ -38,17 +38,25 @@ export const chapters = [
   {
     id: "new", title: t(`New in ${__APP_VERSION__}`, `${__APP_VERSION__} 新功能`),
     content: <>
-      <h2>{t("Turn a store report into a recap", "用自己的商店报表生成成绩单")}</h2>
-      <p>{t("Select a report preview, a saved report or a sample and click Create recap. AppDials opens a year in review for the selected app. Switch to a month or mark a milestone, then check which dates the report covers.",
-        "在导入预览、已保存的报表或内置样例中点击「生成成绩单」，即可看到所选应用的年度回顾。也可以切换到月度回顾或里程碑，核对实际覆盖的日期。")}</p>
-      <p>{t("Hide the app name or exact figures, choose a language and download a high-resolution PNG. Copy the matching caption to share alongside it. Everything runs in your browser.",
-        "按需隐藏应用名或具体数值，选择语言，下载高清 PNG 并复制配套文案。整个过程在本机浏览器中完成。")}</p>
-      <Link to="/demo/import">{t("Create a yearly recap", "生成年度成绩单")} →</Link>
-      <p><a href={t("./images/recap.png", "./images/recap-zh.png")}>
-        <img width="1280" height="720" loading="lazy" src={t("./images/recap.png", "./images/recap-zh.png")}
-          alt={t("See a full-size yearly recap created with sample data", "查看用样例数据生成的年度成绩单原图")} />
+      <h2>{t("Widescreen layout and unified workspace", "宽屏布局与统一工作区")}</h2>
+      <p>{t("Dashboards now expand up to 1920px on a 12-column responsive grid, with aspect-ratio-aware charts sized for larger monitors. Dashboards and admin settings share the same unified sidebar workspace.",
+        "看板工作区现已扩展至最大 1920px，采用 12 列响应式网格，图表随屏幕宽高比自适应。数据看板与管理设置统一使用同一套侧栏工作区。")}</p>
+      <p><a href={t("./images/overview.png", "./images/overview-zh.png")}>
+        <img width="2048" height="1168" loading="lazy" src={t("./images/overview.png", "./images/overview-zh.png")}
+          alt={t("See a full-size overview dashboard with sample data", "查看用样例数据展示的总览看板原图")} />
       </a></p>
-      <p><Link to="?section=import">{t("Supported files", "支持的报表格式")}</Link> · <Link to="?section=recap">{t("Recap options", "成绩单设置")}</Link></p>
+      <h2>{t("Flicker-free loading and navigation", "无闪烁加载与平滑切换")}</h2>
+      <p>{t("Route changes stay inside the workspace shell with structured skeleton loading and a top progress indicator. Hovering sidebar items prefetches data before you click. Switching apps, periods or filters uses stale-while-revalidate transitions so the current view remains in place while fresh data loads.",
+        "页面切换保持在工作区内部，配合结构化骨架屏与顶部进度条。悬停侧栏项时会提前预取数据。切换应用、周期或筛选条件时保留当前视图并在后台刷新数据，避免页面闪白。")}</p>
+      <h2>{t("Streamlined navigation and focused pages", "精简导航与聚焦页面")}</h2>
+      <p>{t("Related platform views are grouped under page-level sub-tabs to keep the sidebar compact while preserving all previous URLs. Overview is simplified for clearer scanning. Releases organizes evidence into tabs and moves rollout settings and timeline events into drawers. Data health and Subscriptions are also split into dedicated tabs.",
+        "同一平台的相关子看板归并到页内子标签，侧栏更简洁，同时完整保留所有旧链接。数据总览排版更精简。版本复盘将证据区拆分为标签页，放量设置与时间轴事件改用抽屉编辑。数据健康与订阅推送同样按功能拆分为标签页。")}</p>
+      <p><Link to="/demo/overview">{t("Open live demo", "打开在线演示")} →</Link> · <Link to="/demo/releases">{t("Explore releases", "体验版本复盘")} →</Link></p>
+      <h2>{t("Browser-only yearly recaps", "免部署生成年度成绩单")}</h2>
+      <p>{t("You can also turn an Apple daily sales report, a Google Play installs overview or a sample into a shareable PNG straight in your browser, with no account or server required.",
+        "你也可以直接在浏览器中将 Apple 销售日报、Google Play 安装概览或内置样例生成可分享的 PNG 成绩单，无需注册或部署服务器。")}</p>
+      <p><Link to="/demo/import">{t("Create a yearly recap", "生成年度成绩单")} →</Link></p>
+      <p><Link to="?section=overview">{t("Overview & releases", "总览与版本复盘")}</Link> · <Link to="?section=import">{t("Supported files", "支持的报表格式")}</Link> · <Link to="?section=recap">{t("Recap options", "成绩单设置")}</Link></p>
     </>,
   },
   {

@@ -301,10 +301,10 @@ function Editor({ app, apps, demo, report }: EditorProps) {
     };
   }
   const card = makeCard();
-  const [lastCard, setLastCard] = useState<Card | null>(null);
+  const lastCardRef = useRef<Card | null>(null);
   useEffect(() => {
-    if (card) setLastCard(card);
-  }, [card]);
+    if (card) lastCardRef.current = card;
+  });
   const periods = months ? [...new Set(months.map(value => value.slice(0, 4)))]
     : Array.from({ length: Number(now.slice(0, 4)) - 2007 }, (_, i) => String(Number(now.slice(0, 4)) - i));
   const choices = (Object.keys(stories) as Story[]).filter(key => {
@@ -317,7 +317,7 @@ function Editor({ app, apps, demo, report }: EditorProps) {
   const failure = releaseStory && releaseData.error || data.error;
   const noRelease = releaseStory && releaseData.data && !release;
   const loading = !report && ((releaseStory && releaseData.loading) || (!!valid && data.loading));
-  const displayCard = card ?? (loading ? lastCard : null);
+  const displayCard = card ?? (loading ? lastCardRef.current : null);
   const appLabel = portfolio ? t("Portfolio name", "作品集名称") : t("App name and icon", "应用名称与图标");
   const subtitle = report && custom
     ? t("Counts accumulate on reported days. Active devices show the latest reported balance.",

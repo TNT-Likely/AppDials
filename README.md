@@ -15,6 +15,15 @@ Did the last release change downloads, conversion or crash counts? AppDials brin
 
 *Orbit Notes is a fictional app. The demo uses 220 days of synthetic data.* [Full-resolution dashboard](docs/images/overview.png)
 
+## Why AppDials?
+
+| | AppDials | Store consoles only | Third-party SDK / SaaS |
+| --- | --- | --- | --- |
+| **In-app SDK & privacy review** | None (reads official store reports and GitHub) | None | Requires SDK integration and privacy disclosures |
+| **History retention** | Unlimited local SQLite and raw files on your disk | Apple deletes daily sales reports after 365 days | Varies by paid plan; hosted externally |
+| **Release attribution & data honesty** | Side-by-side 1/3/7/14-day rollout reviews with explicit coverage and overlap flags | Manual tab switching across stores | Often compares incomplete windows silently |
+| **Cost & try-before-hosting** | Free self-hosted Docker (AGPL-3.0) and browser-only offline recap generator | Free, split across portals | Monthly subscription or revenue share |
+
 ## Try it with your own data
 
 [Explore four sample apps](https://tnt-likely.github.io/AppDials/#/demo/overview) without signing in. Open a release to compare trends before and after rollout. **Acquisition insights** highlights the day with the biggest change in downloads or installs. For late or incomplete reports, follow the link to **Data health** to check coverage.

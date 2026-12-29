@@ -45,14 +45,14 @@ function screenshot(name: string) {
 
 const examples = [
   {
-    route: "portfolio", image: "all-apps", height: 1448,
+    route: "portfolio", image: "all-apps", height: 1088,
     title: t("Which app needs you today?", "今天该先看哪款应用？"),
     body: t("Start with the daily brief. Follow a spike in crashes, a late report or a new low rating back to the app that needs attention.",
       "从每日简报开始，看看哪款应用崩溃增多、报表延迟或收到新差评，点开就能追查原因。"),
     action: t("Explore all apps", "查看全部应用"),
   },
   {
-    route: "revenue", image: "revenue", height: 1506,
+    route: "revenue", image: "revenue", height: 1258,
     title: t("What changed your proceeds?", "收益为什么变了？"),
     body: t("Compare two periods of App Store sales. Open a product to see daily purchases, refunds and adjustments behind the change.",
       "对比两个周期的 App Store 销售额，展开商品，逐日核对购买、退款和调整记录。"),
@@ -83,7 +83,7 @@ export default function Site() {
             "免费生成成绩单，无需注册或部署。商店报表仅在本机浏览器中处理。")}</p>
           <figure>
             <Link to="/demo/overview">
-              <img src={screenshot("overview")} width="2160" height="1440" fetchPriority="high"
+              <img src={screenshot("overview")} width="2048" height="1168" fetchPriority="high"
                 alt={t("Explore the Orbit Notes demo dashboard with download trends and acquisition sources", "打开 Orbit Notes 演示看板，查看下载趋势和获客来源")} />
             </Link>
             <figcaption>{t("Orbit Notes is a fictional app. Explore the sample data without signing in.", "Orbit Notes 为虚构应用，无需登录即可体验示例数据。")}</figcaption>
@@ -97,7 +97,7 @@ export default function Site() {
               <Link to={"/demo/" + example.route}>{example.action} →</Link>
             </div>
             <a href={screenshot(example.image)}>
-              <img loading="lazy" src={screenshot(example.image)} width="2160" height={example.height}
+              <img loading="lazy" src={screenshot(example.image)} width="2048" height={example.height}
                 alt={example.action + t(" at full resolution", "原图")} />
             </a>
           </section>
