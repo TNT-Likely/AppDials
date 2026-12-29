@@ -2,7 +2,7 @@
 
 English · [简体中文](roadmap.zh-CN.md) · [Project overview](../README.md)
 
-**Updated December 29, 2026 · AppDials 0.10.0**
+**Updated December 29, 2026 · AppDials 0.10.1**
 
 ## What should a developer be able to decide?
 
@@ -16,6 +16,7 @@ English · [简体中文](roadmap.zh-CN.md) · [Project overview](../README.md)
 | 0.9.0 | Try the dashboard online, import reports locally, investigate acquisition changes and share recaps, profiles and badges |
 | 0.9.1 | Create a yearly, monthly or milestone recap straight from local store reports |
 | 0.10.0 | Widescreen 12-column dashboards, zero-flash skeleton loading, consolidated navigation and drawer-based controls |
+| 0.10.1 | Fix RecapPage render loop on local/dashboard recaps and refresh v0.10 widescreen screenshots & site positioning |
 | 0.9.x · Candidate | Tune alerts by app and extend coverage using verified store samples |
 | 1.0 · Candidate | Verify upgrades, recovery and sustained operation across both supported architectures |
 

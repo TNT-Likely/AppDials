@@ -9,7 +9,7 @@ COPY web/ .
 RUN pnpm build
 
 FROM python:3.12-slim
-ARG VERSION=0.10.0
+ARG VERSION=0.10.1
 LABEL org.opencontainers.image.title="AppDials" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/TNT-Likely/AppDials"
