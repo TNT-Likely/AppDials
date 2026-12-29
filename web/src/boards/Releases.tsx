@@ -28,8 +28,8 @@ export default function Releases() {
     q.delete("day");
     setParams(q);
   };
-  return <>
-    <div className="release-toolbar">
+  const toolbarPrefix = (
+    <>
       {sources.length > 1 && <div className="period-picker" role="group" aria-label={t("Platform", "版本平台")}>
         {sources.map(s => <button key={s} aria-pressed={s === source} onClick={() => choose(s)}>
           {s === "ios" ? "App Store" : "Google Play"}
@@ -43,8 +43,14 @@ export default function Releases() {
         onChange={version => choose(source, version)} options={versions.map(r => ({
           value: r.version, label: `${ios ? "iOS " : t("Play build ", "Play 代码 ")}${r.version} · ${r.date}`,
         }))} />
-    </div>
-    {d.app.key && <ReleaseObservation app={d.app.key} selected={selected}
-      nextVersion={version => choose(source, version)} />}
-  </>;
+    </>
+  );
+  return d.app.key ? (
+    <ReleaseObservation
+      app={d.app.key}
+      selected={selected}
+      nextVersion={version => choose(source, version)}
+      toolbarPrefix={toolbarPrefix}
+    />
+  ) : null;
 }

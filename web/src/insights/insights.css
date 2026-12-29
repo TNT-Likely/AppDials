@@ -33,3 +33,82 @@
 .insight-row p { margin: 2px 0 0; color: var(--ink-2); }
 .insight-row a { color: var(--accent); text-decoration: none; }
 .insight-row a:hover { text-decoration: underline; }
+
+/* 宽屏总览侧栏内的紧凑洞察卡与总览辅助布局 */
+.insights.insight-compact .insight-row {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+.insights.insight-compact .insight-row > div {
+  flex: none;
+  width: 100%;
+}
+.insights.insight-compact .insight-row a {
+  font-size: 12.5px;
+  font-weight: 550;
+}
+.insights.insight-compact .insight-status {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--good-text);
+  background: color-mix(in oklab, var(--good) 12%, transparent);
+  padding: 2px 8px;
+  border-radius: 99px;
+}
+.insights.insight-compact .insight-quiet-copy {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.55;
+}
+
+.overview-panels .w-grid,
+.overview-panels .grid2,
+.overview-panels .grid3 {
+  margin-bottom: 0;
+}
+.overview-panels .channel-list a,
+.overview-panels .version-list a {
+  color: inherit;
+  text-decoration: none;
+}
+.overview-panels .source-panel,
+.overview-panels .version-panel {
+  display: flex;
+  flex-direction: column;
+}
+.overview-quicklinks {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding-top: 12px;
+  margin-top: 12px;
+  border-top: 1px solid var(--rule);
+  font-size: 12.5px;
+}
+.overview-quicklinks.standalone {
+  padding-top: 0;
+  margin-top: 0;
+  border-top: 0;
+}
+.overview-quicklinks a {
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 550;
+}
+.overview-quicklinks a:hover {
+  text-decoration: underline;
+}
+.overview-low-ratings .feedback-list details {
+  padding: 8px 0;
+}
+.overview-low-ratings .feedback-list details:first-child {
+  padding-top: 2px;
+}
+.overview-low-ratings .feedback-list details:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}

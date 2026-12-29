@@ -1,5 +1,5 @@
 import { AreaChart, BarsH } from "../components/charts";
-import { Card, DataTable, KpiRow, SourceBanner } from "../components/ui";
+import { Card, DataTable, KpiRow, PlatformSubNav } from "../components/ui";
 import { fmt, useMetrics } from "../data";
 import { displayText, isEnglish, t } from "../i18n";
 
@@ -15,6 +15,7 @@ const PLAY_SOURCES = ["Play 商店页", "Play 评论", "Play 批量报告", "Pla
 
 export default function Play() {
   const d = useMetrics();
+  const q = d.app.key ? `?app=${encodeURIComponent(d.app.key)}` : "";
   const zh = d.ratings?.play?.["zh-CN"];
   const en = d.ratings?.play?.["en-US"];
   const releaseDownloads = d.github?.latest?.[d.app?.main_repo ?? ""]?.release_downloads_total;
@@ -42,12 +43,19 @@ export default function Play() {
     ? [5, 4, 3, 2, 1].map((s) => ({ name: t(`${s} ★`, `${s} 星`), value: dist[String(s)] ?? 0 }))
     : [];
 
+  const hasDist = playMau !== null || installed !== null || reach?.github_active_floor != null;
+  const hasFeatureSeries = (reach?.github_direct_series?.length ?? 0) > 0;
+
   return (
     <>
-      <SourceBanner
+      <PlatformSubNav
         src="play"
         label="Google Play"
         note={t("Public store listings, Play Console metrics and release downloads.", "商店页公开数据、Play Console 指标和发版下载量。")}
+        items={[
+          { to: `/play${q}`, label: t("Overview", "概况") },
+          { to: `/play-acquisition${q}`, label: t("Acquisition", "获客") },
+        ]}
       />
 
       <KpiRow
@@ -92,123 +100,137 @@ export default function Play() {
         ]}
       />
 
-      {(playMau !== null || installed !== null || reach?.github_active_floor != null) && (
-        <Card
-          title={t("Android distribution", "Android 分发渠道")}
-          hint={t("Play counts users. GitHub counts downloads, including repeat downloads.", "Play 统计用户数，GitHub 统计下载次数，包含重复下载。")}
-        >
-          <div className="hbars">
-            <div className="hbar plat-row plat-head">
-              <span>{t("Channel", "渠道")}</span>
-              <span>{t("Metric", "依据")}</span>
-              <span>{t("Value", "数值")}</span>
-              <span>{t("Details", "说明")}</span>
-            </div>
-            {(playMau !== null || installed !== null) && (
-              <div className="hbar plat-row">
-                <span className="hb-name">Play Console</span>
-                <span className="plat-cell">{t("28-day active users", "近 28 天活跃用户")}</span>
-                <span className="plat-cell">
-                  <b>{fmt(playMau)}</b>
+      {(hasDist || hasFeatureSeries) && (
+        <div className={hasDist && hasFeatureSeries ? "w-grid" : undefined}>
+          {hasFeatureSeries && (
+            <Card
+              className={hasDist ? "span-7" : undefined}
+              title={t("Downloads by feature release", "各功能版下载量")}
+              source="github"
+              info={t(
+                "Hollow points mark the latest release and releases superseded within 7 days.",
+                "空心点标记最新版和上线不足 7 天就被下一版替代的版本。",
+              )}
+            >
+              <div className="legend">
+                <span className="item">
+                  <span className="swatch" style={{ background: "var(--src-github)" }} />
+                  {t("Downloads", "下载次数")}
                 </span>
-                <span className="plat-note">
-                  {t("Installed audience", "当前安装用户")} · <b>{fmt(installed)}</b>
-                </span>
-              </div>
-            )}
-            {reach?.github_active_floor != null && (
-              <div className="hbar plat-row">
-                <span className="hb-name">GitHub Releases</span>
-                <span className="plat-cell">{t("Median release downloads", "功能版下载量中位数")}</span>
-                <span className="plat-cell">
-                  <b>{fmt(reach.github_active_floor)}</b>
-                </span>
-                <span className="plat-note">
-                  {t("Up to 5 recent comparable releases (x.y.0)", "近 5 个可比功能版（x.y.0）")}
-                  {" · "}{t("All downloads", "累计下载")} <b>{fmt(reach.github_total_downloads)}</b>
+                <span className="item">
+                  <span className="hollow" style={{ borderColor: "var(--src-github)" }} />
+                  {t("Latest or under 7 days", "最新版或上线不足 7 天")}
                 </span>
               </div>
-            )}
-          </div>
-          {(reach?.github_feature_releases?.length ?? 0) > 0 && (
-            <DataTable
-              columns={[t("Feature release", "功能版"), t("Release date", "发布日"), t("Downloads", "下载次数")]}
-              rows={(reach?.github_feature_releases ?? []).map((r) => [r.tag, r.date, fmt(r.downloads)])}
-            />
+              <AreaChart
+                color="var(--src-github)"
+                points={(reach?.github_direct_series ?? []).map((r) => ({
+                  x: r.tag,
+                  y: r.downloads,
+                  label: `${r.tag} (${r.date} · ${r.days_live}${t(" days", " 天")})`,
+                  estimated: !r.mature,
+                }))}
+              />
+              <DataTable
+                columns={[t("Feature release", "功能版"), t("Release date", "发布日"), t("Downloads", "下载次数"), t("Days live", "在线天数"), t("Comparable", "可比")]}
+                rows={(reach?.github_direct_series ?? [])
+                  .slice()
+                  .reverse()
+                  .map((r) => [r.tag, r.date, fmt(r.downloads), r.days_live, r.mature ? "✓" : "✗"])}
+              />
+            </Card>
           )}
-        </Card>
+
+          {hasDist && (
+            <Card
+              className={hasFeatureSeries ? "span-5" : undefined}
+              title={t("Android distribution", "Android 分发渠道")}
+              info={t("Play counts users. GitHub counts downloads, including repeat downloads.", "Play 统计用户数，GitHub 统计下载次数，包含重复下载。")}
+            >
+              <div className="hbars">
+                <div className="hbar plat-row plat-head">
+                  <span>{t("Channel", "渠道")}</span>
+                  <span>{t("Metric", "依据")}</span>
+                  <span>{t("Value", "数值")}</span>
+                  <span>{t("Details", "说明")}</span>
+                </div>
+                {(playMau !== null || installed !== null) && (
+                  <div className="hbar plat-row">
+                    <span className="hb-name">Play Console</span>
+                    <span className="plat-cell">{t("28-day active users", "近 28 天活跃用户")}</span>
+                    <span className="plat-cell">
+                      <b>{fmt(playMau)}</b>
+                    </span>
+                    <span className="plat-note">
+                      {t("Installed audience", "当前安装用户")} · <b>{fmt(installed)}</b>
+                    </span>
+                  </div>
+                )}
+                {reach?.github_active_floor != null && (
+                  <div className="hbar plat-row">
+                    <span className="hb-name">GitHub Releases</span>
+                    <span className="plat-cell">{t("Median release downloads", "功能版下载量中位数")}</span>
+                    <span className="plat-cell">
+                      <b>{fmt(reach.github_active_floor)}</b>
+                    </span>
+                    <span className="plat-note">
+                      {t("Up to 5 recent comparable releases (x.y.0)", "近 5 个可比功能版（x.y.0）")}
+                      {" · "}{t("All downloads", "累计下载")} <b>{fmt(reach.github_total_downloads)}</b>
+                    </span>
+                  </div>
+                )}
+              </div>
+              {(reach?.github_feature_releases?.length ?? 0) > 0 && (
+                <DataTable
+                  columns={[t("Feature release", "功能版"), t("Release date", "发布日"), t("Downloads", "下载次数")]}
+                  rows={(reach?.github_feature_releases ?? []).map((r) => [r.tag, r.date, fmt(r.downloads)])}
+                />
+              )}
+            </Card>
+          )}
+        </div>
       )}
 
-      {(reach?.github_direct_series?.length ?? 0) > 0 && (
-        <Card
-          title={t("Downloads by feature release", "各功能版下载量")}
-          source="github"
-          hint={t(
-            "Hollow points mark the latest release and releases superseded within 7 days.",
-            "空心点标记最新版和上线不足 7 天就被下一版替代的版本。",
-          )}
-        >
-          <div className="legend">
-            <span className="item">
-              <span className="swatch" style={{ background: "var(--src-github)" }} />
-              {t("Downloads", "下载次数")}
-            </span>
-            <span className="item">
-              <span className="hollow" style={{ borderColor: "var(--src-github)" }} />
-              {t("Latest or under 7 days", "最新版或上线不足 7 天")}
-            </span>
-          </div>
-          <AreaChart
-            color="var(--src-github)"
-            points={(reach?.github_direct_series ?? []).map((r) => ({
-              x: r.tag,
-              y: r.downloads,
-              label: `${r.tag} (${r.date} · ${r.days_live}${t(" days", " 天")})`,
-              estimated: !r.mature,
-            }))}
-          />
-          <DataTable
-            columns={[t("Feature release", "功能版"), t("Release date", "发布日"), t("Downloads", "下载次数"), t("Days live", "在线天数"), t("Comparable", "可比")]}
-            rows={(reach?.github_direct_series ?? [])
-              .slice()
-              .reverse()
-              .map((r) => [r.tag, r.date, fmt(r.downloads), r.days_live, r.mature ? "✓" : "✗"])}
-          />
-        </Card>
-      )}
-
-      <div className={releaseDownloads != null ? "grid2" : undefined}>
-        <Card title={t("Rating distribution", "评分分布")} source="play" hint={t("Daily snapshots from the public Play Store listing.", "商店页公开数据，每天留一份历史快照。")}>
-          <BarsH items={bars} color="var(--src-play)" suffix={t("", " 条")} />
-        </Card>
-
-        {releaseDownloads != null && (
+      <div className="w-grid">
+        <div className="span-5 w-stack">
           <Card
-            title={t("GitHub release downloads", "GitHub 发版下载量")}
-            source="github"
-            hint={t("The total includes repeat downloads and updates.", "累计下载包含重复下载和更新。")}
+            title={t("Rating distribution", "评分分布")}
+            source="play"
+            info={t("Daily snapshots from the public Play Store listing.", "商店页公开数据，每天留一份历史快照。")}
           >
-            <p className="hint" style={{ marginBottom: 0 }}>
-              {t("All releases", "所有版本")} · <b>{fmt(releaseDownloads)}</b>
-              {installRange && <> · {t("Play install range", "Play 安装量档位")} {installRange}</>}
-            </p>
+            <BarsH items={bars} color="var(--src-play)" suffix={t("", " 条")} />
           </Card>
-        )}
-      </div>
 
-      <Card
-        title={t("Data sources", "接入进度")}
-        source="play"
-        hint={t("Store listings, reviews, bulk reports and Android vitals sync independently.", "商店页、评论、批量报告和 Android vitals 独立同步。")}
-      >
-        <DataTable
-          columns={[t("Source", "通道"), t("Status", "状态"), t("Details", "说明")]}
-          rows={PLAY_SOURCES.map((key) => {
-            const s = d.source_status?.[key];
-            return [displayText(key), s ? (STATE_TEXT[s.state] ?? s.state) : "—", displayText(s?.detail ?? "—")];
-          })}
-        />
-      </Card>
+          {releaseDownloads != null && (
+            <Card
+              title={t("GitHub release downloads", "GitHub 发版下载量")}
+              source="github"
+              info={t("The total includes repeat downloads and updates.", "累计下载包含重复下载和更新。")}
+            >
+              <p className="hint" style={{ marginBottom: 0 }}>
+                {t("All releases", "所有版本")} · <b>{fmt(releaseDownloads)}</b>
+                {installRange && <> · {t("Play install range", "Play 安装量档位")} {installRange}</>}
+              </p>
+            </Card>
+          )}
+        </div>
+
+        <Card
+          className="span-7"
+          title={t("Data sources", "接入进度")}
+          source="play"
+          info={t("Store listings, reviews, bulk reports and Android vitals sync independently.", "商店页、评论、批量报告和 Android vitals 独立同步。")}
+        >
+          <DataTable
+            open
+            columns={[t("Source", "通道"), t("Status", "状态"), t("Details", "说明")]}
+            rows={PLAY_SOURCES.map((key) => {
+              const s = d.source_status?.[key];
+              return [displayText(key), s ? (STATE_TEXT[s.state] ?? s.state) : "—", displayText(s?.detail ?? "—")];
+            })}
+          />
+        </Card>
+      </div>
     </>
   );
 }

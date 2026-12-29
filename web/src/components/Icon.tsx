@@ -22,6 +22,8 @@ const paths = {
   moon: "M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z",
   sun: "M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5",
   chevron: "M6 9l6 6 6-6",
+  info: "M12 22a10 10 0 1 1 0-20 10 10 0 0 1 0 20ZM12 11v5m0-8h.01",
+  sliders: "M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M2 14h4m4-6h4m4 8h4",
 };
 
 export function Icon({ name, size = 17 }: { name: keyof typeof paths; size?: number }) {

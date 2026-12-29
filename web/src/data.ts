@@ -15,19 +15,41 @@ export function useMetrics(): Metrics {
 export const AppsContext = createContext<BoardApp[]>([]);
 
 // 只复用同一应用、同一次重建的分片，切换页面时不会把旧响应写入新页面。
-const boardCache = new Map<string, { revision: string; request: Promise<Metrics> }>();
+const boardCache = new Map<string, { revision: string; request: Promise<Metrics>; value?: Metrics }>();
+
+function boardUrl(boardKey: string, app: BoardApp) {
+  const params = new URLSearchParams({ app: app.key, include_meta: "true" });
+  return `/api/boards/${boardKey}?${params}`;
+}
+
+export function peekBoard(boardKey: string, app: BoardApp): Metrics | null {
+  const cached = boardCache.get(boardUrl(boardKey, app));
+  if (cached && cached.revision === app.built_at && cached.value) return cached.value;
+  return null;
+}
 
 export function loadBoard(boardKey: string, app: BoardApp) {
-  const params = new URLSearchParams({ app: app.key, include_meta: "true" });
-  const url = `/api/boards/${boardKey}?${params}`;
+  const url = boardUrl(boardKey, app);
   const cached = boardCache.get(url);
   if (cached && cached.revision === app.built_at) return cached.request;
-  const request = get<Metrics>(url);
-  if (app.built_at) boardCache.set(url, { revision: app.built_at, request });
-  request.catch(() => {
-    if (boardCache.get(url)?.request === request) boardCache.delete(url);
+  const entry: { revision: string; request: Promise<Metrics>; value?: Metrics } = {
+    revision: app.built_at ?? "",
+    request: get<Metrics>(url),
+  };
+  entry.request = entry.request.then(value => {
+    entry.value = value;
+    return value;
   });
-  return request;
+  if (app.built_at) boardCache.set(url, entry);
+  entry.request.catch(() => {
+    if (boardCache.get(url)?.request === entry.request) boardCache.delete(url);
+  });
+  return entry.request;
+}
+
+export function prefetchBoard(boardKey: string, app?: BoardApp) {
+  if (!app?.built_at) return;
+  void loadBoard(boardKey, app).catch(() => {});
 }
 
 export function invalidateBoards() {

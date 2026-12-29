@@ -1,10 +1,11 @@
 import { AreaChart, BarsH, regionLabel } from "../components/charts";
-import { Card, DataTable, KpiRow, SourceBanner } from "../components/ui";
+import { Card, DataTable, KpiRow, PlatformSubNav } from "../components/ui";
 import { fmt, useMetrics } from "../data";
 import { displayText, isEnglish, t } from "../i18n";
 
 export default function PlayRatings() {
   const d = useMetrics();
+  const q = d.app.key ? `?app=${encodeURIComponent(d.app.key)}` : "";
   const rows = (d.play_ratings_daily ?? []).filter((x) => x.total_avg || x.daily_avg);
   const zh = d.ratings?.play?.["zh-CN"];
   const en = d.ratings?.play?.["en-US"];
@@ -18,12 +19,19 @@ export default function PlayRatings() {
     ? [5, 4, 3, 2, 1].map((s) => ({ name: t(`${s} ★`, `${s} 星`), value: dist[String(s)] ?? 0 }))
     : [];
 
+  const hasReviews = (d.play_reviews?.total ?? 0) > 0;
+  const hasSegments = Object.keys(d.play_rating_dims ?? {}).length > 0;
+
   return (
     <>
-      <SourceBanner
+      <PlatformSubNav
         src="play"
         label={t("Google Play · Ratings", "Google Play · 评分")}
-        note={t("Daily averages come from bulk reports and star counts from the public store listing.", "累计均分来自批量报告的日序列；星级分布来自商店公开页")}
+        note={t("Daily averages come from bulk reports and star counts from the public store listing.", "累计均分来自批量报告的日序列；星级分布来自商店公开页。")}
+        items={[
+          { to: `/play-stability${q}`, label: t("Stability", "稳定性") },
+          { to: `/play-ratings${q}`, label: t("Ratings", "评分") },
+        ]}
       />
 
       <KpiRow
@@ -54,86 +62,100 @@ export default function PlayRatings() {
         ]}
       />
 
-      <Card
-        title={t("Cumulative rating over time", "累计均分走势")}
-        source="play"
-        hint={t("The cumulative average includes all ratings received through each date.", "累计均分包括截至当日收到的全部评分。")}
-      >
-        <AreaChart
-          points={rows
-            .filter((x) => x.total_avg)
-            .map((x) => ({ x: x.date.slice(5), y: x.total_avg as number, label: x.date }))}
-          color="var(--src-play)"
-          height={200}
-          zeroBased={false}
-          yFmt={(v) => v.toFixed(2)}
-        />
-        <DataTable
-          columns={[t("Date", "日期"), t("Daily average", "当日均分"), t("Cumulative rating", "累计均分")]}
-          rows={rows
-            .slice()
-            .reverse()
-            .slice(0, 120)
-            .map((x) => [
-              x.date,
-              x.daily_avg ? x.daily_avg.toFixed(2) : t("No ratings", "（当日无评分）"),
-              x.total_avg ? x.total_avg.toFixed(3) : "—",
-            ])}
-        />
-      </Card>
-
-      <Card title={t("Star distribution", "星级分布")} source="play" hint={t("Daily snapshots from the public Play Store listing.", "商店页公开数据，每天留一份历史快照。")}>
-        <BarsH items={bars} color="var(--src-play)" suffix={t("", " 条")} />
-      </Card>
-
-      {(d.play_reviews?.total ?? 0) > 0 && (
+      <div className="w-grid">
         <Card
-          title={t("Reviews", "评论原文")}
+          className="span-7"
+          title={t("Cumulative rating over time", "累计均分走势")}
           source="play"
-          hint={t("Reviews from the monthly Google Cloud Storage export.", "来自 Google Cloud Storage 月度导出的评论。")}
+          info={t("The cumulative average includes all ratings received through each date.", "累计均分包括截至当日收到的全部评分。")}
         >
-          <p className="hint">
-            {t("Total", "合计")} <b>{fmt(d.play_reviews.total)}</b> · {t("Replied", "已回复")} <b>{fmt(d.play_reviews.responded)}</b> ·{" "}
-            {t("≤2 stars", "≤2 星")} <b>{fmt(d.play_reviews.low)}</b>
-          </p>
+          <AreaChart
+            points={rows
+              .filter((x) => x.total_avg)
+              .map((x) => ({ x: x.date.slice(5), y: x.total_avg as number, label: x.date }))}
+            color="var(--src-play)"
+            height={200}
+            zeroBased={false}
+            yFmt={(v) => v.toFixed(2)}
+          />
           <DataTable
-            columns={[t("Submitted", "提交日"), t("Rating", "星级"), t("Version", "版本"), t("Language", "语言"), t("Review", "内容"), t("Reply", "回复")]}
-            open
-            rows={(d.play_reviews.items ?? []).slice(0, 30).map((r) => [
-              r.submitted,
-              "★".repeat(r.rating ?? 0) || "—",
-              r.app_version || "—",
-              r.reviewer_language || "—",
-              r.text || t("Rating only", "（只打分，无文字）"),
-              r.responded ? t("Replied", "已回复") : "",
-            ])}
+            columns={[t("Date", "日期"), t("Daily average", "当日均分"), t("Cumulative rating", "累计均分")]}
+            rows={rows
+              .slice()
+              .reverse()
+              .slice(0, 120)
+              .map((x) => [
+                x.date,
+                x.daily_avg ? x.daily_avg.toFixed(2) : t("No ratings", "（当日无评分）"),
+                x.total_avg ? x.total_avg.toFixed(3) : "—",
+              ])}
           />
         </Card>
-      )}
 
-      {Object.keys(d.play_rating_dims ?? {}).length > 0 && (
         <Card
-          title={t("Ratings by segment", "分组评分")}
+          className="span-5"
+          title={t("Star distribution", "星级分布")}
           source="play"
-          hint={t(
-            "Google reports averages for each segment. Days reported counts days with data, regardless of rating volume.",
-            "Google 仅提供各分组的均分。“出现天数”统计该分组有数据的天数，无法据此推算评分条数。",
-          )}
+          info={t("Daily snapshots from the public Play Store listing.", "商店页公开数据，每天留一份历史快照。")}
         >
-          {Object.entries(d.play_rating_dims ?? {}).map(([dim, rows]) => (
-            <div key={dim}>
-              <h4 className="sub">{DIM_LABEL[dim] ?? dim}</h4>
+          <BarsH items={bars} color="var(--src-play)" suffix={t("", " 条")} />
+        </Card>
+      </div>
+
+      {(hasReviews || hasSegments) && (
+        <div className={hasReviews && hasSegments ? "w-grid" : undefined}>
+          {hasReviews && (
+            <Card
+              className={hasSegments ? "span-7" : undefined}
+              title={t("Reviews", "评论原文")}
+              source="play"
+              info={t("Reviews from the monthly Google Cloud Storage export.", "来自 Google Cloud Storage 月度导出的评论。")}
+            >
+              <p className="hint">
+                {t("Total", "合计")} <b>{fmt(d.play_reviews.total)}</b> · {t("Replied", "已回复")} <b>{fmt(d.play_reviews.responded)}</b> ·{" "}
+                {t("≤2 stars", "≤2 星")} <b>{fmt(d.play_reviews.low)}</b>
+              </p>
               <DataTable
-                columns={[DIM_LABEL[dim] ?? dim, t("Cumulative rating", "累计均分"), t("Days reported", "出现天数")]}
-                rows={rows.map((r) => [
-                  dim === "country" ? regionLabel(r.name) : displayText(r.name),
-                  r.avg.toFixed(2),
-                  fmt(r.days),
+                columns={[t("Submitted", "提交日"), t("Rating", "星级"), t("Version", "版本"), t("Language", "语言"), t("Review", "内容"), t("Reply", "回复")]}
+                open
+                rows={(d.play_reviews.items ?? []).slice(0, 30).map((r) => [
+                  r.submitted,
+                  "★".repeat(r.rating ?? 0) || "—",
+                  r.app_version || "—",
+                  r.reviewer_language || "—",
+                  r.text || t("Rating only", "（只打分，无文字）"),
+                  r.responded ? t("Replied", "已回复") : "",
                 ])}
               />
-            </div>
-          ))}
-        </Card>
+            </Card>
+          )}
+
+          {hasSegments && (
+            <Card
+              className={hasReviews ? "span-5" : undefined}
+              title={t("Ratings by segment", "分组评分")}
+              source="play"
+              info={t(
+                "Google reports averages for each segment. Days reported counts days with data, regardless of rating volume.",
+                "Google 仅提供各分组的均分。“出现天数”统计该分组有数据的天数，无法据此推算评分条数。",
+              )}
+            >
+              {Object.entries(d.play_rating_dims ?? {}).map(([dim, dimRows]) => (
+                <div key={dim}>
+                  <h4 className="sub">{DIM_LABEL[dim] ?? dim}</h4>
+                  <DataTable
+                    columns={[DIM_LABEL[dim] ?? dim, t("Cumulative rating", "累计均分"), t("Days reported", "出现天数")]}
+                    rows={dimRows.map((r) => [
+                      dim === "country" ? regionLabel(r.name) : displayText(r.name),
+                      r.avg.toFixed(2),
+                      fmt(r.days),
+                    ])}
+                  />
+                </div>
+              ))}
+            </Card>
+          )}
+        </div>
       )}
     </>
   );

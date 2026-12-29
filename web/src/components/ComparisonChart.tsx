@@ -95,7 +95,7 @@ export function ComparisonChart({
   const detailed = hover !== null || selected !== null;
   const max = Math.max(0, ...groups.map(g => Math.max(g.value ?? 0, compare ? g.prev ?? 0 : 0)));
   const high = Math.max(4, niceTop(max));
-  const height = width > 1100 ? 260 : width > 680 ? 236 : 200;
+  const height = width > 1200 ? 306 : width > 900 ? 272 : width > 640 ? 236 : 200;
   const bottom = height - 26;
   const left = Math.max(27, fmt(high).length * 7 + 13);
   const step = (width - left - 4) / Math.max(1, groups.length);

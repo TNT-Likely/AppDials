@@ -7,21 +7,24 @@
   gap: 8px 12px;
 }
 .commerce-toolbar { justify-content: space-between; }
+.commerce-toolbar + .commerce-toolbar { margin-top: 10px; }
+.commerce-toolbar + .commerce-table { margin-top: 12px; }
 .commerce-toolbar h2, .commerce-toolbar .legend { margin: 0; }
+.commerce-toolbar h2 { display: inline-flex; align-items: center; gap: 6px; }
 .commerce-toolbar .legend { font-size: 12px; }
 .commerce-toolbar small, .commerce-coverage { color: var(--ink-3); font-size: 12px; }
 .commerce-toolbar .period-picker { background: var(--surface-sunk); }
 .commerce-period, .commerce-filters { max-width: 100%; gap: 8px; }
 .commerce-dates { gap: 5px; color: var(--ink-3); }
-.commerce-coverage { margin: 9px 0 18px; gap: 4px 18px; }
+.commerce-coverage { margin: 10px 0 14px; gap: 4px 18px; }
 .commerce-coverage b { color: var(--ink); font-weight: 600; }
 .commerce-coverage .incomplete { color: var(--warning); }
 .commerce-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 18px;
-  padding: 18px 0;
-  margin: 0 0 16px;
+  gap: 16px;
+  padding: 14px 0;
+  margin: 12px 0 14px;
   border-block: 1px solid var(--rule);
 }
 .commerce-metric { display: flex; flex-direction: column; gap: 4px; color: var(--ink-3); font-size: 13px; }

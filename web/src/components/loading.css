@@ -1,0 +1,133 @@
+/* 顶部细进度条、骨架屏与保留旧数据的平滑刷新态 */
+
+.ad-topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  z-index: 200;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  overflow: hidden;
+}
+.ad-topbar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 38%;
+  background: var(--accent);
+  border-radius: 99px;
+  animation: ad-topbar-slide 1.15s cubic-bezier(.4, 0, .2, 1) infinite;
+}
+@keyframes ad-topbar-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(310%); }
+}
+
+.ad-skel {
+  display: inline-block;
+  flex: none;
+  background: linear-gradient(
+    90deg,
+    var(--surface-sunk) 25%,
+    color-mix(in srgb, var(--rule) 72%, var(--surface)) 50%,
+    var(--surface-sunk) 75%
+  );
+  background-size: 200% 100%;
+  animation: ad-shimmer 1.45s ease-in-out infinite;
+}
+@keyframes ad-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.ad-stale {
+  position: relative;
+  transition: opacity .18s ease;
+}
+.ad-stale.is-loading {
+  opacity: .58;
+  pointer-events: auto;
+}
+
+.ad-skel-stack {
+  display: grid;
+  gap: var(--gap);
+}
+.ad-skel-card {
+  display: grid;
+  gap: 14px;
+  margin-bottom: 0;
+}
+.ad-skel-metric {
+  display: grid;
+  gap: 10px;
+  min-height: 104px;
+  align-content: center;
+  margin-bottom: 0;
+}
+.ad-skel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ad-skel-col {
+  display: grid;
+  gap: 8px;
+}
+.ad-skel-table {
+  display: grid;
+  gap: 0;
+}
+.ad-skel-tr {
+  display: grid;
+  gap: 16px;
+  align-items: center;
+  padding: 13px 0;
+  border-top: 1px solid var(--rule);
+}
+.ad-skel-tr:first-child {
+  border-top: none;
+}
+.ad-skel-inbox {
+  display: grid;
+}
+.ad-skel-review {
+  display: grid;
+  grid-template-columns: minmax(140px, 20%) minmax(0, 1fr) auto;
+  gap: 20px;
+  padding: 20px 0;
+  border-top: 1px solid var(--rule);
+  align-items: start;
+}
+.ad-skel-admin-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--rule);
+}
+.ad-shell-skel {
+  min-height: 75svh;
+}
+
+@media (max-width: 720px) {
+  .ad-skel-review {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .ad-shell-skel {
+    grid-template-columns: 1fr;
+  }
+  .ad-shell-skel .dashboard-nav {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ad-skel, .ad-topbar::after {
+    animation: none !important;
+  }
+}

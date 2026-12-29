@@ -2,7 +2,7 @@
 
 English · [简体中文](roadmap.zh-CN.md) · [Project overview](../README.md)
 
-**Updated December 27, 2026 · AppDials 0.9.1**
+**Updated December 29, 2026 · AppDials 0.10.0**
 
 ## What should a developer be able to decide?
 
@@ -15,8 +15,15 @@ English · [简体中文](roadmap.zh-CN.md) · [Project overview](../README.md)
 | 0.8.0 | Investigate revenue and acquisition, triage reviews, repair missing data, export rows and control report access |
 | 0.9.0 | Try the dashboard online, import reports locally, investigate acquisition changes and share recaps, profiles and badges |
 | 0.9.1 | Create a yearly, monthly or milestone recap straight from local store reports |
+| 0.10.0 | Widescreen 12-column dashboards, zero-flash skeleton loading, consolidated navigation and drawer-based controls |
 | 0.9.x · Candidate | Tune alerts by app and extend coverage using verified store samples |
 | 1.0 · Candidate | Verify upgrades, recovery and sustained operation across both supported architectures |
+
+## 0.10.0 · Widescreen clarity and smooth loading
+
+- **Zero-flash loading.** Moved lazy route suspense inside the workspace shell, added structured skeletons and a top progress bar, enabled hover prefetching, and preserved previous views during filter, period, app and pagination updates. Fixed initial empty-state flashes across all admin pages.
+- **Widescreen layout.** Expanded the workspace container up to `1920px` with a 12-column grid, proportional chart heights on large monitors, and a unified sidebar shell for Settings.
+- **Focused pages.** Consolidated sidebar platform links with in-page sub-navigation tabs while preserving every existing URL, decluttered Overview and Releases (single toolbar, tabbed evidence, slide-over drawers for rollout settings and events), split Data health and Subscriptions into clear tabs, and moved verbose methodology notes into compact info popovers.
 
 ## 0.9.1 · From a store file to a shareable image
 

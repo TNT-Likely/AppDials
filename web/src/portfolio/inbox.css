@@ -1,18 +1,20 @@
-.inbox-tools, .inbox-line, .inbox-filters, .inbox-actions, .inbox-pages, .inbox-editor {
+.inbox-tools, .inbox-tools-main, .inbox-line, .inbox-filters, .inbox-actions, .inbox-pages, .inbox-editor {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
 }
 .inbox-tools { justify-content: space-between; gap: 14px; }
+.inbox-tools-main { max-width: 100%; }
 .inbox-tools .rc-seg { max-width: 100%; }
 .inbox-tools .rc-seg button { white-space: nowrap; padding-inline: 13px; }
 .inbox-tools .rc-seg button span { font-variant-numeric: tabular-nums; opacity: .75; }
 .inbox-search {
-  display: flex; align-items: center; gap: 8px; min-width: 0; width: 245px; padding: 0 11px;
+  display: flex; align-items: center; gap: 8px; min-width: 0; width: clamp(220px, 24vw, 340px); padding: 0 11px;
   border-radius: 10px; border: 1px solid var(--rule-strong); color: var(--ink-3);
 }
 .inbox-search:focus-within { border-color: var(--accent); }
 .inbox-search input { appearance: none; width: 100%; padding: 7px 0; color: var(--ink); border: 0; background: none; font-size: 13px; outline: 0; }
 .inbox-filters { margin-top: 14px; }
 .inbox-filters + .inbox-filters { margin-top: 8px; }
+.inbox-list { margin-top: 14px; }
 .inbox-hint, .inbox-meta { margin: 10px 0; color: var(--ink-3); font-size: 12px; }
 .inbox-review {
   display: grid; grid-template-columns: minmax(140px, 20%) minmax(0, 1fr) auto;

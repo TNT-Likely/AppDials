@@ -7,7 +7,9 @@ import { get } from "../api";
 import { Delta, shortDate } from "../components/ComparisonChart";
 import { FeedbackList } from "../components/FeedbackList";
 import { Icon } from "../components/Icon";
+import { Skeleton, StaleOverlay, TableSkeleton } from "../components/Loading";
 import { Select } from "../components/controls";
+import { InfoTip } from "../components/ui";
 import { fmt } from "../data";
 import { displayText, isEnglish, t } from "../i18n";
 import type {
@@ -169,7 +171,7 @@ function DigestCard({ digest, apps, appCount, generatedAt }: {
   const hidden = rows.length - shown.length;
   const checked = new Date(generatedAt);
   return (
-    <section className="card digest">
+    <section className="card digest span-5">
       <div className="panel-heading">
         <h2>{t("Today's brief", "今日简报")}</h2>
         {digest.total > 0 && (
@@ -403,9 +405,18 @@ function AppsCard({ apps, ranking }: { apps: PortfolioApp[]; ranking: Portfolio[
   const on = (column: Column) => column === sort.column;
 
   return (
-    <section className="card apps">
+    <section className="card apps span-12">
       <div className="panel-heading apps-toolbar">
-        <h2>{t("All apps", "全部应用")}</h2>
+        <h2 className="apps-heading">
+          {t("All apps", "全部应用")}
+          <InfoTip
+            label={t("Sorting and comparison note", "排序与统计口径说明")}
+            text={t(
+              "Each app shows its own latest reported week. Sorting compares apps on one platform over one week that every ranked app reported in full.",
+              "各应用按各自最新的一周显示。排序只在同平台内比较，并且要求参与排名的应用在同一周内每天都有数据。",
+            )}
+          />
+        </h2>
         <div className="sort-by">
           {t("Sort by", "排序方式")}
           <Select value={metric} aria-label={t("Sort by", "排序方式")}
@@ -465,59 +476,102 @@ function AppsCard({ apps, ranking }: { apps: PortfolioApp[]; ranking: Portfolio[
           </tbody>
         </table>
       </div>
-      <p className="foot-note">
-        {t("Each app shows its own latest reported week. Sorting compares apps on one platform over one week that every ranked app reported in full.",
-          "各应用按各自最新的一周显示。排序只在同平台内比较，并且要求参与排名的应用在同一周内每天都有数据。")}
-      </p>
     </section>
   );
 }
 
 // ── 页面 ───────────────────────────────────────────────────────────────
 
-type Loaded = { data: Portfolio } | { error: string };
+function PortfolioSkeleton() {
+  return (
+    <div className="ad-skel-stack" aria-busy="true" aria-label={t("Loading data…", "加载数据中…")}>
+      <div className="w-grid" style={{ marginBottom: 0 }}>
+        <div className="card span-5 ad-skel-card">
+          <div className="ad-skel-row">
+            <Skeleton width={120} height={20} />
+            <Skeleton width={96} height={14} />
+          </div>
+          <Skeleton width="100%" height={40} radius={8} />
+          <Skeleton width="92%" height={40} radius={8} />
+          <Skeleton width="84%" height={40} radius={8} />
+        </div>
+        <div className="card span-7 ad-skel-card">
+          <div className="ad-skel-row">
+            <Skeleton width={150} height={20} />
+            <Skeleton width={110} height={14} />
+          </div>
+          <Skeleton width="100%" height={56} radius={10} />
+          <Skeleton width="90%" height={56} radius={10} />
+        </div>
+      </div>
+      <TableSkeleton rows={5} cols={6} />
+    </div>
+  );
+}
 
 /** `onStatus`：把数据交给外壳，由它画在页面标题的右侧。 */
 export default function PortfolioPage({ onStatus }: { onStatus?: (data: Portfolio | null) => void }) {
-  const [state, setState] = useState<Loaded | null>(null);
+  const [data, setData] = useState<Portfolio | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
   const sequence = useRef(0);
   const load = useCallback(() => {
     const id = ++sequence.current;
-    setState(null);
+    setLoading(true);
+    setError(null);
     get<Portfolio>("/api/portfolio").then(
-      data => { if (id === sequence.current) setState({ data }); },
+      next => {
+        if (id === sequence.current) {
+          setData(next);
+          setLoading(false);
+        }
+      },
       (err: unknown) => {
-        if (id === sequence.current) setState({ error: err instanceof Error ? err.message : String(err) });
+        if (id === sequence.current) {
+          setError(err instanceof Error ? err.message : String(err));
+          setLoading(false);
+        }
       },
     );
   }, []);
   useEffect(() => { load(); }, [load]);
 
-  const data = state && "data" in state ? state.data : null;
   useEffect(() => { onStatus?.(data); }, [onStatus, data]);
   useEffect(() => () => onStatus?.(null), [onStatus]);
 
-  if (state && "error" in state) {
-    return (
-      <div className="alerts">
-        <div className="alert critical" role="alert">
-          <span className="ico">⚠️</span>
-          <span className="txt">
-            {state.error}{" "}
-            <button className="btn" onClick={load}>{t("Retry", "重试")}</button>
-          </span>
-        </div>
+  const alertBanner = error && (
+    <div className="alerts">
+      <div className="alert critical" role="alert">
+        <span className="ico">⚠️</span>
+        <span className="txt">
+          {error}{" "}
+          <button className="btn" onClick={load}>{t("Retry", "重试")}</button>
+        </span>
       </div>
+    </div>
+  );
+
+  if (error && !data) return alertBanner;
+  if (!data) return <PortfolioSkeleton />;
+  if (!data.apps.length) {
+    return (
+      <StaleOverlay loading={loading}>
+        {alertBanner}
+        <p className="empty">{t("No apps yet.", "还没有应用。")}</p>
+      </StaleOverlay>
     );
   }
-  if (!data) return <p className="empty">{t("Loading data…", "加载数据中…")}</p>;
-  if (!data.apps.length) return <p className="empty">{t("No apps yet.", "还没有应用。")}</p>;
   const apps = new Map(data.apps.map(app => [app.key, app]));
   return (
-    <div className="portfolio">
-      <DigestCard digest={data.digest} apps={apps} appCount={data.apps.length} generatedAt={data.generated_at} />
-      <PortfolioInsights data={data} />
-      <AppsCard apps={data.apps} ranking={data.ranking} />
-    </div>
+    <StaleOverlay loading={loading}>
+      {alertBanner}
+      <div className="portfolio w-grid">
+        <DigestCard digest={data.digest} apps={apps} appCount={data.apps.length} generatedAt={data.generated_at} />
+        <div className="portfolio-insights span-7">
+          <PortfolioInsights data={data} />
+        </div>
+        <AppsCard apps={data.apps} ranking={data.ranking} />
+      </div>
+    </StaleOverlay>
   );
 }

@@ -34,7 +34,7 @@ Save this as `compose.yml` and run `docker compose up -d` in the same folder. Th
 ```yaml
 services:
   appdials:
-    image: ghcr.io/tnt-likely/appdials:0.9.1
+    image: ghcr.io/tnt-likely/appdials:0.10.0
     ports:
       - "${APPDIALS_BIND:-127.0.0.1}:${APPDIALS_PORT:-8080}:8080"
     environment:
@@ -52,12 +52,12 @@ docker compose up -d
 docker compose logs appdials
 ```
 
-The same image is on Docker Hub as `sunxiao0721/appdials:0.9.1`. Use it in the `image` line when Docker Hub is easier to reach from your server. Each [release](https://github.com/TNT-Likely/AppDials/releases/latest) also attaches a `compose.yml` with that version pinned.
+The same image is on Docker Hub as `sunxiao0721/appdials:0.10.0`. Use it in the `image` line when Docker Hub is easier to reach from your server. Each [release](https://github.com/TNT-Likely/AppDials/releases/latest) also attaches a `compose.yml` with that version pinned.
 
 Without Compose:
 
 ```sh
-docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.9.1
+docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.10.0
 ```
 
 ### Deploy with one click

@@ -462,6 +462,8 @@ def test_brief_is_sent_once_a_day_and_retries_after_failure(db, monkeypatch, por
 def test_brief_gives_up_after_four_attempts_and_can_stay_quiet(db, monkeypatch, portfolio_apps, brief_settings):
     from src.services import automation, brief_sender
 
+    real_local_now = brief_sender.local_now
+    monkeypatch.setattr(brief_sender, "local_now", lambda now=None: real_local_now(now or NOW))
     channel = brief_channel(db)
     automation.write(db, "brief", {"enabled": True, "time": "09:00", "channel_id": channel.id})
     db.commit()

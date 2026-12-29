@@ -26,6 +26,82 @@
   width: 24ch;
 }
 
+/* 顶部操作栏与分页签 */
+.admin-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-bottom: var(--gap);
+}
+.admin-toolbar-note {
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+.admin-tabs-bar {
+  margin-bottom: var(--gap);
+}
+
+/* 紧凑提示行（可内联 InfoTip） */
+.admin-hint-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+
+/* 宽屏栅格中的管理卡片：统一间距，避免嵌套双重底部留白 */
+.w-grid .admin-section,
+.w-stack .admin-section {
+  margin-bottom: 0;
+}
+.w-grid .admin-section .admin-field input[type="text"],
+.w-grid .admin-section .admin-field input[type="password"],
+.w-grid .admin-section .admin-field input:not([type]),
+.w-grid .admin-section .ui-select {
+  width: 100%;
+  max-width: 100%;
+}
+
+/* 连接 / 渠道 / 订阅列表行：宽屏左右分布，窄屏自动折行 */
+.admin-section .conn-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.admin-section .conn-main {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+.admin-section .conn-actions {
+  margin-top: 0;
+  flex: none;
+}
+.admin-section .conn-discovered,
+.admin-section .sub-cron-edit {
+  flex-basis: 100%;
+}
+
+/* 右侧抽屉表单 */
+.ui-drawer-body .ui-select {
+  width: 100%;
+  max-width: 100%;
+}
+.ui-drawer-body .admin-field .af-help {
+  max-width: 100%;
+}
+.drawer-form-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--rule);
+}
+
 .credential-file {
   position: relative;
   display: flex;
@@ -56,23 +132,66 @@
   color: var(--accent);
 }
 
-/* 每日简报：两个开关各占一行，按钮行独占一行 */
+/* 定时备份与运营提醒 */
+fieldset.automation {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.automation-fields {
+  display: grid;
+  grid-template-columns: minmax(200px, 1.4fr) auto auto;
+  gap: 10px 16px;
+  align-items: start;
+}
+.automation-fields .admin-field {
+  margin-bottom: 10px;
+}
+.backup-history {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rule);
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.backup-history summary {
+  cursor: pointer;
+  font-weight: 560;
+  color: var(--ink);
+}
+@media (max-width: 720px) {
+  .automation-fields {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 每日简报：时间与渠道并排对齐，开关与按钮清晰分层 */
 .brief-controls .af-inline,
 .brief-controls .admin-actions {
   display: flex;
 }
-
 .brief-controls .admin-actions {
-  margin: 12px 0;
+  margin: 14px 0 4px;
 }
-
-/* 时间和渠道都带一行标签，顶对齐 */
-.brief-controls .admin-inline-form {
-  align-items: flex-start;
+.brief-fields {
+  display: grid;
+  grid-template-columns: minmax(200px, 1fr) minmax(200px, 1fr);
+  gap: 10px 18px;
+  align-items: start;
+  margin: 12px 0 4px;
+  max-width: 680px;
 }
-
+.brief-fields .admin-field {
+  margin-bottom: 8px;
+}
 .brief-controls .ui-time {
   justify-self: start;
+}
+@media (max-width: 640px) {
+  .brief-fields {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* 状态行和历史里的渠道错误可能很长、没有空格 */
@@ -80,19 +199,33 @@
 .brief-history {
   overflow-wrap: anywhere;
 }
-
+.brief-status {
+  margin-top: 10px;
+}
+.brief-status .hint {
+  margin-bottom: 4px;
+}
 .brief-history ul {
   margin: 4px 0 12px;
   padding-left: 18px;
 }
-
 .brief-history a {
   color: var(--ink-2);
   text-decoration-color: var(--rule-strong);
   text-underline-offset: 3px;
 }
-
 .brief-history a:hover {
   color: var(--ink);
   text-decoration-color: var(--accent);
+}
+
+/* 执行日志与自检骨架行 */
+.run-logs-skel {
+  display: grid;
+  gap: 8px;
+  padding: 6px 0 2px;
+}
+.doctor-row-skel {
+  align-items: center;
+  min-height: 36px;
 }

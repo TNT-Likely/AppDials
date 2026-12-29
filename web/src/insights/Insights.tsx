@@ -28,13 +28,15 @@ interface Insight {
 
 const signed = (value: number) => (value > 0 ? "+" : "") + fmt(value);
 
-function Insights({ rows, days }: { rows: Insight[]; days: number }) {
+function Insights({ rows, days, compact = false }: { rows: Insight[]; days: number; compact?: boolean }) {
   if (!rows.length) return null;
   return (
-    <section className="card insights">
+    <section className={`card insights${compact ? " insight-compact" : ""}`}>
       <div className="panel-heading">
         <h2>{t("Acquisition insights", "获客洞察")}</h2>
-        <span>{t(`${days} days vs. previous ${days}`, `近 ${days} 天对比前 ${days} 天`)}</span>
+        <span>{compact
+          ? t(`${days}D vs. prior`, `近 ${days} 天对比上期`)
+          : t(`${days} days vs. previous ${days}`, `近 ${days} 天对比前 ${days} 天`)}</span>
       </div>
       {rows.map(row => (
         <div className="insight-row" key={row.title}>
@@ -46,7 +48,12 @@ function Insights({ rows, days }: { rows: Insight[]; days: number }) {
   );
 }
 
-export function AppInsights({ data, days, query }: { data: Metrics; days: number; query: string }) {
+export function AppInsights({ data, days, query, compact = false }: {
+  data: Metrics;
+  days: number;
+  query: string;
+  compact?: boolean;
+}) {
   const rows: Insight[] = [];
   const steady: string[] = [];
   for (const metric of metrics) {
@@ -85,6 +92,21 @@ export function AppInsights({ data, days, query }: { data: Metrics; days: number
     });
   }
   if (!rows.length && steady.length) {
+    if (compact) {
+      return (
+        <section className="card insights insight-compact is-quiet">
+          <div className="panel-heading">
+            <h2>{t("Acquisition insights", "获客洞察")}</h2>
+            <span className="insight-status">{t("Steady", "平稳")}</span>
+          </div>
+          <p className="insight-quiet-copy">
+            <strong>{steady.join(" / ")}</strong> · {t(
+              `Both ${days}-day periods complete. No change reached both 20% and 10 events.`,
+              `两期各 ${days} 天数据完整，变化未同时达到 20% 和 10 次。`)}
+          </p>
+        </section>
+      );
+    }
     return (
       <p className="insight-quiet">
         <strong>{t("Acquisition insights", "获客洞察")}</strong> · {steady.join(" / ")} · {t(
@@ -93,7 +115,7 @@ export function AppInsights({ data, days, query }: { data: Metrics; days: number
       </p>
     );
   }
-  return <Insights rows={rows} days={days} />;
+  return <Insights rows={rows} days={days} compact={compact} />;
 }
 
 export function PortfolioInsights({ data }: { data: Portfolio }) {

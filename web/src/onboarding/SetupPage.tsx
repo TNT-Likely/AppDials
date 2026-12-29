@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { get, post, patch } from "../api";
 import { Select } from "../components/controls";
+import { AdminSkeleton, Skeleton } from "../components/Loading";
 import { LanguageSwitch, t } from "../i18n";
 import { collectorLabel, localField } from "../admin/fields";
 import { adminMessage } from "../admin/messages";
@@ -349,7 +350,11 @@ export function SetupPage() {
             : check ? <Link to="/admin/apps">{t("Review linked apps", "检查应用绑定")}</Link>
               : <Link to="/admin/connections">{t("Review credentials", "检查凭据")}</Link>}
         </div>}
-        {!quick && !setup && !error && <p role="status">{t("Loading connection options…", "正在加载接入选项…")}</p>}
+        {!quick && !setup && !error && (
+          <div role="status" aria-label={t("Loading connection options…", "正在加载接入选项…")}>
+            <AdminSkeleton rows={3} />
+          </div>
+        )}
         {binding ? <CollectionProgress binding={binding} /> : provider && (
           <>
             <section className="card onboarding-step">
@@ -573,7 +578,19 @@ function CollectionProgress({ binding }: { binding: Binding }) {
       <Link to={`/setup?mode=api&app=${encodeURIComponent(binding.app.key)}`}>{t("Connect another platform", "接入其他平台")}</Link>
       <Link to="/admin/runs">{t("Run history", "执行记录")}</Link>
     </div>
-    {!rows && <p role="status">{t("Loading scheduled collectors…", "正在加载采集任务…")}</p>}
+    {!rows && (
+      <div className="ad-skel-col" role="status" aria-busy="true" aria-label={t("Loading scheduled collectors…", "正在加载采集任务…")} style={{ marginTop: 14 }}>
+        {[0, 1, 2].map(i => (
+          <div className="ad-skel-admin-row" key={i}>
+            <div className="ad-skel-col" style={{ flex: 1 }}>
+              <Skeleton width="38%" height={15} radius={6} />
+              <Skeleton width="56%" height={12} radius={6} />
+            </div>
+            <Skeleton width={82} height={32} radius={10} />
+          </div>
+        ))}
+      </div>
+    )}
     {rows && <ul className="onboarding-jobs">
       {rows.map(row => {
         const active = starting(row);

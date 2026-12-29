@@ -3,7 +3,7 @@ import { AreaChart, BarsH, BenchmarkRow, regionLabel } from "../components/chart
 import { Coverage, useComparisonPeriod } from "../components/ComparisonPeriod";
 import { Select } from "../components/controls";
 import { Icon } from "../components/Icon";
-import { Card, DataTable, KpiRow, SourceBanner } from "../components/ui";
+import { Card, DataTable, InfoTip, KpiRow, PlatformSubNav, SectionHeading } from "../components/ui";
 import { fmt, useMetrics } from "../data";
 import { displayText, locale, t } from "../i18n";
 import type { DownloadKind, Metrics } from "../types";
@@ -69,7 +69,13 @@ function AcquisitionChange({ report, days }: Metrics["acquisition"]) {
   };
   return <section className="card commerce-card">
     <div className="commerce-toolbar">
-      <h2>{t("Acquisition changes", "获客变化")}</h2>
+      <h2>
+        {t("Acquisition changes", "获客变化")}
+        <InfoTip text={t(
+          "Compares the selected period against the immediately preceding window of equal length.",
+          "按上方所选区间对比紧邻的上一等长周期；下方漏斗与分布卡片按各自口径展示。",
+        )} />
+      </h2>
       {controls}
     </div>
     <Coverage previous={previous} covered={now.covered} prior={before.covered} />
@@ -148,6 +154,7 @@ function AcquisitionChange({ report, days }: Metrics["acquisition"]) {
 
 export default function Acquisition() {
   const d = useMetrics();
+  const q = d.app.key ? `?app=${encodeURIComponent(d.app.key)}` : "";
   const funnel = (d.funnel ?? []).map((row) => ({ ...row, stage: displayText(row.stage) }));
   const stageValue = (stage: string) => d.funnel?.find((row) => row.stage === stage)?.value ?? null;
   const impressions = stageValue("展示次数");
@@ -169,11 +176,73 @@ export default function Acquisition() {
   const rate = (current?: number | null, previous?: number | null) =>
     current != null && previous ? `${((current / previous) * 100).toFixed(1)}%` : "—";
 
+  const hasWebRef = Boolean(webRef && main?.stars != null);
+  const hasBench = Boolean(conversion);
+  const hasReferrers = referrers.length > 0;
+  const benchCard = conversion && (
+    <Card
+      title={t("Peer benchmarks", "转化率的同类对比")}
+      info={t("Conversion rate against the App Store peer group.", "与 App Store 同类应用的转化率对比。")}
+    >
+      <div className="bench">
+        <BenchmarkRow
+          metric={displayText(conversion.metric)}
+          value={conversion.value}
+          p25={conversion.p25}
+          p50={conversion.p50}
+          p75={conversion.p75}
+          lowerIsBetter={conversion.lower_is_better}
+        />
+      </div>
+    </Card>
+  );
+  const webRefCard = webRef && main?.stars != null && (
+    <Card
+      title={t("Web referrals and GitHub", "网页引荐与 GitHub")}
+      info={t("Web referrals combine all websites. GitHub traffic is not attributed separately.",
+        "网页引荐包含所有站点，无法单独归因到 GitHub。")}
+    >
+      <DataTable open columns={["GitHub Stars", t("Release downloads", "版本下载"), t("Web referrals/day", "日均网页引荐")]}
+        rows={[[fmt(main.stars), fmt(main.release_downloads_total), fmt(webRef.value)]]} />
+    </Card>
+  );
+  const referrersCard = hasReferrers && (
+    <Card
+      title={t("Referring apps", "引荐来源应用")}
+      source="ios"
+      info={t("Apple identifies the referring app only for downloads through app links. Search and browse traffic are excluded.",
+        "仅 App 引荐下载有来源 App 的标识，商店搜索和浏览流量不在此列。")}
+    >
+      <BarsH
+        items={referrers.slice(0, 10)}
+        color="var(--series-2)"
+        suffix={t("", " 次")}
+      />
+      <DataTable
+        columns={[t("Referring app", "来源 App"), "Bundle ID", t("Downloads", "带来下载")]}
+        rows={referrers.slice(0, 12).map((r) => [r.name, r.bundle, fmt(r.value)])}
+      />
+    </Card>
+  );
+
   return (
     <>
-      <SourceBanner src="ios" label="App Store Connect · iOS" />
+      <PlatformSubNav
+        src="ios"
+        label="App Store Connect · iOS"
+        items={[
+          { to: `/trends${q}`, label: t("Trends", "趋势") },
+          { to: `/acquisition${q}`, label: t("Acquisition", "获客") },
+        ]}
+      />
 
       {d.acquisition?.days.length > 0 && <AcquisitionChange {...d.acquisition} />}
+
+      <SectionHeading
+        src="ios"
+        title={t("Storefront funnel & discovery", "商店曝光与转化")}
+        note={t("Fixed 90-day funnel & local Analytics history", "近 90 天漏斗与本地 Analytics 历史，独立于上方对比区间")}
+      />
 
       <KpiRow
         tiles={[
@@ -187,64 +256,76 @@ export default function Acquisition() {
         ]}
       />
 
-      {funnel.length > 0 && (
-        <Card title={t("Conversion funnel · 90 days", "转化漏斗（近 90 天）")} hint={t("Percentages compare each stage with the one before it.", "相邻阶段的转化率标在括号里。")}>
-          <BarsH
-            items={funnel.map((f, i) => ({
-              name: i === 0 ? f.stage : `${f.stage} (${rate(f.value, funnel[i - 1]?.value)})`,
-              value: f.value,
-            }))}
-          />
-          <DataTable
-            columns={[t("Stage", "阶段"), t("Value", "数值"), t("From previous stage", "对上一阶段")]}
-            rows={funnel.map((f, i) => [f.stage, fmt(f.value), rate(f.value, funnel[i - 1]?.value)])}
-          />
-        </Card>
-      )}
+      {(funnel.length > 0 || disc.length > 0) && (
+        <div className="w-grid">
+          {funnel.length > 0 && (
+            <Card
+              className={disc.length > 0 ? "span-5" : "span-12"}
+              title={t("Conversion funnel · 90 days", "转化漏斗（近 90 天）")}
+              info={t("Percentages compare each stage with the one before it.", "相邻阶段的转化率标在括号里。")}
+            >
+              <BarsH
+                items={funnel.map((f, i) => ({
+                  name: i === 0 ? f.stage : `${f.stage} (${rate(f.value, funnel[i - 1]?.value)})`,
+                  value: f.value,
+                }))}
+              />
+              <DataTable
+                columns={[t("Stage", "阶段"), t("Value", "数值"), t("From previous stage", "对上一阶段")]}
+                rows={funnel.map((f, i) => [f.stage, fmt(f.value), rate(f.value, funnel[i - 1]?.value)])}
+              />
+            </Card>
+          )}
 
-      {disc.length > 0 && (
-        <Card
-          title={t("Impressions and product page views", "曝光与产品页浏览走势")}
-          source="ios"
-          hint={t(`App Store analytics · ${fmt(d.discovery_daily.length)} days on file.`,
-            `来自 App Store 分析报告，本地已存 ${fmt(d.discovery_daily.length)} 天。`)}
-        >
-          <div className="legend">
-            <span className="item">
-              <span className="swatch" style={{ background: "var(--series-1)" }} />
-              {t("Impressions", "展示次数")}
-            </span>
-            <span className="item">
-              <span className="swatch" style={{ background: "var(--series-2)" }} />
-              {t("Product page views", "产品页浏览")}
-            </span>
-          </div>
-          <AreaChart
-            label={t("Impressions", "展示次数")}
-            points={disc.map((x) => ({ x: x.date.slice(5), y: x.impressions, label: x.date }))}
-            height={220}
-            overlay={{
-              label: t("Product page views", "产品页浏览"),
-              points: disc.map((x) => ({ x: x.date.slice(5), y: x.page_views, label: x.date })),
-            }}
-          />
-          <DataTable
-            columns={[t("Date", "日期"), t("Impressions", "展示"), t("Product page views", "产品页浏览"), t("View rate", "展示→浏览")]}
-            rows={disc
-              .slice()
-              .reverse()
-              .map((x) => [
-                x.date,
-                fmt(x.impressions),
-                fmt(x.page_views),
-                x.impressions ? `${((x.page_views / x.impressions) * 100).toFixed(1)}%` : "—",
-              ])}
-          />
-        </Card>
+          {disc.length > 0 && (
+            <Card
+              className={funnel.length > 0 ? "span-7" : "span-12"}
+              title={t("Impressions and product page views", "曝光与产品页浏览走势")}
+              source="ios"
+              info={t(`App Store analytics · ${fmt(d.discovery_daily.length)} days on file.`,
+                `来自 App Store 分析报告，本地已存 ${fmt(d.discovery_daily.length)} 天。`)}
+            >
+              <div className="legend">
+                <span className="item">
+                  <span className="swatch" style={{ background: "var(--series-1)" }} />
+                  {t("Impressions", "展示次数")}
+                </span>
+                <span className="item">
+                  <span className="swatch" style={{ background: "var(--series-2)" }} />
+                  {t("Product page views", "产品页浏览")}
+                </span>
+              </div>
+              <AreaChart
+                label={t("Impressions", "展示次数")}
+                points={disc.map((x) => ({ x: x.date.slice(5), y: x.impressions, label: x.date }))}
+                height={220}
+                overlay={{
+                  label: t("Product page views", "产品页浏览"),
+                  points: disc.map((x) => ({ x: x.date.slice(5), y: x.page_views, label: x.date })),
+                }}
+              />
+              <DataTable
+                columns={[t("Date", "日期"), t("Impressions", "展示"), t("Product page views", "产品页浏览"), t("View rate", "展示→浏览")]}
+                rows={disc
+                  .slice()
+                  .reverse()
+                  .map((x) => [
+                    x.date,
+                    fmt(x.impressions),
+                    fmt(x.page_views),
+                    x.impressions ? `${((x.page_views / x.impressions) * 100).toFixed(1)}%` : "—",
+                  ])}
+              />
+            </Card>
+          )}
+        </div>
       )}
 
       <div className="grid2">
-        <Card title={t("Downloads by region", "下载地区分布")} hint={t("First-time downloads across all available sales reports.", "销售报告口径，全部已入库的日期累计。")}>
+        <Card
+          title={t("Downloads by region", "下载地区分布")}
+          info={t("First-time downloads across all available sales reports.", "销售报告口径，全部已入库的日期累计。")}
+        >
           <BarsH items={territories} />
           <DataTable
             columns={[t("Region", "地区"), t("First-time downloads", "首次下载")]}
@@ -252,7 +333,10 @@ export default function Acquisition() {
           />
         </Card>
 
-        <Card title={t("Traffic sources", "流量来源")} hint={t("Average daily unique devices viewing the product page.", "产品页浏览的日均独立设备数。")}>
+        <Card
+          title={t("Traffic sources", "流量来源")}
+          info={t("Average daily unique devices viewing the product page.", "产品页浏览的日均独立设备数。")}
+        >
           <BarsH items={sources} suffix={t("/day", " /天")} />
           <DataTable
             columns={[t("Source", "来源"), t("Devices per day", "日均独立设备")]}
@@ -261,47 +345,25 @@ export default function Acquisition() {
         </Card>
       </div>
 
-      {conversion && (
-        <Card title={t("Peer benchmarks", "转化率的同类对比")} hint={t("Conversion rate against the App Store peer group.", "与 App Store 同类应用的转化率对比。")}>
-          <div className="bench">
-            <BenchmarkRow
-              metric={displayText(conversion.metric)}
-              value={conversion.value}
-              p25={conversion.p25}
-              p50={conversion.p50}
-              p75={conversion.p75}
-              lowerIsBetter={conversion.lower_is_better}
-            />
+      {hasReferrers && (hasBench || hasWebRef) ? (
+        <div className="grid2">
+          <div className="w-stack">
+            {benchCard}
+            {webRefCard}
           </div>
-        </Card>
-      )}
-
-      {referrers.length > 0 && (
-        <Card
-          title={t("Referring apps", "引荐来源应用")}
-          source="ios"
-          hint={t("Apple identifies the referring app only for downloads through app links. Search and browse traffic are excluded.",
-            "仅 App 引荐下载有来源 App 的标识，商店搜索和浏览流量不在此列。")}
-        >
-          <BarsH
-            items={referrers.slice(0, 10)}
-            color="var(--series-2)"
-            suffix={t("", " 次")}
-          />
-          <DataTable
-            columns={[t("Referring app", "来源 App"), "Bundle ID", t("Downloads", "带来下载")]}
-            rows={referrers.slice(0, 12).map((r) => [r.name, r.bundle, fmt(r.value)])}
-          />
-        </Card>
-      )}
-
-      {webRef && main?.stars != null && (
-        <Card title={t("Web referrals and GitHub", "网页引荐与 GitHub")}
-          hint={t("Web referrals combine all websites. GitHub traffic is not attributed separately.",
-            "网页引荐包含所有站点，无法单独归因到 GitHub。")}>
-          <DataTable open columns={["GitHub Stars", t("Release downloads", "版本下载"), t("Web referrals/day", "日均网页引荐")]}
-            rows={[[fmt(main.stars), fmt(main.release_downloads_total), fmt(webRef.value)]]} />
-        </Card>
+          {referrersCard}
+        </div>
+      ) : hasBench && hasWebRef ? (
+        <div className="grid2">
+          {benchCard}
+          {webRefCard}
+        </div>
+      ) : (
+        <>
+          {benchCard}
+          {referrersCard}
+          {webRefCard}
+        </>
       )}
     </>
   );

@@ -155,7 +155,7 @@ export function AreaChart({
       </div>
     );
 
-  const H = height;
+  const H = Math.max(height, Math.min(310, Math.round(W * 0.23)));
   const dataMax = Math.max(...allY);
   const dataMin = Math.min(...allY);
   // 非零基时留出 15% 的余量，让曲线不贴边
@@ -643,7 +643,7 @@ export function StackedArea({
       </div>
     );
 
-  const H = height;
+  const H = Math.max(height, Math.min(310, Math.round(W * 0.23)));
   // 右边距要塞得下直标（版本号最长 4 位 + 边距）
   const pad = { t: 12, r: 46, b: 26, l: 46 };
   const totals = points.map((p) => order.reduce((s, k) => s + (p.bands[k] ?? 0), 0));

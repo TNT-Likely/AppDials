@@ -5,7 +5,7 @@ import "./styles.css";
 import "./dashboard.css";
 import { HashRouter, Route, Routes, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { AuthProvider, LoginPage, useAuth } from "./auth";
-import { t } from "./i18n";
+import { ShellSkeleton } from "./components/Loading";
 
 const App = lazy(() => import("./App"));
 const Site = lazy(() => import("./site/Site"));
@@ -40,7 +40,7 @@ function Gate() {
       period: params.get("period") ?? "",
     }} />;
   }
-  if (status === "checking") return <p className="empty">{t("Checking session…", "检查登录状态…")}</p>;
+  if (status === "checking") return <ShellSkeleton />;
   return status === "out" ? <LoginPage /> : <App />;
 }
 
@@ -56,7 +56,7 @@ document.documentElement.dataset.theme = localStorage.getItem("appdials-theme") 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <HashRouter basename={demo ? "/demo" : "/"}>
-      <Suspense fallback={<p className="empty">{t("Loading…", "加载中…")}</p>}>
+      <Suspense fallback={<ShellSkeleton />}>
         {demo ? <App /> : <Routes>
           <Route caseSensitive path="/demo/*" element={<EnterDemo />} />
           {site ? <>

@@ -5,6 +5,8 @@ import { AppsContext } from "../data";
 import { t } from "../i18n";
 import { Select } from "../components/controls";
 import { Icon } from "../components/Icon";
+import { InboxSkeleton, StaleOverlay } from "../components/Loading";
+import { InfoTip } from "../components/ui";
 import "./inbox.css";
 
 const pageSize = 20;
@@ -155,10 +157,13 @@ export default function ReviewInbox() {
   }, [key, url, setParams]);
   const [search, setSearch] = useState(params.get("q") ?? "");
   const [more, setMore] = useState(() => ["version", "tag", "language", "days", "reply"].some(key => params.has(key)));
-  const [response, setResponse] = useState<{ key: string; result?: Results; error?: string }>();
-  const result = response?.key === key ? response.result : undefined;
-  const error = response?.key === key ? response.error : undefined;
   const [revision, setRevision] = useState(0);
+  const [response, setResponse] = useState<{ key: string; revision: number; result?: Results; error?: string }>();
+  const [lastResult, setLastResult] = useState<Results>();
+  const current = response?.key === key && response?.revision === revision ? response : undefined;
+  const isFetching = !current;
+  const result = current?.result ?? lastResult;
+  const error = current?.error;
   const refresh = () => setRevision(value => value + 1);
   useEffect(() => {
     const controller = new AbortController();
@@ -171,10 +176,11 @@ export default function ReviewInbox() {
         query.set("offset", String(Math.max(0, Math.floor((data.counts[status] - 1) / pageSize) * pageSize)));
         setParams(query, { replace: true });
       } else {
-        setResponse({ key, result: data });
+        setLastResult(data);
+        setResponse({ key, revision, result: data });
       }
     }).catch((e: Error) => {
-      if (!controller.signal.aborted) setResponse({ key, error: e.message });
+      if (!controller.signal.aborted) setResponse({ key, revision, error: e.message });
     });
     return () => controller.abort();
   }, [key, revision, offset, status, setParams]);
@@ -209,13 +215,20 @@ export default function ReviewInbox() {
   const filtered = [...params.keys()].some(name => !["state", "offset"].includes(name));
   return <section className="card inbox">
     <div className="inbox-tools">
-      <div className="rc-seg" role="group" aria-label={t("Local status", "本地状态")}>
-        {(Object.keys(statuses) as Status[]).map(tab => (
-          <button key={tab} className={status === tab ? "active" : ""} aria-pressed={status === tab}
-            onClick={() => update("state", tab)}>
-            {statuses[tab]} {result && <span>{result.counts[tab]}</span>}
-          </button>
-        ))}
+      <div className="inbox-tools-main">
+        <div className="rc-seg" role="group" aria-label={t("Local status", "本地状态")}>
+          {(Object.keys(statuses) as Status[]).map(tab => (
+            <button key={tab} className={status === tab ? "active" : ""} aria-pressed={status === tab}
+              onClick={() => update("state", tab)}>
+              {statuses[tab]} {result && <span>{result.counts[tab]}</span>}
+            </button>
+          ))}
+        </div>
+        <InfoTip
+          label={t("About review status", "关于评论状态")}
+          text={t("Status and tags are saved locally. Store replies sync with reviews.",
+            "处理状态和标签保存在本地。商店回复随评论同步。")}
+        />
       </div>
       <label className="inbox-search">
         <Icon name="search" />
@@ -245,24 +258,27 @@ export default function ReviewInbox() {
       {filter("language", t("All languages", "全部语言"), values(result?.languages ?? []))}
       {filter("tag", t("All tags", "全部标签"), values(result?.tags ?? []))}
     </div>}
-    <p className="inbox-hint">{t("Status and tags are saved locally. Store replies sync with reviews.",
-      "处理状态和标签保存在本地。商店回复随评论同步。")}</p>
-    {error ? <p role="alert">{error} <button className="btn" onClick={() => {
+    {error ? <p role="alert" className="inbox-list">{error} <button className="btn" onClick={() => {
       setParams({}); refresh();
-    }}>{t("Reset and retry", "重置并重试")}</button></p> : <div aria-busy={!result}>
-      {result?.items.map(review => <ReviewRow key={JSON.stringify([review.app, review.source, review.external_id, review.id, review.revision])}
-        review={review} today={result.today} refresh={refresh} />)}
-      {!result && <p className="empty">{t("Loading reviews…", "正在加载评论…")}</p>}
-      {result && !total && <p className="empty">{t("No reviews in this view.", "当前条件下没有评论。")}</p>}
-      {total > pageSize && <div className="inbox-pages">
-        <button className="btn" disabled={!offset} onClick={() => update("offset", String(offset - pageSize))}>
-          {t("Previous", "上一页")}
-        </button>
-        <span>{offset + 1}–{Math.min(total, offset + pageSize)} / {total}</span>
-        <button className="btn" disabled={offset + pageSize >= total} onClick={() => update("offset", String(offset + pageSize))}>
-          {t("Next", "下一页")}
-        </button>
-      </div>}
-    </div>}
+    }}>{t("Reset and retry", "重置并重试")}</button></p> : !result ? (
+      <div className="inbox-list">
+        <InboxSkeleton rows={5} />
+      </div>
+    ) : (
+      <StaleOverlay loading={isFetching} className="inbox-list">
+        {result.items.map(review => <ReviewRow key={JSON.stringify([review.app, review.source, review.external_id, review.id, review.revision])}
+          review={review} today={result.today} refresh={refresh} />)}
+        {!total && !isFetching && <p className="empty">{t("No reviews in this view.", "当前条件下没有评论。")}</p>}
+        {total > pageSize && offset < total && <div className="inbox-pages">
+          <button className="btn" disabled={!offset || isFetching} onClick={() => update("offset", String(offset - pageSize))}>
+            {t("Previous", "上一页")}
+          </button>
+          <span>{offset + 1}–{Math.min(total, offset + pageSize)} / {total}</span>
+          <button className="btn" disabled={offset + pageSize >= total || isFetching} onClick={() => update("offset", String(offset + pageSize))}>
+            {t("Next", "下一页")}
+          </button>
+        </div>}
+      </StaleOverlay>
+    )}
   </section>;
 }

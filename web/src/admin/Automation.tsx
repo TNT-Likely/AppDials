@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { get, post, put } from "../api";
 import { Select, Stepper, TimeField } from "../components/controls";
+import { AdminSkeleton } from "../components/Loading";
+import { InfoTip } from "../components/ui";
 import { locale, t } from "../i18n";
 import { adminMessage } from "./messages";
 import { AdminSection, useMessage } from "./shared";
@@ -40,13 +42,21 @@ export default function Automation() {
   const [channels, setChannels] = useState<Channel[]>([]);
   const [status, setStatus] = useState<Status | null>(null);
   const [policy, setPolicy] = useState<Policy | null>(null);
+  const [loadError, setLoadError] = useState(false);
   const [busy, setBusy] = useState(false);
   const { show, node } = useMessage();
 
   useEffect(() => {
-    get<Status>(endpoint).then(s => { setStatus(s); setPolicy(s.policy); },
-      (e: Error) => show("err", e.message));
-    get<Channel[]>("/api/notify/channels").then(setChannels, (e: Error) => show("err", e.message));
+    let mounted = true;
+    get<Status>(endpoint).then(
+      s => { if (mounted) { setStatus(s); setPolicy(s.policy); } },
+      (e: Error) => { if (mounted) { setLoadError(true); show("err", e.message); } },
+    );
+    get<Channel[]>("/api/notify/channels").then(
+      c => { if (mounted) setChannels(c); },
+      (e: Error) => { if (mounted) show("err", e.message); },
+    );
+    return () => { mounted = false; };
   }, []);
 
   useEffect(() => {
@@ -57,7 +67,9 @@ export default function Automation() {
     return () => clearInterval(timer);
   }, [status?.running]);
 
-  if (!policy || !status) return node;
+  if (!policy || !status) {
+    return loadError ? node : <>{node}<AdminSkeleton rows={3} /></>;
+  }
   const save = async () => {
     setBusy(true);
     try {
@@ -91,37 +103,65 @@ export default function Automation() {
   return <AdminSection title={t("Scheduled backups and alerts", "定时备份与运营提醒")}>
     {node}
     <fieldset className="automation" disabled={busy || status.running}>
-      <label className="af-inline"><input type="checkbox" checked={policy.enabled}
-        onChange={e => setPolicy({ ...policy, enabled: e.target.checked })} />{t("Back up daily", "每天自动备份")}</label>
-      <div className="admin-inline-form">
-        <label className="admin-field"><span>{t("Backup destination", "备份目录")}</span>
+      <label className="af-inline" style={{ marginBottom: 12 }}>
+        <input type="checkbox" checked={policy.enabled}
+          onChange={e => setPolicy({ ...policy, enabled: e.target.checked })} />
+        {t("Back up daily", "每天自动备份")}
+      </label>
+      <div className="automation-fields">
+        <label className="admin-field">
+          <span className="af-label">{t("Backup destination", "备份目录")}</span>
           <input type="text" value={policy.destination} placeholder={t("nas:appdials or /backups", "nas:appdials 或 /backups")}
-            onChange={e => setPolicy({ ...policy, destination: e.target.value })} /></label>
-        <div className="admin-field"><span>{t("Time (server time zone)", "执行时间（服务时区）")}</span>
+            onChange={e => setPolicy({ ...policy, destination: e.target.value })} />
+        </label>
+        <div className="admin-field">
+          <span className="af-label">{t("Time (server time zone)", "执行时间（服务时区）")}</span>
           <TimeField aria-label={t("Backup time", "备份时间")} value={policy.time} disabled={busy || status.running}
-            onChange={time => setPolicy({ ...policy, time })} /></div>
-        <div className="admin-field"><span>{t("Backups to keep", "保留份数")}</span>
+            onChange={time => setPolicy({ ...policy, time })} />
+        </div>
+        <div className="admin-field">
+          <span className="af-label">{t("Backups to keep", "保留份数")}</span>
           <Stepper min={1} max={90} value={policy.retain} disabled={busy || status.running}
             aria-label={t("Backups to keep", "保留份数")}
-            onChange={retain => setPolicy({ ...policy, retain })} /></div>
+            onChange={retain => setPolicy({ ...policy, retain })} />
+        </div>
       </div>
-      <p className="hint">
-        {t(
-          "Use a dedicated mounted directory or a configured rclone remote. AppDials verifies each new backup before removing older ones. Store the master key separately for restores.",
-          "使用已挂载的独立目录或已配置的 rclone 远端。归档回读校验通过后轮转，恢复时需单独保管的主密钥。",
-        )}
+      <p className="hint admin-hint-row">
+        <span>
+          {t(
+            "Use a mounted directory or rclone remote. Verified before rotating old backups.",
+            "使用已挂载的独立目录或 rclone 远端，回读校验通过后再轮转。",
+          )}
+        </span>
+        <InfoTip
+          label={t("Backup details", "备份说明")}
+          text={t(
+            "Use a dedicated mounted directory or a configured rclone remote. AppDials verifies each new backup before removing older ones. Store the master key separately for restores.",
+            "使用已挂载的独立目录或已配置的 rclone 远端。归档回读校验通过后轮转，恢复时需单独保管的主密钥。",
+          )}
+        />
       </p>
-      <div className="admin-field"><span>{t("Alert channel", "运营提醒渠道")}</span>
+      <div className="admin-field">
+        <span className="af-label">{t("Alert channel", "运营提醒渠道")}</span>
         <Select value={policy.channel_id ?? ""} aria-label={t("Alert channel", "运营提醒渠道")}
           disabled={busy || status.running} onChange={id => setPolicy({ ...policy, channel_id: Number(id) || null })}
           options={[{ value: "", label: t("Off", "关闭") },
             ...channels.filter(c => c.enabled).map(c => ({ value: c.id, label: c.name }))]} />
       </div>
-      <p className="hint">
-        {t(
-          "Every 15 minutes, AppDials checks for repeated collector failures, failed rebuilds or backups, delayed data, new low ratings, and unusual downloads or crashes. It groups alerts and sends recovery updates. Add channels under Subscriptions.",
-          "每 15 分钟检查连续采集失败、看板重建失败、数据滞后、新增低分评论、下载或崩溃异常和备份失败。合并推送并通知恢复。可在「订阅推送」添加渠道。",
-        )}
+      <p className="hint admin-hint-row">
+        <span>
+          {t(
+            "Checks every 15 minutes for failures, delays, low ratings and anomalies.",
+            "每 15 分钟检查采集失败、数据滞后、低分评论与异常波动。",
+          )}
+        </span>
+        <InfoTip
+          label={t("Alert rules", "提醒规则")}
+          text={t(
+            "Every 15 minutes, AppDials checks for repeated collector failures, failed rebuilds or backups, delayed data, new low ratings, and unusual downloads or crashes. It groups alerts and sends recovery updates. Add channels under Subscriptions.",
+            "每 15 分钟检查连续采集失败、看板重建失败、数据滞后、新增低分评论、下载或崩溃异常和备份失败。合并推送并通知恢复。可在「订阅推送」添加渠道。",
+          )}
+        />
       </p>
       <div className="admin-actions">
         <button className="btn primary" disabled={!changed || !policy.time || !Number.isInteger(policy.retain) || policy.retain < 1 ||
@@ -131,7 +171,7 @@ export default function Automation() {
       </div>
     </fieldset>
     {status.alerts.time && (
-      <p className="hint">
+      <p className="hint" style={{ marginTop: 12, marginBottom: 0 }}>
         {t("Last check", "上次检查")} {local(status.alerts.time)} ·{" "}
         {status.alerts.error
           ? adminMessage(status.alerts.error)

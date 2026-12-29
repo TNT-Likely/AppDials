@@ -2,6 +2,7 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type
 import { api } from "../api";
 import { DateField, Select } from "../components/controls";
 import { Icon } from "../components/Icon";
+import { DetailSkeleton, Skeleton, StaleOverlay } from "../components/Loading";
 import { AppsContext } from "../data";
 import { isEnglish, t } from "../i18n";
 import type { LocalReport } from "../importer/parse";
@@ -24,21 +25,26 @@ const themes = [
 
 function useRequest<T>(request: ((signal: AbortSignal) => Promise<T>) | null) {
   const [response, setResponse] = useState<{ request: typeof request; data?: T; error?: string }>();
+  const [lastData, setLastData] = useState<T>();
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!request) return;
     const controller = new AbortController();
     request(controller.signal).then(data => {
-      if (!controller.signal.aborted) setResponse({ request, data });
+      if (!controller.signal.aborted) {
+        setLastData(data);
+        setResponse({ request, data });
+      }
     }, error => {
       if (!controller.signal.aborted) setResponse({ request, error: String(error) });
     });
     return () => controller.abort();
   }, [request, attempt]);
-  // Never show a previous app's or period's card while fetching the next one.
   const current = response?.request === request ? response : undefined;
   return {
     data: current?.data,
+    lastData,
+    loading: !!request && !current,
     error: current?.error && <p role="alert">{current.error} <button className="btn" onClick={() => {
       setResponse(undefined);
       setAttempt(value => value + 1);
@@ -222,7 +228,7 @@ function Editor({ app, apps, demo, report }: EditorProps) {
   const en = language === "en";
   const releaseData = useRequest(useMemo(() => app && releaseStory
     ? (signal: AbortSignal) => releases(app.key, demo, signal) : null, [releaseStory, app, demo]));
-  const options = (releaseData.data ?? []).filter(item => item.date <= now).map(item => ({
+  const options = (releaseData.data ?? releaseData.lastData ?? []).filter(item => item.date <= now).map(item => ({
     ...item, value: item.source + "/" + item.version,
     label: `${item.source === "ios" ? "iOS" : "Play"} · ${item.version} · ${item.date}`,
   }));
@@ -295,6 +301,10 @@ function Editor({ app, apps, demo, report }: EditorProps) {
     };
   }
   const card = makeCard();
+  const [lastCard, setLastCard] = useState<Card | null>(null);
+  useEffect(() => {
+    if (card) setLastCard(card);
+  }, [card]);
   const periods = months ? [...new Set(months.map(value => value.slice(0, 4)))]
     : Array.from({ length: Number(now.slice(0, 4)) - 2007 }, (_, i) => String(Number(now.slice(0, 4)) - i));
   const choices = (Object.keys(stories) as Story[]).filter(key => {
@@ -306,7 +316,8 @@ function Editor({ app, apps, demo, report }: EditorProps) {
   });
   const failure = releaseStory && releaseData.error || data.error;
   const noRelease = releaseStory && releaseData.data && !release;
-  const loading = !report && (releaseStory && !releaseData.data || valid && !data.data);
+  const loading = !report && ((releaseStory && releaseData.loading) || (!!valid && data.loading));
+  const displayCard = card ?? (loading ? lastCard : null);
   const appLabel = portfolio ? t("Portfolio name", "作品集名称") : t("App name and icon", "应用名称与图标");
   const subtitle = report && custom
     ? t("Counts accumulate on reported days. Active devices show the latest reported balance.",
@@ -363,16 +374,29 @@ function Editor({ app, apps, demo, report }: EditorProps) {
         onChange={v => setPrimary(v as Field)} />}
     </div>
     <div className="recap-grid">
-      <section className="card recap-preview">
-        {failure || (loading ? <p className="empty">{t("Preparing recap…", "正在生成成绩单…")}</p>
-          : noRelease ? <p className="empty">{t("No published versions yet.", "暂无已发布版本。")}</p>
-          : !valid ? <p role="alert">{report
-            ? t("Choose up to 366 days within the report dates.", "请在报表范围内选择最多 366 天。")
-            : t("Choose up to 366 days through today.", "请选择截至今天、最多 366 天的区间。")}</p>
-          : card ? <Preview key={caption(card)} card={card} design={design} />
-          : <p className="empty">{t("No visible metrics for these dates. Try another period or check your sharing options.",
-            "所选日期暂无可显示指标，请更改周期或检查分享选项。")}</p>)}
-      </section>
+      <StaleOverlay loading={loading} className="recap-preview-wrap">
+        <section className="card recap-preview">
+          {failure || (displayCard ? <Preview key={caption(displayCard)} card={displayCard} design={design} />
+            : loading ? (
+              <>
+                <div className="recap-stage recap-skel" aria-busy="true" aria-label={t("Preparing recap…", "正在生成成绩单…")}>
+                  <Skeleton width="min(460px, 100%)" height={420} radius={10} />
+                </div>
+                <div className="recap-actions">
+                  <Skeleton width={90} height={14} style={{ marginRight: "auto" }} />
+                  <Skeleton width={104} height={34} radius={10} />
+                  <Skeleton width={128} height={34} radius={10} />
+                </div>
+              </>
+            )
+            : noRelease ? <p className="empty">{t("No published versions yet.", "暂无已发布版本。")}</p>
+            : !valid ? <p role="alert">{report
+              ? t("Choose up to 366 days within the report dates.", "请在报表范围内选择最多 366 天。")
+              : t("Choose up to 366 days through today.", "请选择截至今天、最多 366 天的区间。")}</p>
+            : <p className="empty">{t("No visible metrics for these dates. Try another period or check your sharing options.",
+              "所选日期暂无可显示指标，请更改周期或检查分享选项。")}</p>)}
+        </section>
+      </StaleOverlay>
       <section className="card recap-editor">
         <h2>{t("Appearance", "外观")}</h2>
         <Appearance design={design} update={setDesign} identity={identity} />
@@ -414,7 +438,7 @@ export default function RecapPage({ appKey, demo = false }: Props) {
   const apps = linked.length ? linked : fallback.data ?? [];
   const app = apps.find(item => item.key === appKey);
   if (fallback.error) return fallback.error;
-  if (!demo && !linked.length && !fallback.data) return <p className="empty">{t("Loading…", "加载中…")}</p>;
+  if (!demo && !linked.length && !fallback.data) return <DetailSkeleton />;
   if (!app) return <p className="empty">{t("Select an app to create a recap.", "选择应用以创建成绩单。")}</p>;
   return <Editor key={app.key} app={app} apps={apps} demo={demo} />;
 }

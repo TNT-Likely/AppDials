@@ -1,10 +1,11 @@
 import { AreaChart, BarsH } from "../components/charts";
-import { Card, DataTable, KpiRow, SourceBanner } from "../components/ui";
+import { Card, DataTable, KpiRow, PlatformSubNav } from "../components/ui";
 import { fmt, useMetrics } from "../data";
 import { t } from "../i18n";
 
 export default function PlayStability() {
   const d = useMetrics();
+  const q = d.app.key ? `?app=${encodeURIComponent(d.app.key)}` : "";
   const rows = d.play_crashes_daily ?? [];
   const dimsRaw = d.play_crash_dimensions ?? {};
   const byDevice = dimsRaw.device ?? [];
@@ -28,13 +29,18 @@ export default function PlayStability() {
 
   const topDevice = byDevice[0];
   const deviceShare = totalCrashes && topDevice ? (topDevice.value / totalCrashes) * 100 : null;
+  const hasVersions = byVersion.length > 0;
 
   return (
     <>
-      <SourceBanner
+      <PlatformSubNav
         src="play"
-        label={t("Google Play · Crash reports", "Google Play · crashes 批量报告")}
-        note={t(`${rows.length} days of history from Google Cloud Storage.`, `来自 Google Cloud Storage 的 ${rows.length} 天历史数据。`)}
+        label={t("Google Play · Crash reports", "Google Play · 稳定性")}
+        note={t(`${rows.length} days of crash history from Google Cloud Storage.`, `来自 Google Cloud Storage crashes 批量报告，共 ${rows.length} 天历史数据。`)}
+        items={[
+          { to: `/play-stability${q}`, label: t("Stability", "稳定性") },
+          { to: `/play-ratings${q}`, label: t("Ratings", "评分") },
+        ]}
       />
 
       <KpiRow
@@ -70,83 +76,91 @@ export default function PlayStability() {
         ]}
       />
 
-      <Card
-        title={t("Crashes per active device", "崩溃率走势")}
-        source="play"
-        hint={t(
-          "Daily crashes divided by active devices. Google Play uses a different denominator for its user-perceived crash rate.",
-          "按每日崩溃次数除以活跃设备数计算，与 Google Play 用户感知崩溃率的统计口径不同。",
-        )}
-      >
-        <AreaChart
-          points={rows
-            .filter((x) => x.rate_pct !== null)
-            .map((x) => ({ x: x.date.slice(5), y: x.rate_pct ?? 0, label: x.date }))}
-          color="var(--critical)"
-          height={230}
-          yFmt={(n) => `${n.toFixed(2)}%`}
-        />
-        {missingRate > 0 && (
-          <p className="foot-note">
-            {t(
-              `Days with crashes but no active device count: ${missingRate}. These crashes appear in the totals only.`,
-              `有 ${missingRate} 天记录了崩溃但缺少活跃设备数，这些崩溃仅计入次数统计。`,
-            )}
-          </p>
-        )}
-      </Card>
-
-      <Card
-        title={t("Daily crashes", "每日崩溃次数")}
-        source="play"
-        hint={t("Days without a crash report are shown as zero.", "缺少崩溃记录的日期按零显示。")}
-      >
-        <AreaChart
-          points={rows.map((x) => ({ x: x.date.slice(5), y: x.crashes, label: x.date }))}
-          color="var(--series-2)"
-          height={200}
-        />
-      </Card>
-
-      {topDevice && (
+      <div className="grid2">
         <Card
-          title={t("Crash breakdown", "崩溃归因")}
+          title={t("Crashes per active device", "崩溃率走势")}
           source="play"
-          hint={deviceShare !== null && (
-            <>
-              <code>{topDevice.name}</code> · {fmt(topDevice.value)} / {fmt(totalCrashes)} {t("crashes", "次崩溃")} ({deviceShare.toFixed(1)}%)
-            </>
+          info={t(
+            "Daily crashes divided by active devices. Google Play uses a different denominator for its user-perceived crash rate.",
+            "按每日崩溃次数除以活跃设备数计算，与 Google Play 用户感知崩溃率的统计口径不同。",
           )}
         >
-          <div className="grid2">
-            <div>
-              <h4 className="sub">{t("By device", "按机型")}</h4>
-              <BarsH items={byDevice.slice(0, 8)} color="var(--critical)" suffix={t("", " 次")} />
-            </div>
-            <div>
-              <h4 className="sub">{t("By OS version", "按系统版本")}</h4>
-              <BarsH items={byOs.slice(0, 8)} color="var(--critical)" suffix={t("", " 次")} />
-            </div>
-          </div>
+          <AreaChart
+            points={rows
+              .filter((x) => x.rate_pct !== null)
+              .map((x) => ({ x: x.date.slice(5), y: x.rate_pct ?? 0, label: x.date }))}
+            color="var(--critical)"
+            height={220}
+            yFmt={(n) => `${n.toFixed(2)}%`}
+          />
+          {missingRate > 0 && (
+            <p className="foot-note">
+              {t(
+                `Days with crashes but no active device count: ${missingRate}. These crashes appear in the totals only.`,
+                `有 ${missingRate} 天记录了崩溃但缺少活跃设备数，这些崩溃仅计入次数统计。`,
+              )}
+            </p>
+          )}
         </Card>
-      )}
 
-      {byVersion.length > 0 && (
         <Card
-          title={t("Crashes by app version", "按 App 版本")}
+          title={t("Daily crashes", "每日崩溃次数")}
           source="play"
-          hint={t("Crashes grouped by Android version code.", "按 Android 应用版本号分组统计崩溃次数。")}
+          info={t("Days without a crash report are shown as zero.", "缺少崩溃记录的日期按零显示。")}
         >
-          <DataTable
-            open
-            columns={["versionCode", t("Crashes", "崩溃次数"), t("Share", "占比")]}
-            rows={byVersion.map((v) => [
-              v.name,
-              fmt(v.value),
-              `${totalCrashes ? ((v.value / totalCrashes) * 100).toFixed(1) : 0}%`,
-            ])}
+          <AreaChart
+            points={rows.map((x) => ({ x: x.date.slice(5), y: x.crashes, label: x.date }))}
+            color="var(--series-2)"
+            height={220}
           />
         </Card>
+      </div>
+
+      {(topDevice || hasVersions) && (
+        <div className={topDevice && hasVersions ? "w-grid" : undefined}>
+          {topDevice && (
+            <Card
+              className={hasVersions ? "span-7" : undefined}
+              title={t("Crash breakdown", "崩溃归因")}
+              source="play"
+              hint={deviceShare !== null && (
+                <>
+                  <code>{topDevice.name}</code> · {fmt(topDevice.value)} / {fmt(totalCrashes)} {t("crashes", "次崩溃")} ({deviceShare.toFixed(1)}%)
+                </>
+              )}
+            >
+              <div className="grid2">
+                <div>
+                  <h4 className="sub">{t("By device", "按机型")}</h4>
+                  <BarsH items={byDevice.slice(0, 8)} color="var(--critical)" suffix={t("", " 次")} />
+                </div>
+                <div>
+                  <h4 className="sub">{t("By OS version", "按系统版本")}</h4>
+                  <BarsH items={byOs.slice(0, 8)} color="var(--critical)" suffix={t("", " 次")} />
+                </div>
+              </div>
+            </Card>
+          )}
+
+          {hasVersions && (
+            <Card
+              className={topDevice ? "span-5" : undefined}
+              title={t("Crashes by app version", "按 App 版本")}
+              source="play"
+              info={t("Crashes grouped by Android version code.", "按 Android 应用版本号分组统计崩溃次数。")}
+            >
+              <DataTable
+                open
+                columns={["versionCode", t("Crashes", "崩溃次数"), t("Share", "占比")]}
+                rows={byVersion.map((v) => [
+                  v.name,
+                  fmt(v.value),
+                  `${totalCrashes ? ((v.value / totalCrashes) * 100).toFixed(1) : 0}%`,
+                ])}
+              />
+            </Card>
+          )}
+        </div>
       )}
     </>
   );

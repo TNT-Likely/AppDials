@@ -1,5 +1,5 @@
 import { BarsH, regionLabel, StackedArea } from "../components/charts";
-import { Card, DataTable, KpiRow, SourceBanner } from "../components/ui";
+import { Card, DataTable, KpiRow, PlatformSubNav } from "../components/ui";
 import { fmt, useMetrics } from "../data";
 import { displayText, t } from "../i18n";
 
@@ -17,6 +17,7 @@ function osLabel(api: string) {
 
 export default function PlayDevices() {
   const d = useMetrics();
+  const q = d.app.key ? `?app=${encodeURIComponent(d.app.key)}` : "";
   const dims = d.play_dimensions ?? {};
   const snapDate = d.play_dimension_date;
   const os = dims.os_version ?? [];
@@ -85,10 +86,14 @@ export default function PlayDevices() {
 
   return (
     <>
-      <SourceBanner
+      <PlatformSubNav
         src="play"
-        label={t("Google Play · Device data", "Google Play · 设备明细")}
+        label={t("Google Play · Device data", "Google Play · 设备版本")}
         note={t(`Active device snapshot · ${snapDate ?? "—"}`, `活跃设备快照 · ${snapDate ?? "—"}`)}
+        items={[
+          { to: `/play-installs${q}`, label: t("Installs & activity", "安装活跃") },
+          { to: `/play-devices${q}`, label: t("Devices", "设备版本") },
+        ]}
       />
 
       <KpiRow
@@ -131,36 +136,41 @@ export default function PlayDevices() {
         ]}
       />
 
-      <Card
-        title={t("Version adoption", "版本渗透")}
-        source="play"
-        hint={t(
-          "Darker bands show newer versions. Other combines the remaining versions.",
-          "颜色越深，版本越新。其余版本合并为其他。",
-        )}
-      >
-        <StackedArea points={stackPoints} order={stackOrder} colors={stackColors} height={250} />
-      </Card>
+      <div className="w-grid">
+        <Card
+          className="span-7"
+          title={t("Version adoption", "版本渗透")}
+          source="play"
+          info={t(
+            "Darker bands show newer versions. Other combines the remaining versions.",
+            "颜色越深，版本越新。其余版本合并为其他。",
+          )}
+        >
+          <StackedArea points={stackPoints} order={stackOrder} colors={stackColors} height={250} />
+        </Card>
 
-      <Card
-        title={t("Minimum Android version coverage", "最低系统版本覆盖情况")}
-        source="play"
-        hint={t(
-          `Devices below each API level would be excluded by that minSdk. Devices with an unknown OS are excluded from this calculation (${fmt(unknown)}).`,
-          `若将 minSdk 设为对应 API 级别，低于该版本的设备将无法安装。系统未知的 ${fmt(unknown)} 台设备不参与计算。`,
-        )}
-      >
-        <DataTable
-          columns={[t("OS version", "系统版本"), t("Active devices", "活跃设备"), t("Share of known devices", "占已知"), t("Devices below this version", "低于此版的设备"), t("Share below", "抬到此档的损失")]}
-          rows={cutoff.map((c) => [
-            osLabel(c.name),
-            fmt(c.value),
-            `${knownTotal ? ((c.value / knownTotal) * 100).toFixed(1) : 0}%`,
-            fmt(c.below),
-            `${c.belowPct.toFixed(1)}%`,
-          ])}
-        />
-      </Card>
+        <Card
+          className="span-5"
+          title={t("Minimum Android version coverage", "最低系统版本覆盖情况")}
+          source="play"
+          info={t(
+            `Devices below each API level would be excluded by that minSdk. Devices with an unknown OS are excluded from this calculation (${fmt(unknown)}).`,
+            `若将 minSdk 设为对应 API 级别，低于该版本的设备将无法安装。系统未知的 ${fmt(unknown)} 台设备不参与计算。`,
+          )}
+        >
+          <DataTable
+            open
+            columns={[t("OS version", "系统版本"), t("Active devices", "活跃设备"), t("Share of known devices", "占已知"), t("Below", "低于此版"), t("Loss", "抬到此档损失")]}
+            rows={cutoff.map((c) => [
+              osLabel(c.name),
+              fmt(c.value),
+              `${knownTotal ? ((c.value / knownTotal) * 100).toFixed(1) : 0}%`,
+              fmt(c.below),
+              `${c.belowPct.toFixed(1)}%`,
+            ])}
+          />
+        </Card>
+      </div>
 
       <div className="grid2">
         <Card
@@ -177,13 +187,13 @@ export default function PlayDevices() {
         <Card
           title={t("Country / region", "国家 / 地区")}
           source="play"
-          hint={t("Based on the country or region of the Play account.", "按 Play 账号所在国家或地区统计。")}
+          info={t("Based on the country or region of the Play account.", "按 Play 账号所在国家或地区统计。")}
         >
           <BarsH items={country.slice(0, 12).map((x) => ({ ...x, name: regionLabel(x.name) }))} color="var(--src-play)" suffix={t(" devices", " 台")} />
         </Card>
       </div>
 
-      <div className="grid2">
+      <div className="grid3">
         <Card
           title={t("Device language", "系统语言")}
           source="play"
@@ -201,22 +211,22 @@ export default function PlayDevices() {
         >
           <BarsH items={carrier.slice(0, 8).map((x) => ({ ...x, name: displayText(x.name) }))} color="var(--series-3)" suffix={t(" devices", " 台")} />
         </Card>
-      </div>
 
-      <Card
-        title={t("Device models", "设备机型")}
-        source="play"
-        hint={t(
-          "Play reports device codenames. Devices without a model code are excluded.",
-          "Play 按厂商机型代号统计，图表仅展示有代号的设备。",
-        )}
-      >
-        <BarsH
-          items={device.filter((x) => x.name.toLowerCase() !== "unknown" && x.name !== "未知").slice(0, 12)}
-          color="var(--src-play)"
-          suffix={t(" devices", " 台")}
-        />
-      </Card>
+        <Card
+          title={t("Device models", "设备机型")}
+          source="play"
+          info={t(
+            "Play reports device codenames. Devices without a model code are excluded.",
+            "Play 按厂商机型代号统计，图表仅展示有代号的设备。",
+          )}
+        >
+          <BarsH
+            items={device.filter((x) => x.name.toLowerCase() !== "unknown" && x.name !== "未知").slice(0, 12)}
+            color="var(--src-play)"
+            suffix={t(" devices", " 台")}
+          />
+        </Card>
+      </div>
     </>
   );
 }

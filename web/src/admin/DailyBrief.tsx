@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { get, post, put } from "../api";
 import { Select, TimeField } from "../components/controls";
+import { AdminSkeleton } from "../components/Loading";
 import { isEnglish, t } from "../i18n";
 import type { BriefDay, BriefRecord, BriefSettings, BriefView } from "../portfolio/types";
 import { adminMessage } from "./messages";
@@ -86,6 +87,7 @@ export default function DailyBrief({ channels, show }: {
   show: (kind: "ok" | "err", text: string) => void;
 }) {
   const [state, setState] = useState<{ view: BriefView; draft: BriefSettings } | null>(null);
+  const [loadError, setLoadError] = useState(false);
   const [now, setNow] = useState(Date.now);
   const [saving, setSaving] = useState(false);
   const [sending, setSending] = useState(false);
@@ -95,7 +97,7 @@ export default function DailyBrief({ channels, show }: {
   const loaded = state !== null;
   useEffect(() => {
     if (loaded && params.get("section") === "brief") {
-      controls.current?.closest("section")?.scrollIntoView({ block: "start" });
+      controls.current?.closest("section")?.scrollIntoView({ block: "nearest" });
     }
   }, [loaded, params]);
   const latest = useRef(0);   // newest request wins: a slow read must not undo a save
@@ -108,6 +110,7 @@ export default function DailyBrief({ channels, show }: {
 
   const apply = (view: BriefView) => {
     if (!alive.current) return;
+    setLoadError(false);
     setNow(Date.now());
     // Keep edits that are not saved yet; a form with none of its own follows changes made elsewhere.
     setState((old) => ({ view, draft: old && !same(old.draft, old.view.settings) ? old.draft : view.settings }));
@@ -124,7 +127,10 @@ export default function DailyBrief({ channels, show }: {
 
   useEffect(() => {
     // Runs again when the channel list is reloaded: deleting the chosen channel above clears it on the server.
-    fetchView().catch(fail);
+    fetchView().catch((e) => {
+      if (alive.current) setLoadError(true);
+      fail(e);
+    });
   }, [channels]);
 
   const nextRun = state?.view.next_run;
@@ -146,7 +152,9 @@ export default function DailyBrief({ channels, show }: {
     };
   }, [nextRun]);
 
-  if (!state) return null;
+  if (!state) {
+    return loadError ? null : <AdminSkeleton rows={3} />;
+  }
   const { view, draft } = state;
   const { settings, status } = view;
   const changed = !same(draft, settings);
@@ -214,7 +222,7 @@ export default function DailyBrief({ channels, show }: {
                  onChange={(e) => edit({ enabled: e.target.checked })} />
           {t("Send a daily brief", "每天推送简报")}
         </label>
-        <div className="admin-inline-form">
+        <div className="brief-fields">
           <div className="admin-field">
             <span className="af-label">{t("Time (server time zone)", "执行时间（服务时区）")}</span>
             <TimeField value={draft.time} disabled={saving} onChange={time => edit({ time })}

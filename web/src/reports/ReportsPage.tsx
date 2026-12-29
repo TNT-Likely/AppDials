@@ -9,6 +9,7 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { get } from "../api";
 import { Select } from "../components/controls";
+import { DetailSkeleton, StaleOverlay } from "../components/Loading";
 import SharePanel from "./SharePanel";
 import { fmt } from "../data";
 import { LanguageSwitch, SourceLink, locale, t } from "../i18n";
@@ -137,9 +138,31 @@ function SectionCard({ sec }: { sec: ReportSection }) {
   );
 }
 
+function ReportInsights({ insights, inCard = false }: { insights: Insight[]; inCard?: boolean }) {
+  if (!insights.length) return null;
+  const list = (
+    <div className="alerts report-insights" style={inCard ? { marginBottom: 0 } : undefined}>
+      {insights.map((ins, i) => (
+        <div key={i} className={`alert ${INSIGHT_CLASS[ins.level] ?? "info"}`}>
+          <span className="txt">{ins.text}</span>
+        </div>
+      ))}
+    </div>
+  );
+  if (!inCard) return list;
+  return (
+    <section className="card">
+      <h2>{t("Key takeaways", "本期要点")}</h2>
+      {list}
+    </section>
+  );
+}
+
 function ReportHighlights({ report }: { report: Report }) {
   const series = report.daily;
-  if (!series) return null;
+  if (!series) {
+    return <ReportInsights insights={report.insights} />;
+  }
   const { current, previous, source } = series;
   const ios = source === "ios";
   const section = report.sections.find(s => s.source === source);
@@ -150,6 +173,11 @@ function ReportHighlights({ report }: { report: Report }) {
     `${t("Previous", "上期")} ${coverage(previous)}`,
   ].join(" · ");
   const rows = section?.rows.slice(0, 3) ?? [];
+  const chart = (
+    <ComparisonChart
+      title={ios ? t("App Store · First-time downloads", "App Store · 首次下载") : t("Google Play · Installs", "Google Play · 安装")}
+      current={current} previous={previous} note={note} />
+  );
   return <>
     {!!rows.length && <div className="stat-row">
       {rows.map(row => (
@@ -162,9 +190,14 @@ function ReportHighlights({ report }: { report: Report }) {
         </section>
       ))}
     </div>}
-    <ComparisonChart
-      title={ios ? t("App Store · First-time downloads", "App Store · 首次下载") : t("Google Play · Installs", "Google Play · 安装")}
-      current={current} previous={previous} note={note} />
+    {report.insights.length > 0 ? (
+      <div className="w-grid">
+        <div className="span-8 w-stack">{chart}</div>
+        <div className="span-4 w-stack">
+          <ReportInsights insights={report.insights} inCard />
+        </div>
+      </div>
+    ) : chart}
   </>;
 }
 
@@ -193,17 +226,8 @@ function ReportContents({ report, isShare }: { report: Report; isShare: boolean 
       </header>
 
       <ReportHighlights report={report} />
-      {report.insights.length > 0 && (
-        <div className="alerts report-insights">
-          {report.insights.map((ins, i) => (
-            <div key={i} className={`alert ${INSIGHT_CLASS[ins.level] ?? "info"}`}>
-              <span className="txt">{ins.text}</span>
-            </div>
-          ))}
-        </div>
-      )}
 
-      <div className="report-sections">
+      <div className="report-sections" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(420px, 100%), 1fr))" }}>
         {report.sections.map((s) => <SectionCard key={s.title} sec={s} />)}
       </div>
 
@@ -249,40 +273,58 @@ export default function ReportsPage({ share, selectedApp, revision }: {
   const [period, setPeriod] = useState<string | null>(share?.period ?? params.get("period") ?? null);
   const appKey = share?.app ?? selectedApp;
   const [periods, setPeriods] = useState<PeriodOpt[]>([]);
-  const [report, setReport] = useState<Report | null>(null);
+  const [loadingPeriods, setLoadingPeriods] = useState(!isShare);
+  const [loaded, setLoaded] = useState<{ key: string; report: Report } | null>(null);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
+
+  const targetKey = period && appKey ? `${cadence}/${period}/${appKey}/${revision ?? ""}` : null;
+  const report = loaded?.report ?? null;
+  const isFetching = (!isShare && loadingPeriods) || (!!targetKey && loaded?.key !== targetKey && failedKey !== targetKey);
 
   // 管理模式：周期列表随 cadence 变化；当前选中不在列表里就跳到最新一期
   useEffect(() => {
     if (isShare) return;
     let current = true;
+    setLoadingPeriods(true);
     get<PeriodOpt[]>(`/api/reports/periods?cadence=${encodeURIComponent(cadence)}&lang=${reportLang}`).then((rows) => {
       if (!current) return;
       setPeriods(rows);
       setPeriod((cur) => (cur && rows.some((p) => p.key === cur) ? cur : rows[0]?.key ?? null));
-    }, (e: Error) => { if (current) setError(e.message); });
+      setLoadingPeriods(false);
+    }, (e: Error) => {
+      if (current) {
+        setError(e.message);
+        setLoadingPeriods(false);
+      }
+    });
     return () => { current = false; };
   }, [isShare, cadence]);
 
-  // 取报告（两种模式共用；分享模式带 rt）
+  // 取报告（两种模式共用；分享模式带 rt）；切换周期或频率时保留上一份报告，避免整页闪白
   useEffect(() => {
     let active = true;
-    setReport(null);
-    if (!period || !appKey) {
+    if (!period || !appKey || !targetKey) {
       if (isShare) setError(t("This report link is incomplete.", "分享链接缺少应用或报告周期。"));
       return;
     }
     setError(null);
+    setFailedKey(null);
     const query = new URLSearchParams({ app: appKey, lang: reportLang });
     const path = `/api/reports/${encodeURIComponent(cadence)}/${encodeURIComponent(period)}?${query}`;
     const request = share ? readShare(path, share.rt) : get<Report>(`${path}&legacy=false`);
     request.then(
-      data => { if (active) setReport(data); },
-      (e: Error) => { if (active) setError(e.message); },
+      data => { if (active) setLoaded({ key: targetKey, report: data }); },
+      (e: Error) => {
+        if (active) {
+          setError(e.message);
+          setFailedKey(targetKey);
+        }
+      },
     );
     return () => { active = false; };
-  }, [cadence, period, appKey, isShare, share, revision]);
+  }, [cadence, period, appKey, targetKey, isShare, share, revision]);
 
   // 管理模式：把当前选择写回 URL，随手复制地址栏也是可分享的深链（不含 rt）
   useEffect(() => {
@@ -302,13 +344,21 @@ export default function ReportsPage({ share, selectedApp, revision }: {
                 key={c}
                 className={cadence === c ? "active" : ""}
                 aria-pressed={cadence === c}
-                onClick={() => { if (c !== cadence) { setCadence(c); setPeriods([]); setPeriod(null); } }}
+                onClick={() => {
+                  if (c !== cadence) {
+                    setCadence(c);
+                    setPeriods([]);
+                    setPeriod(null);
+                    setLoadingPeriods(true);
+                  }
+                }}
               >
                 {cadenceNames[c]}
               </button>
             ))}
           </span>
           <Select aria-label={t("Report period", "报告周期")} value={period ?? ""} onChange={setPeriod}
+            disabled={loadingPeriods || !periods.length}
             options={periods.map(p => ({
               value: p.key, label: weekly ? `${p.key} · ${p.start.slice(5)} – ${p.end.slice(5)}` : p.key,
             }))} />
@@ -325,12 +375,18 @@ export default function ReportsPage({ share, selectedApp, revision }: {
         </div>
       )}
 
-      {!error && !report && <p className="empty">{t("Preparing report…", "生成报告中…")}</p>}
+      {!error && !report && (isFetching
+        ? <DetailSkeleton />
+        : <p className="empty">{t("No reports available yet.", "暂无可用报告。")}</p>)}
 
-      {report && (sharing && !isShare
-        ? <SharePanel key={`${report.app}/${report.cadence}/${report.period}`} report={report}
-            preview={data => <ReportContents report={data} isShare />} />
-        : <ReportContents report={report} isShare={isShare} />)}
+      {report && (
+        <StaleOverlay loading={isFetching}>
+          {sharing && !isShare
+            ? <SharePanel key={`${report.app}/${report.cadence}/${report.period}`} report={report}
+                preview={data => <ReportContents report={data} isShare />} />
+            : <ReportContents report={report} isShare={isShare} />}
+        </StaleOverlay>
+      )}
     </div>
   );
 }

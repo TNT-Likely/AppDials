@@ -1,5 +1,5 @@
 import { AreaChart, BarsH } from "../components/charts";
-import { Card, DataTable, KpiRow, SourceBanner } from "../components/ui";
+import { Card, DataTable, InfoTip, KpiRow } from "../components/ui";
 import { fmt, useMetrics } from "../data";
 import { t } from "../i18n";
 
@@ -20,7 +20,12 @@ export default function Community() {
 
   return (
     <>
-      <SourceBanner src="github" label="GitHub" note={t("Repository activity and release asset downloads.", "仓库动态和版本附件下载量。")} />
+      <div className="platform-subnav">
+        <div className="platform-subnav-left">
+          <span className="src-chip github">GitHub</span>
+          <InfoTip text={t("Repository activity and release asset downloads.", "仓库动态和版本附件下载量。")} />
+        </div>
+      </div>
 
       <KpiRow
         tiles={[
@@ -40,65 +45,76 @@ export default function Community() {
         ]}
       />
 
-      {starHist.length >= 2 ? (
-        <Card
-          title={t("Stars over time", "Star 走势（建仓至今）")}
-          source="github"
-          hint={t(
-            `Weekly estimates from stargazer timestamps. Recorded events: ${fmt(d.star_history.events_total)}. Current stars: ${fmt(d.star_history.net_stars_now)}. Removed stars and changes during collection can affect the total.`,
-            `根据加星时间按周统计，累计 ${fmt(d.star_history.events_total)} 次。取消加星和采集期间的变动可能产生差异，当前为 ${fmt(d.star_history.net_stars_now)} 个 star。`,
-          )}
-        >
-          <AreaChart
-            points={starHist.map((h) => ({ x: h.date.slice(2, 7), y: h.stars, label: h.date }))}
-          />
-        </Card>
-      ) : (
-        <Card
-          title={t("Stars over time", "Star 走势")}
-          hint={
-            history.length >= 2
-              ? t("Based on daily snapshots.", "根据每日快照统计。")
-              : t("Collect snapshots on two different days to see the trend.", "采集至少两个不同日期的快照后即可显示趋势。")
-          }
-        >
-          <AreaChart
-            points={history.map((h) => ({ x: h.date.slice(5), y: h.value, label: h.date }))}
-            emptyText={t("Waiting for two daily snapshots.", "Star 走势需要至少两天的快照")}
-          />
-          <DataTable
-            columns={[t("Date", "日期"), t("Total stars", "Star 合计")]}
-            rows={history.slice().reverse().map((h) => [h.date, fmt(h.value)])}
-          />
-        </Card>
-      )}
+      <div className="w-grid">
+        {starHist.length >= 2 ? (
+          <Card
+            className="span-7"
+            title={t("Stars over time", "Star 走势（建仓至今）")}
+            source="github"
+            info={t(
+              `Weekly estimates from stargazer timestamps. Recorded events: ${fmt(d.star_history.events_total)}. Current stars: ${fmt(d.star_history.net_stars_now)}. Removed stars and changes during collection can affect the total.`,
+              `根据加星时间按周统计，累计 ${fmt(d.star_history.events_total)} 次。取消加星和采集期间的变动可能产生差异，当前为 ${fmt(d.star_history.net_stars_now)} 个 star。`,
+            )}
+          >
+            <AreaChart
+              points={starHist.map((h) => ({ x: h.date.slice(2, 7), y: h.stars, label: h.date }))}
+            />
+          </Card>
+        ) : (
+          <Card
+            className="span-7"
+            title={t("Stars over time", "Star 走势")}
+            source="github"
+            info={
+              history.length >= 2
+                ? t("Based on daily snapshots.", "根据每日快照统计。")
+                : t("Collect snapshots on two different days to see the trend.", "采集至少两个不同日期的快照后即可显示趋势。")
+            }
+          >
+            <AreaChart
+              points={history.map((h) => ({ x: h.date.slice(5), y: h.value, label: h.date }))}
+              emptyText={t("Waiting for two daily snapshots.", "Star 走势需要至少两天的快照")}
+            />
+            <DataTable
+              columns={[t("Date", "日期"), t("Total stars", "Star 合计")]}
+              rows={history.slice().reverse().map((h) => [h.date, fmt(h.value)])}
+            />
+          </Card>
+        )}
 
-      <Card title={t("Repositories", "各仓库")} hint={t("Repositories linked to this app.", "当前应用绑定的仓库。")}>
-        <div className="repo-list">
-          {repos.map(([name, r]) => (
-            <div className="repo" key={name}>
-              <span className="n">{name}{r.stale
-                && <small className="hint"> · {t("Refresh failed", "刷新失败")}{r.collected_at
-                  && " · " + t("Last snapshot ", "上次快照 ")+r.collected_at.slice(0, 10)}</small>}</span>
-              <span className="s">
-                <span>★ {fmt(r.stars)}</span>
-                <span>{t("Forks", "Fork")} {fmt(r.forks)}</span>
-                <span>{t("Open issues", "未关闭 issue")} {fmt(r.open_issues)}</span>
-                <span>{t("Release downloads", "版本下载")} {fmt(r.release_downloads_total)}{r.releases_stale
-                  && <small className="hint"> · {t("Previous snapshot", "上次快照")}</small>}</span>
-              </span>
-            </div>
-          ))}
-        </div>
-      </Card>
+        <Card
+          className="span-5"
+          title={t("Repositories", "各仓库")}
+          info={t("Repositories linked to this app.", "当前应用绑定的仓库。")}
+        >
+          <div className="repo-list">
+            {repos.map(([name, r]) => (
+              <div className="repo" key={name}>
+                <span className="n">{name}{r.stale
+                  && <small className="hint"> · {t("Refresh failed", "刷新失败")}{r.collected_at
+                    && " · " + t("Last snapshot ", "上次快照 ") + r.collected_at.slice(0, 10)}</small>}</span>
+                <span className="s">
+                  <span>★ {fmt(r.stars)}</span>
+                  <span>{t("Forks", "Fork")} {fmt(r.forks)}</span>
+                  <span>{t("Open issues", "未关闭 issue")} {fmt(r.open_issues)}</span>
+                  <span>{t("Release downloads", "版本下载")} {fmt(r.release_downloads_total)}{r.releases_stale
+                    && <small className="hint"> · {t("Previous snapshot", "上次快照")}</small>}</span>
+                </span>
+              </div>
+            ))}
+          </div>
+        </Card>
+      </div>
 
       {byTag.length > 0 && (
-        <Card title={t("Release downloads by tag", "各版本 Release 下载量")}
-          hint={t("Top 12 tags by download count.", "按下载量排序的前 12 个标签。")}>
+        <Card
+          title={t("Release downloads by tag", "各版本 Release 下载量")}
+          info={t("Top 12 tags by download count.", "按下载量排序的前 12 个标签。")}
+        >
           <BarsH items={byTag} color="var(--series-3)" suffix={t("", " 次")} />
           <DataTable
             columns={[t("Version", "版本"), t("Downloads", "下载次数")]}
-            rows={byTag.map((t) => [t.name, fmt(t.value)])}
+            rows={byTag.map((tag) => [tag.name, fmt(tag.value)])}
           />
         </Card>
       )}

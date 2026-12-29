@@ -2,6 +2,7 @@ import { demo } from "../demo/mode";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ApiError, del, get, post, put } from "../api";
 import { Select, useConfirm } from "../components/controls";
+import { DetailSkeleton, Skeleton, StaleOverlay } from "../components/Loading";
 import { locale, t } from "../i18n";
 import type { Report } from "./ReportsPage";
 import "./sharing.css";
@@ -174,7 +175,9 @@ function ShareEditor({ report, preview, saving, setSaving, onCreated }: SharePro
         <h3>{t("Recipient preview", "收件人预览")}</h3>
         {!sections.length
           ? <p className="empty">{t("Choose a section to share.", "请至少选择一项分享内容。")}</p>
-          : ready ? preview(result.report) : !error && <p role="status">{t("Preparing preview…", "预览生成中…")}</p>}
+          : result
+            ? <StaleOverlay loading={!ready && !error}>{preview(result.report)}</StaleOverlay>
+            : !error && <DetailSkeleton />}
       </div>
     </>
   );
@@ -263,7 +266,23 @@ function ActiveLinks({ app, created }: { app: string; created: ReportLink | null
         <label htmlFor="report-link">{t("Select and copy the link.", "选中并复制链接。")}</label>
         <input id="report-link" readOnly value={manual} onFocus={e => e.target.select()} />
       </div>}
-      {!access && !error && <p role="status">{t("Loading links…", "正在读取链接…")}</p>}
+      {!access && !error && (
+        <div className="ad-skel-col" aria-busy="true" aria-label={t("Loading links…", "正在读取链接…")}>
+          {[0, 1].map(i => (
+            <div className="share-entry" key={i}>
+              <div className="share-detail ad-skel-col">
+                <Skeleton width="42%" height={16} />
+                <Skeleton width="68%" height={12} />
+                <Skeleton width="54%" height={12} />
+              </div>
+              <div className="share-buttons">
+                <Skeleton width={88} height={32} radius={10} />
+                <Skeleton width={68} height={32} radius={10} />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
       {access && <>
         {!access.links.length && <p className="empty">{t("No active links for this app.", "此应用暂无有效链接。")}</p>}
         {access.links.map(link => (

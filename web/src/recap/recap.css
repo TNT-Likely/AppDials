@@ -8,13 +8,14 @@
 .recap-dates { gap: 5px; color: var(--ink-3); }
 .recap-grid {
   display: grid; align-items: start; gap: var(--gap);
-  grid-template-columns: minmax(0, 1fr) clamp(290px, 30%, 342px);
+  grid-template-columns: minmax(0, 1fr) clamp(300px, 28%, 380px);
 }
-.recap-grid > section.card { min-width: 0; margin: 0; }
+.recap-grid > *, .recap-grid section.card { min-width: 0; margin: 0; }
 .recap-preview { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .recap-preview .empty, .recap-preview > [role="alert"] { padding: 18% 18px; text-align: center; }
 .recap-stage {
   display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; min-width: 0;
+  min-height: clamp(360px, 52svh, 580px);
   border-radius: 13px; background-color: var(--surface-sunk);
   background-image: radial-gradient(var(--rule-strong) .8px, transparent .9px);
   background-size: 15px 15px; padding: clamp(20px, 3cqw, 45px);
@@ -71,7 +72,7 @@
   .recap-editor { gap: 13px; }
   .recap-swatches { justify-content: start; gap: 11px; }
   .recap-swatches input { margin-left: auto; }
-  .recap-stage { padding: 15px; }
+  .recap-stage { min-height: 0; padding: 15px; }
 }
 @container recap (max-width: 510px) {
   .recap-toolbar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }

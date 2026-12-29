@@ -1,5 +1,5 @@
 import { AreaChart, BarsH } from "../components/charts";
-import { Card, DataTable, KpiRow, SourceBanner } from "../components/ui";
+import { Card, DataTable, KpiRow, PlatformSubNav } from "../components/ui";
 import { fmt, useMetrics } from "../data";
 import { displayText, t } from "../i18n";
 
@@ -25,6 +25,7 @@ function majorVersions(items: { name: string; value: number }[]) {
 
 export default function Devices() {
   const d = useMetrics();
+  const q = d.app.key ? `?app=${encodeURIComponent(d.app.key)}` : "";
   const dims = d.download_dimensions ?? {};
   const byType = d.download_type_daily ?? [];
   const total = (arr?: { value: number }[]) => (arr ?? []).reduce((s, x) => s + x.value, 0);
@@ -59,10 +60,14 @@ export default function Devices() {
 
   return (
     <>
-      <SourceBanner
+      <PlatformSubNav
         src="ios"
         label="App Store Connect · iOS"
-        note={t("Download counts from App Store Connect Analytics.", "来自 Analytics 下载报告，按下载次数统计")}
+        note={t("Download counts from App Store Connect Analytics.", "来自 Analytics 下载报告，按下载次数统计。")}
+        items={[
+          { to: `/reputation${q}`, label: t("Ratings & reviews", "评分评论") },
+          { to: `/devices${q}`, label: t("Devices", "设备版本") },
+        ]}
       />
 
       <KpiRow
@@ -112,38 +117,45 @@ export default function Devices() {
         </Card>
       </div>
 
-      <Card
-        title={t("Minimum OS version coverage", "最低系统版本覆盖情况")}
-        source="ios"
-        hint={t(
-          "Cumulative share includes all downloads on this version or earlier, among downloads with a known OS version.",
-          "在系统版本已知的下载记录中，累计占比包含当前版本和更早版本的下载次数。",
-        )}
-      >
-        <DataTable
-          columns={[t("Major version", "系统大版本"), t("Downloads", "下载次数"), t("Share", "占比"), t("Cumulative share", "累计占比")]}
-          rows={cutoff.map((c) => [
-            c.name,
-            fmt(c.value),
-            `${c.share.toFixed(1)}%`,
-            `${c.dropIfRaised.toFixed(1)}%`,
-          ])}
-        />
-      </Card>
+      <div className="grid2">
+        <Card
+          title={t("Minimum OS version coverage", "最低系统版本覆盖情况")}
+          source="ios"
+          info={t(
+            "Cumulative share includes all downloads on this version or earlier, among downloads with a known OS version.",
+            "在系统版本已知的下载记录中，累计占比包含当前版本和更早版本的下载次数。",
+          )}
+        >
+          <DataTable
+            open
+            columns={[t("Major version", "系统大版本"), t("Downloads", "下载次数"), t("Share", "占比"), t("Cumulative share", "累计占比")]}
+            rows={cutoff.map((c) => [
+              c.name,
+              fmt(c.value),
+              `${c.share.toFixed(1)}%`,
+              `${c.dropIfRaised.toFixed(1)}%`,
+            ])}
+          />
+        </Card>
 
-      <Card title={t("OS versions", "系统版本明细")} source="ios" hint={t("Includes minor releases.", "完整分布，含小版本。")}>
-        <BarsH items={platform.slice(0, 15)} suffix={t("", " 次")} />
-        <DataTable
-          columns={[t("OS version", "系统版本"), t("Downloads", "下载次数")]}
-          rows={platform.map((x) => [x.name, fmt(x.value)])}
-        />
-      </Card>
+        <Card
+          title={t("OS versions", "系统版本明细")}
+          source="ios"
+          info={t("Includes minor releases.", "完整分布，含小版本。")}
+        >
+          <BarsH items={platform.slice(0, 15)} suffix={t("", " 次")} />
+          <DataTable
+            columns={[t("OS version", "系统版本"), t("Downloads", "下载次数")]}
+            rows={platform.map((x) => [x.name, fmt(x.value)])}
+          />
+        </Card>
+      </div>
 
       {byType.length > 0 && (
         <Card
           title={t("First-time downloads and automatic updates", "首次下载 vs 自动更新走势")}
           source="ios"
-          hint={t("Compare first-time downloads with automatic updates around releases.", "对比发版前后的首次下载和自动更新次数。")}
+          info={t("Compare first-time downloads with automatic updates around releases.", "对比发版前后的首次下载和自动更新次数。")}
         >
           <div className="legend">
             <span className="item">

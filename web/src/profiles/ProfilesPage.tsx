@@ -2,6 +2,7 @@ import { useContext, useEffect, useState } from "react";
 import { ApiError, del, get, put } from "../api";
 import { Sparkline } from "../components/charts";
 import { useConfirm } from "../components/controls";
+import { DetailSkeleton } from "../components/Loading";
 import { AppsContext } from "../data";
 import { LanguageSwitch, locale, t } from "../i18n";
 import type { BoardApp } from "../types";
@@ -85,7 +86,7 @@ export function PublicProfile({ slug }: { slug: string }) {
   }, [slug]);
   return <div className="pf-public">
     <div className="pf-bar"><LanguageSwitch /></div>
-    {profile ? <ProfileView content={profile} /> : <p className="empty">{error || t("Loading…", "加载中…")}</p>}
+    {profile ? <ProfileView content={profile} /> : error ? <p className="empty">{error}</p> : <DetailSkeleton />}
   </div>;
 }
 
@@ -205,7 +206,7 @@ function ProfileEditor({ appKey, demo }: { appKey: string; demo: boolean }) {
 
   const warning = error && <div role="alert">{error} <button className="btn" onClick={() => setReload(reload + 1)}>
     {t("Reload", "重新加载")}</button></div>;
-  if (!editor) return warning || <p className="empty">{t("Loading…", "加载中…")}</p>;
+  if (!editor) return warning || <DetailSkeleton />;
   const website = draft.website?.trim() || "";
   const parsed = /^https:\/\//i.test(website) && URL.canParse(website) ? new URL(website) : null;
   const valid = !website || (parsed?.protocol === "https:" && !parsed.username && !parsed.password);

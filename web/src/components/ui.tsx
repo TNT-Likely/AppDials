@@ -1,10 +1,11 @@
 import { t, displayText } from "../i18n";
-/* 通用 UI 块：卡片、KPI 磁贴、可折叠数据表、告警条、数据源标识。 */
+/* 通用 UI 块：卡片、KPI 磁贴、可折叠数据表、告警条、数据源标识、页内标签、抽屉与口径提示。 */
 
-import { useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Link, NavLink } from "react-router-dom";
 import { fmt, useMetrics } from "../data";
 import { Sparkline } from "./charts";
+import { Icon } from "./Icon";
 import type { Kpi } from "../types";
 
 export type SourceKey = "ios" | "play" | "github";
@@ -15,24 +16,195 @@ const SRC_LABEL: Record<SourceKey, string> = {
   github: "GitHub",
 };
 
+/** 轻量的口径提示按钮：收起长段解释文字，点击或悬停时再看。 */
+export function InfoTip({ text, label }: { text: ReactNode; label?: string }) {
+  const [open, setOpen] = useState(false);
+  const [alignRight, setAlignRight] = useState(false);
+  const id = useId();
+  const wrap = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const rect = wrap.current?.getBoundingClientRect();
+    if (rect) {
+      setAlignRight(rect.left + 320 > window.innerWidth - 16 && rect.right > 320);
+    }
+    const close = (e: Event) => {
+      if (e.target instanceof Node && !wrap.current?.contains(e.target)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <span className="info-tip" ref={wrap}>
+      <button
+        type="button"
+        className="info-tip-btn"
+        aria-label={label ?? t("Metric details", "查看口径说明")}
+        aria-expanded={open}
+        aria-describedby={open ? id : undefined}
+        onClick={e => {
+          e.stopPropagation();
+          setOpen(v => !v);
+        }}
+      >
+        <Icon name="info" size={14} />
+      </button>
+      {open && (
+        <span className={`info-tip-pop ${alignRight ? "align-right" : ""}`} id={id} role="tooltip">
+          {text}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** 统一的页内分段标签栏，用于把超长页面拆成清晰的视图。 */
+export function PageTabs<T extends string>({
+  items,
+  value,
+  onChange,
+  ariaLabel,
+  className = "",
+}: {
+  items: readonly { key: T; label: string; badge?: number | string }[];
+  value: T;
+  onChange: (value: T) => void;
+  ariaLabel?: string;
+  className?: string;
+}) {
+  return (
+    <div className={`page-tabs ${className}`} role="tablist" aria-label={ariaLabel}>
+      {items.map(item => {
+        const active = item.key === value;
+        return (
+          <button
+            key={item.key}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            className={active ? "active" : ""}
+            onClick={() => onChange(item.key)}
+          >
+            <span>{item.label}</span>
+            {item.badge !== undefined && item.badge !== 0 && <em className="tab-badge">{item.badge}</em>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** 合并后的平台子视图切换条：保留所有既有路由直达，同时在页顶清晰切换同组页面。 */
+export function PlatformSubNav({
+  src,
+  label,
+  items,
+  note,
+}: {
+  src: SourceKey;
+  label: string;
+  items: readonly { to: string; label: string }[];
+  note?: ReactNode;
+}) {
+  return (
+    <div className="platform-subnav">
+      <div className="platform-subnav-left">
+        <span className={`src-chip ${src}`}>{label}</span>
+        {note && <InfoTip text={note} />}
+      </div>
+      <nav className="page-tabs" aria-label={label}>
+        {items.map(item => (
+          <NavLink key={item.to} to={item.to} className={({ isActive }) => (isActive ? "active" : "")}>
+            {item.label}
+          </NavLink>
+        ))}
+      </nav>
+    </div>
+  );
+}
+
+/** 右侧滑出抽屉：用于配置、表单编辑与事件录入，不挤占主分析画布。 */
+export function Drawer({
+  open,
+  title,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const titleId = useId();
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open, onClose]);
+
+  if (!open) return null;
+  return (
+    <div className="ui-drawer-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <aside className="ui-drawer" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+        <header className="ui-drawer-head">
+          <h2 id={titleId}>{title}</h2>
+          <button type="button" className="icon-btn" aria-label={t("Close", "关闭")} onClick={onClose}>
+            <Icon name="close" size={16} />
+          </button>
+        </header>
+        <div className="ui-drawer-body">{children}</div>
+      </aside>
+    </div>
+  );
+}
+
 export function Card({
   title,
   hint,
+  info,
+  action,
   children,
   source,
+  className = "",
 }: {
   title: string;
   hint?: ReactNode;
+  /** 口径补充说明：收进标题旁的 ? 按钮，不占用卡片主阅读区。 */
+  info?: ReactNode;
+  /** 卡片标题右侧操作区。 */
+  action?: ReactNode;
   children: ReactNode;
   /** 数据源徽章。单一来源的卡片都应该标，让"这是谁的数据"一眼可判 */
   source?: SourceKey;
+  className?: string;
 }) {
   return (
-    <section className="card">
-      <h2>
-        {title}
-        {source && <span className={`src-chip ${source}`}>{SRC_LABEL[source]}</span>}
-      </h2>
+    <section className={`card ${className}`.trim()}>
+      <div className="card-head">
+        <h2>
+          {title}
+          {source && <span className={`src-chip ${source}`}>{SRC_LABEL[source]}</span>}
+          {info && <InfoTip text={info} />}
+        </h2>
+        {action && <div className="card-action">{action}</div>}
+      </div>
       {hint && <p className="hint">{hint}</p>}
       {children}
     </section>

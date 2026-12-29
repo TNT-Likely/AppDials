@@ -1,11 +1,12 @@
 import { t, displayText } from "../i18n";
-import { useState } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { fmt, round } from "../data";
 import type { Metrics, NamedValue } from "../types";
 import { Sparkline } from "./charts";
 import { aggregate, changePercent, ComparisonChart, Delta, shortDate, type Sample } from "./ComparisonChart";
 import { Icon } from "./Icon";
+import { InfoTip } from "./ui";
 
 interface Metric {
   label: string;
@@ -61,57 +62,6 @@ function MiniTrend({ metric }: { metric: ReturnType<typeof metricWindows>[number
   );
 }
 
-function TrendPanel({ data, days }: { data: Metrics; days: number }) {
-  const [selected, setSelected] = useState(0);
-  const daily = data.daily_downloads ?? [];
-  const installs = data.play_installs_daily ?? [];
-  const metrics: Metric[] = [];
-  if (data.app.apple_id) {
-    metrics.push(
-      { label: t("iOS downloads", "iOS 首次下载"), chart: t("Download", "首次下载"), source: "App Store", style: "dots", rows: daily },
-      { label: t("iOS sessions", "iOS 会话"), chart: t("Session", "会话数"), source: t("App Store · Opt-in devices", "App Store · 参与分析的设备"), style: "blue",
-        rows: (data.sessions_daily ?? []).map(row => ({ date: row.date, value: row.sessions })) },
-    );
-  }
-  if (data.app.play_package) {
-    metrics.push(
-      { label: t("Play installs", "Play 安装"), chart: t("Install", "安装量"), source: "Google Play", style: "bars",
-        rows: installs.map(row => ({ date: row.date, value: row.installs })) },
-      { label: t("Play daily active", "Play 日均活跃"), chart: t("Active device", "活跃设备"), source: "Google Play", style: "ink", average: true,
-        rows: installs.map(row => ({ date: row.date, value: row.active_devices })) },
-    );
-  }
-  const periods = metricWindows(metrics, days);
-  const active = periods[selected] ?? periods[0];
-  if (!active) return null;
-  const mean = aggregate(active.current, true);
-  const unit = active.average ? t(" devices", "台") : t("", "次");
-  const note = [
-    active.source,
-    mean === null ? t(`Coverage ${active.covered}/${days} days`, `已覆盖 ${active.covered}/${days} 天`) : t(`Daily average ${fmt(round(mean))}`, `日均 ${fmt(round(mean))} ${unit}`),
-    active.previousCovered < days && t(`Previous ${active.previousCovered}/${days} days`, `上期 ${active.previousCovered}/${days} 天`),
-  ].filter(Boolean).join(" · ");
-  return <>
-    <section className="metric-strip" aria-label={t("Select a metric", "切换趋势指标")}>
-      {periods.map((metric, index) => (
-        <button key={metric.label} className="metric-card" aria-pressed={metric === active}
-          onClick={() => setSelected(index)}
-          title={t(`${metric.source} · ${metric.current[0].date} to ${metric.end} · Previous ${fmt(round(metric.prior))}`, `${metric.source} · ${metric.current[0].date} 至 ${metric.end} · 上期 ${fmt(round(metric.prior))}`)}>
-          <span className="metric-label">{metric.label}<small> · {shortDate(metric.end)}</small></span>
-          <strong className={fmt(round(metric.total, 0)).length > 7 ? "long-count" : ""}>{fmt(round(metric.total, 0))}</strong>
-          {metric.total === null
-            ? <span className="coverage-note">{metric.covered}/{days} {t("d", "天")}</span>
-            : <Delta value={changePercent(metric.total, metric.prior)} />}
-          <MiniTrend metric={metric} />
-        </button>
-      ))}
-    </section>
-    <ComparisonChart key={active.label + days} title={active.chart + t(" trend", "趋势")} unit={unit}
-      current={active.current} previous={active.previous} average={active.average} note={note}
-      groupSize={days === 90 ? 10 : days === 30 ? 3 : 1} />
-  </>;
-}
-
 function sourceLabel(name: string) {
   switch (name.toLowerCase()) {
     case "app store search": return t("Search", "商店搜索");
@@ -129,14 +79,17 @@ function SourcePanel({ rows, downloads }: { rows: NamedValue[]; downloads: boole
   const active = hovered ?? selected;
   const colors = ["var(--series-1)", "var(--ink)", "var(--series-2)", "var(--axis)"];
   const description = downloads
-    ? t("All download events in the available App Store reports, including updates", "已采集的 App Store 下载事件（含更新）")
-    : t("Average daily unique devices by source, from the baseline snapshot", "人工基线，按来源统计");
+    ? t("All download events in the available App Store reports, including updates.", "已采集的 App Store 下载事件（含更新）。")
+    : t("Average daily unique devices by source, from the baseline snapshot.", "按来源统计的日均去重设备数（基线快照）。");
   let offset = 0;
   return (
     <section className="card source-panel">
       <div className="panel-heading">
-        <h2>{downloads ? t("iOS sources", "iOS 下载来源") : t("iOS discovery", "iOS 产品页来源")}</h2>
-        <span title={description}>{downloads ? t("Download events", "下载事件（含更新）") : t("Daily devices", "日均设备数 · 基线")}</span>
+        <h2>
+          {downloads ? t("iOS sources", "iOS 下载来源") : t("iOS discovery", "iOS 产品页来源")}{" "}
+          <InfoTip text={description} />
+        </h2>
+        <span>{downloads ? t("Download events", "下载事件") : t("Daily devices", "日均设备 · 基线")}</span>
       </div>
       <div className="source-distribution">
         <div className="ring">
@@ -205,9 +158,58 @@ function VersionPanel({ releases, query }: { releases: Metrics["recent_releases"
   );
 }
 
-export function OverviewPanels({ data, days, query }: { data: Metrics; days: number; query: string }) {
+function QuickLinks({ query, hasMultipleApps, standalone = false }: {
+  query: string;
+  hasMultipleApps: boolean;
+  standalone?: boolean;
+}) {
+  return (
+    <div className={`overview-quicklinks${standalone ? " standalone" : ""}`}>
+      <Link to={`/reports?${query}`}>{t("Weekly report →", "查看周报 →")}</Link>
+      {hasMultipleApps && <Link to="/portfolio">{t("All apps →", "全部应用 →")}</Link>}
+    </div>
+  );
+}
+
+export function OverviewPanels({
+  data,
+  days,
+  query,
+  insights,
+  lowRatings,
+  hasMultipleApps = false,
+}: {
+  data: Metrics;
+  days: number;
+  query: string;
+  insights?: ReactNode;
+  lowRatings?: ReactNode;
+  hasMultipleApps?: boolean;
+}) {
+  const [selected, setSelected] = useState(0);
+  const daily = data.daily_downloads ?? [];
+  const installs = data.play_installs_daily ?? [];
+  const metrics: Metric[] = [];
+  if (data.app.apple_id) {
+    metrics.push(
+      { label: t("iOS downloads", "iOS 首次下载"), chart: t("Download", "首次下载"), source: "App Store", style: "dots", rows: daily },
+      { label: t("iOS sessions", "iOS 会话"), chart: t("Session", "会话数"), source: t("App Store · Opt-in devices", "App Store · 参与分析的设备"), style: "blue",
+        rows: (data.sessions_daily ?? []).map(row => ({ date: row.date, value: row.sessions })) },
+    );
+  }
+  if (data.app.play_package) {
+    metrics.push(
+      { label: t("Play installs", "Play 安装"), chart: t("Install", "安装量"), source: "Google Play", style: "bars",
+        rows: installs.map(row => ({ date: row.date, value: row.installs })) },
+      { label: t("Play daily active", "Play 日均活跃"), chart: t("Active device", "活跃设备"), source: "Google Play", style: "ink", average: true,
+        rows: installs.map(row => ({ date: row.date, value: row.active_devices })) },
+    );
+  }
+  const periods = metricWindows(metrics, days);
+  const active = periods[selected] ?? periods[0];
+
   const baseline = (data.sources ?? []).filter(row => row.value > 0);
-  const sources = baseline.length ? baseline : (data.download_dimensions?.source ?? []).filter(row => row.value > 0);
+  const sources = baseline.length ? [...baseline] : (data.download_dimensions?.source ?? []).filter(row => row.value > 0);
   sources.sort((a, b) => b.value - a.value);
   if (sources.length > 4) {
     const rest = sources.splice(3);
@@ -221,26 +223,83 @@ export function OverviewPanels({ data, days, query }: { data: Metrics; days: num
     const tile = data.kpi?.find(k => k.platform === channel.platform && k.label === channel.label);
     return tile?.value != null ? [{ ...channel, value: tile.value, note: tile.note }] : [];
   });
+
+  const channelsCard = channels.length > 0 ? (
+    <section className="card channels" key="channels">
+      <div className="panel-heading"><h2>{t("Channels", "渠道快照")}</h2><span>{t("All time", "累计")}</span></div>
+      <div className="channel-list">
+        {channels.map(channel => (
+          <Link to={`${channel.path}?${query}`} key={channel.name} title={channel.note && displayText(channel.note)}>
+            <span>{channel.name}<small>{displayText(channel.label.replace("累计", ""))}</small></span>
+            <strong>{typeof channel.value === "number" ? fmt(channel.value) : channel.value}</strong>
+          </Link>
+        ))}
+      </div>
+      <QuickLinks query={query} hasMultipleApps={hasMultipleApps} />
+    </section>
+  ) : (
+    <section className="card" key="quicklinks">
+      <QuickLinks query={query} hasMultipleApps={hasMultipleApps} standalone />
+    </section>
+  );
+
+  const secondaryCards: ReactNode[] = [];
+  if (sources.length > 0 && data.app.apple_id) {
+    secondaryCards.push(<SourcePanel key="sources" rows={sources} downloads={!baseline.length} />);
+  }
+  if (data.recent_releases?.length) {
+    secondaryCards.push(<VersionPanel key="versions" releases={data.recent_releases} query={query} />);
+  }
+  if (lowRatings) {
+    secondaryCards.push(<Fragment key="low-ratings">{lowRatings}</Fragment>);
+  }
+  if (!active) {
+    if (insights) secondaryCards.unshift(<Fragment key="insights">{insights}</Fragment>);
+    secondaryCards.unshift(channelsCard);
+  }
+
+  const mean = active ? aggregate(active.current, true) : null;
+  const unit = active?.average ? t(" devices", "台") : t("", "次");
+  const note = active ? [
+    active.source,
+    mean === null ? t(`Coverage ${active.covered}/${days} days`, `已覆盖 ${active.covered}/${days} 天`) : t(`Daily average ${fmt(round(mean))}`, `日均 ${fmt(round(mean))} ${unit}`),
+    active.previousCovered < days && t(`Previous ${active.previousCovered}/${days} days`, `上期 ${active.previousCovered}/${days} 天`),
+  ].filter(Boolean).join(" · ") : "";
+
   return (
     <div className="overview-panels">
-      <TrendPanel data={data} days={days} />
-      <div className="snapshot-panels">
-        {!!sources.length && data.app.apple_id && <SourcePanel rows={sources} downloads={!baseline.length} />}
-        {!!data.recent_releases?.length && <VersionPanel releases={data.recent_releases} query={query} />}
-        {!!channels.length && (
-          <section className="card channels">
-            <div className="panel-heading"><h2>{t("Channels", "渠道快照")}</h2><span>{t("All time", "累计")}</span></div>
-            <div className="channel-list">
-              {channels.map(channel => (
-                <Link to={`${channel.path}?${query}`} key={channel.name} title={channel.note && displayText(channel.note)}>
-                  <span>{channel.name}<small>{displayText(channel.label.replace("累计", ""))}</small></span>
-                  <strong>{typeof channel.value === "number" ? fmt(channel.value) : channel.value}</strong>
-                </Link>
-              ))}
-            </div>
+      {active && (
+        <>
+          <section className="metric-strip" aria-label={t("Select a metric", "切换趋势指标")}>
+            {periods.map((metric, index) => (
+              <button key={metric.label} className="metric-card" aria-pressed={metric === active}
+                onClick={() => setSelected(index)}
+                title={t(`${metric.source} · ${metric.current[0].date} to ${metric.end} · Previous ${fmt(round(metric.prior))}`, `${metric.source} · ${metric.current[0].date} 至 ${metric.end} · 上期 ${fmt(round(metric.prior))}`)}>
+                <span className="metric-label">{metric.label}<small> · {shortDate(metric.end)}</small></span>
+                <strong className={fmt(round(metric.total, 0)).length > 7 ? "long-count" : ""}>{fmt(round(metric.total, 0))}</strong>
+                {metric.total === null
+                  ? <span className="coverage-note">{metric.covered}/{days} {t("d", "天")}</span>
+                  : <Delta value={changePercent(metric.total, metric.prior)} />}
+                <MiniTrend metric={metric} />
+              </button>
+            ))}
           </section>
-        )}
-      </div>
+          <div className="w-grid">
+            <div className="span-8 w-stack">
+              <ComparisonChart key={active.label + days} title={active.chart + t(" trend", "趋势")} unit={unit}
+                current={active.current} previous={active.previous} average={active.average} note={note}
+                groupSize={days === 90 ? 10 : days === 30 ? 3 : 1} />
+            </div>
+            <div className="span-4 w-stack">
+              {insights}
+              {channelsCard}
+            </div>
+          </div>
+        </>
+      )}
+      {secondaryCards.length === 1 && secondaryCards[0]}
+      {secondaryCards.length === 2 && <div className="grid2">{secondaryCards}</div>}
+      {secondaryCards.length >= 3 && <div className="grid3">{secondaryCards}</div>}
     </div>
   );
 }

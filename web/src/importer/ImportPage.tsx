@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { AreaChart, Sparkline } from "../components/charts";
 import { Select, useConfirm } from "../components/controls";
 import { Icon } from "../components/Icon";
+import { DetailSkeleton } from "../components/Loading";
 import { DataTable } from "../components/ui";
 import { fmt } from "../data";
 import { t } from "../i18n";
@@ -217,7 +218,7 @@ export default function ImportPage({ demo = false }: { demo?: boolean }) {
       </div>
       {appPicker}
     </div>
-    <Suspense fallback={<p role="status">{t("Preparing recap…", "正在生成成绩单…")}</p>}>
+    <Suspense fallback={<DetailSkeleton />}>
       <LocalRecap report={app} sample={!!preview?.sample} />
     </Suspense>
   </div>;

@@ -1,5 +1,5 @@
 import { BarsH } from "../components/charts";
-import { Card, DataTable, KpiRow, SourceBanner } from "../components/ui";
+import { Card, DataTable, KpiRow, PlatformSubNav } from "../components/ui";
 import { fmt, useMetrics } from "../data";
 import { t } from "../i18n";
 
@@ -15,6 +15,7 @@ const ageKeys = Object.keys(ageLabels);
 
 export default function Cohort() {
   const d = useMetrics();
+  const q = d.app.key ? `?app=${encodeURIComponent(d.app.key)}` : "";
   const cohorts = (d.cohorts ?? []).filter((c) => c.download_date !== "unknown");
   const aging = d.active_aging ?? [];
   const latest = aging.at(-1);
@@ -54,23 +55,18 @@ export default function Cohort() {
 
   return (
     <>
-      <SourceBanner
+      <PlatformSubNav
         src="ios"
         label="App Store Connect · iOS"
-        note={t("App Sessions grouped by download date.", "按下载日期分组的 App Sessions 数据。")}
+        note={t(
+          "App Sessions grouped by download date. Session history starts when reporting begins and covers roughly 35 days; devices without a date are grouped separately and excluded from daily retention.",
+          "按下载日期分组的 App Sessions 数据。从创建会话报告之日起累积，下载日期可回溯约 35 天；缺少日期的设备单独分组，不参与按天留存计算。",
+        )}
+        items={[
+          { to: `/engagement${q}`, label: t("Engagement", "活跃留存") },
+          { to: `/cohort${q}`, label: t("Cohorts", "留存 Cohort") },
+        ]}
       />
-
-      <div className="alerts">
-        <div className="alert info">
-          <span className="ico">ℹ️</span>
-          <span className="txt">
-            {t(
-              "Session history starts when reporting begins. The download date covers roughly 35 days. Devices without a date are grouped separately and excluded from daily retention.",
-              "从创建会话报告之日起累积数据。下载日期可回溯约 35 天，缺少日期的设备单独分组，不参与按天留存计算。",
-            )}
-          </span>
-        </div>
-      </div>
 
       <KpiRow
         tiles={[
@@ -93,83 +89,87 @@ export default function Cohort() {
         ]}
       />
 
-      {agingBars.length > 0 && (
-        <Card
-          title={t("Time since download", "距首次下载的时间")}
-          source="ios"
-          hint={t(`Active devices on ${latest?.date}, grouped by time since download.`, `按下载时长分组统计 ${latest?.date} 的活跃设备。`)}
-        >
-          <BarsH items={agingBars} suffix={t(" devices", " 台")} />
-          <DataTable
-            columns={[t("Date", "日期"), ...Object.values(ageLabels)]}
-            rows={aging
-              .slice()
-              .reverse()
-              .map((a) => [a.date, ...ageKeys.map((k) => fmt(Number(a[k] ?? 0)))])}
-          />
-        </Card>
-      )}
-
-      <Card
-        title={t("Cohort retention", "留存矩阵")}
-        hint={
-          <>
-            {t(
-              "Each row tracks a download date. Hover over a day to see device counts. Devices can appear in multiple sources, so totals may include duplicates.",
-              "行表示下载日，列表示下载后天数，悬停可查看设备数。同一设备可能出现在多个来源中，合计可能重复。",
-            )}
-            {skipped > 0 && t(
-              ` Download dates excluded because day-zero data is missing: ${skipped}.`,
-              ` 另有 ${skipped} 个下载日缺少 D0 数据，已排除。`,
-            )}
-          </>
-        }
-        source="ios"
-      >
-        {matrix.length === 0 ? (
-          <p className="empty">{t("Waiting for day-zero sessions to calculate retention.", "等待下载当天的会话数据以计算留存率。")}</p>
-        ) : (
-          <div className="cohort-wrap">
-            <table className="cohort">
-              <thead>
-                <tr>
-                  <th>{t("Download date", "下载日")}</th>
-                  <th>{t("Size", "规模")}</th>
-                  {cols.map((c) => (
-                    <th key={c}>D{c}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {matrix.map((r) => (
-                  <tr key={r.downloadDate}>
-                    <td>{r.downloadDate}</td>
-                    <td>{fmt(r.size)}</td>
-                    {cols.map((c) => {
-                      const cell = r.cells.find((x) => x.day === c);
-                      if (!cell) return <td key={c} style={{ color: "var(--ink-3)" }}>—</td>;
-                      return (
-                        <td
-                          key={c}
-                          className="cell"
-                          style={{
-                            background: `color-mix(in oklab, var(--series-1) ${Math.round(
-                              Math.min(cell.rate, 1) * 55,
-                            )}%, transparent)`,
-                          }}
-                          title={`${fmt(cell.value)}${t(" devices", " 台")} · ${(cell.rate * 100).toFixed(0)}%`}
-                        >
-                          {(cell.rate * 100).toFixed(0)}%
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+      <div className={agingBars.length > 0 ? "w-grid" : undefined}>
+        {agingBars.length > 0 && (
+          <Card
+            className="span-4"
+            title={t("Time since download", "距首次下载的时间")}
+            source="ios"
+            info={t(`Active devices on ${latest?.date}, grouped by time since download.`, `按下载时长分组统计 ${latest?.date} 的活跃设备。`)}
+          >
+            <BarsH items={agingBars} suffix={t(" devices", " 台")} />
+            <DataTable
+              columns={[t("Date", "日期"), ...Object.values(ageLabels)]}
+              rows={aging
+                .slice()
+                .reverse()
+                .map((a) => [a.date, ...ageKeys.map((k) => fmt(Number(a[k] ?? 0)))])}
+            />
+          </Card>
         )}
-      </Card>
+
+        <Card
+          className={agingBars.length > 0 ? "span-8" : undefined}
+          title={t("Cohort retention", "留存矩阵")}
+          info={
+            <>
+              {t(
+                "Each row tracks a download date. Hover over a day to see device counts. Devices can appear in multiple sources, so totals may include duplicates.",
+                "行表示下载日，列表示下载后天数，悬停可查看设备数。同一设备可能出现在多个来源中，合计可能重复。",
+              )}
+              {skipped > 0 && t(
+                ` Download dates excluded because day-zero data is missing: ${skipped}.`,
+                ` 另有 ${skipped} 个下载日缺少 D0 数据，已排除。`,
+              )}
+            </>
+          }
+          source="ios"
+        >
+          {matrix.length === 0 ? (
+            <p className="empty">{t("Waiting for day-zero sessions to calculate retention.", "等待下载当天的会话数据以计算留存率。")}</p>
+          ) : (
+            <div className="cohort-wrap">
+              <table className="cohort">
+                <thead>
+                  <tr>
+                    <th>{t("Download date", "下载日")}</th>
+                    <th>{t("Size", "规模")}</th>
+                    {cols.map((c) => (
+                      <th key={c}>D{c}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {matrix.map((r) => (
+                    <tr key={r.downloadDate}>
+                      <td>{r.downloadDate}</td>
+                      <td>{fmt(r.size)}</td>
+                      {cols.map((c) => {
+                        const cell = r.cells.find((x) => x.day === c);
+                        if (!cell) return <td key={c} style={{ color: "var(--ink-3)" }}>—</td>;
+                        return (
+                          <td
+                            key={c}
+                            className="cell"
+                            style={{
+                              background: `color-mix(in oklab, var(--series-1) ${Math.round(
+                                Math.min(cell.rate, 1) * 55,
+                              )}%, transparent)`,
+                            }}
+                            title={`${fmt(cell.value)}${t(" devices", " 台")} · ${(cell.rate * 100).toFixed(0)}%`}
+                          >
+                            {(cell.rate * 100).toFixed(0)}%
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      </div>
     </>
   );
 }

@@ -2,7 +2,7 @@ import { Fragment, useState } from "react";
 import { AreaChart } from "../components/charts";
 import { Coverage, useComparisonPeriod } from "../components/ComparisonPeriod";
 import { Icon } from "../components/Icon";
-import { Card, DataTable, SourceBanner } from "../components/ui";
+import { Card, DataTable, InfoTip } from "../components/ui";
 import { demo } from "../demo/mode";
 import { fmt, useMetrics } from "../data";
 import { displayText, locale, t } from "../i18n";
@@ -131,10 +131,18 @@ export default function Revenue() {
       "等待首份 App Store 购买报表。可在「数据健康」中查看 Apple Analytics 接入状态。")}</p>
   </Card>;
 
+  const hasAllReports = data.methods.length > 0 || (!data.has_product_detail && data.items.length > 0);
+
   return <>
-    <SourceBanner src="ios" label="App Store Connect"
-      note={t("Estimates in USD from App Store Purchases, including refunds and adjustments.",
-        "来自 App Store 购买报表，金额为美元估算值，已计入退款与调整。")} />
+    <div className="platform-subnav">
+      <div className="platform-subnav-left">
+        <span className="src-chip ios">App Store Connect · USD</span>
+        <InfoTip text={t(
+          "Estimates in USD from App Store Purchases, including refunds and adjustments.",
+          "来自 App Store 购买报表，金额为美元估算值，已计入退款与调整。",
+        )} />
+      </div>
+    </div>
     <section className="card commerce-card">
       <div className="commerce-toolbar">
         <h2>{t("Revenue trends", "收入趋势")} · USD</h2>
@@ -165,29 +173,32 @@ export default function Revenue() {
         })} />
     </section>
 
-    <section className="card commerce-card">
-      <div className="commerce-toolbar">
-        <h2>{t("Product performance", "商品表现")} · USD</h2>
-        {products.length > 0 && download("products", t("Product CSV", "商品明细 CSV"))}
-      </div>
-      {data.has_product_detail && rows.length > 0 && <p className="commerce-coverage">
-        <span>{refundsLabel} <b>{fmt(total(rows, "refunds"))}</b></span>
-        <span>{partialLabel} <b>{money(total(rows, "partial_refund_usd"))}</b></span>
-        <span>{t("Proceeds adjustments", "收益负调整")} <b>{money(total(rows, "adjustment_proceeds_usd"))}</b></span>
-      </p>}
-      {products.length > 0 ? <Products records={products} /> : <p className="empty">
-        {!data.has_product_detail
-          ? t("Replay saved Apple Analytics reports to see products and refunds by date.", "请重放已保存的 Apple Analytics 报表，补齐逐日商品和退款明细。")
-          : t("No product entries in the available reports for this period.", "所选区间的已有报表中没有商品明细。")}
-      </p>}
-    </section>
-    {(data.methods.length > 0 || (!data.has_product_detail && data.items.length > 0)) && <Card
-      title={t("All available reports", "全部已入库报表")}
-      hint={`${data.first_date} – ${data.last_date} · ${t("Lifetime payment and product totals", "累计支付方式与商品数据")}`}>
-      {!data.has_product_detail && <DataTable columns={[t("Product", "商品"), netLabel, proceedsLabel + " (USD)"]}
-        rows={data.items.map(item => [displayText(item.name), fmt(item.purchases), money(item.proceeds_usd)])} />}
-      <DataTable columns={[t("Payment method", "支付方式"), netLabel]}
-        rows={data.methods.map(method => [displayText(method.name), fmt(method.purchases)])} />
-    </Card>}
+    <div className={hasAllReports ? "w-grid" : undefined}>
+      <section className={`card commerce-card${hasAllReports ? " span-8" : ""}`}>
+        <div className="commerce-toolbar">
+          <h2>{t("Product performance", "商品表现")} · USD</h2>
+          {products.length > 0 && download("products", t("Product CSV", "商品明细 CSV"))}
+        </div>
+        {data.has_product_detail && rows.length > 0 && <p className="commerce-coverage">
+          <span>{refundsLabel} <b>{fmt(total(rows, "refunds"))}</b></span>
+          <span>{partialLabel} <b>{money(total(rows, "partial_refund_usd"))}</b></span>
+          <span>{t("Proceeds adjustments", "收益负调整")} <b>{money(total(rows, "adjustment_proceeds_usd"))}</b></span>
+        </p>}
+        {products.length > 0 ? <Products records={products} /> : <p className="empty">
+          {!data.has_product_detail
+            ? t("Replay saved Apple Analytics reports to see products and refunds by date.", "请重放已保存的 Apple Analytics 报表，补齐逐日商品和退款明细。")
+            : t("No product entries in the available reports for this period.", "所选区间的已有报表中没有商品明细。")}
+        </p>}
+      </section>
+      {hasAllReports && <Card
+        className="span-4"
+        title={t("All available reports", "全部已入库报表")}
+        info={`${data.first_date} – ${data.last_date} · ${t("Lifetime payment and product totals", "累计支付方式与商品数据")}`}>
+        {!data.has_product_detail && <DataTable open columns={[t("Product", "商品"), netLabel, proceedsLabel + " (USD)"]}
+          rows={data.items.map(item => [displayText(item.name), fmt(item.purchases), money(item.proceeds_usd)])} />}
+        <DataTable open columns={[t("Payment method", "支付方式"), netLabel]}
+          rows={data.methods.map(method => [displayText(method.name), fmt(method.purchases)])} />
+      </Card>}
+    </div>
   </>;
 }

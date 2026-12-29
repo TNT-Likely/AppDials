@@ -1,5 +1,11 @@
 /* ── 全部应用 ───────────────────────────────────────────────────────── */
 
+.portfolio .card { margin-bottom: 0; }
+.portfolio-insights { min-width: 0; }
+.portfolio-insights:empty { display: none; }
+.portfolio:has(.portfolio-insights:empty) > .digest { grid-column: span 12; }
+.apps-heading { display: inline-flex; align-items: center; gap: 6px; }
+
 /* 只给读屏软件看的文字 */
 .sr-only {
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
@@ -145,6 +151,10 @@ a.app-chip:hover { border-color: var(--accent); color: var(--accent); }
 .data-line .platform { color: var(--ink-2); }
 .data-line .late { color: var(--warning); font-weight: 600; }
 
+@container workspace (max-width: 1279px) {
+  .portfolio > .digest,
+  .portfolio > .portfolio-insights { grid-column: span 12; }
+}
 @container workspace (max-width: 1100px) {
   .apps-table :is(th, td) { padding-inline: 8px; }
   /* 这个宽度以下表格开始横向滚动，给吸左的首列加一道边 */
