@@ -53,7 +53,8 @@ def _resolve_scope(db, config: CollectorConfig) -> ScopeRef:
     return ScopeRef(db.get(Connection, config.connection_id), None)
 
 
-def _build_context(db, spec, scope: ScopeRef, options: dict, *, offline: bool) -> CollectContext:
+def _build_context(db, spec, scope: ScopeRef, options: dict, *, offline: bool,
+                   aso_cfg: dict | None = None) -> CollectContext:
     settings = get_settings()
     conn = scope.conn
 
@@ -74,6 +75,17 @@ def _build_context(db, spec, scope: ScopeRef, options: dict, *, offline: bool) -
         app_name = scope.target.app.key   # 状态键控用 app.key，见 models.App 注释
         app_id = scope.target.app_id
         options = {**options, "app_name": app_name}
+
+    if spec.key == "apple.aso":
+        if aso_cfg is not None:
+            options = {**options, "aso": aso_cfg}
+        elif "aso" not in options:
+            if db is not None and app_name:
+                from ..routers.aso import get_aso_config
+                resolved_aso = get_aso_config(db, app_name)
+            else:
+                resolved_aso = {"countries": ["cn", "us"], "keywords": []}
+            options = {**options, "aso": resolved_aso}
 
     return CollectContext(
         cred={} if offline else credentials_for(conn),
@@ -135,6 +147,10 @@ def prepare(db, config_id: int, trigger: str, *, offline_replay: bool = False,
                .first())
     inactive = not scope.conn.enabled or (scope.target is not None and
                (not scope.target.enabled or not scope.target.app.enabled))
+    aso_cfg: dict | None = None
+    if not running and not inactive and spec.key == "apple.aso" and scope.target is not None:
+        from ..routers.aso import get_aso_config
+        aso_cfg = get_aso_config(db, scope.target.app.key)
     trace_id = f"{trigger[:3]}-{config.collector_key}-{uuid.uuid4().hex[:8]}"
     run = Run(
         collector_key=config.collector_key,
@@ -158,10 +174,14 @@ def prepare(db, config_id: int, trigger: str, *, offline_replay: bool = False,
 
     db.expunge_all()
 
-    return run_id, partial(_perform, config, spec, scope, run, run_collector, offline_replay or local_sales)
+    return run_id, partial(
+        _perform, config, spec, scope, run, run_collector, offline_replay or local_sales,
+        aso_cfg=aso_cfg,
+    )
 
 
-def _perform(config, spec, scope, run, run_collector, offline: bool) -> None:
+def _perform(config, spec, scope, run, run_collector, offline: bool, *,
+             aso_cfg: dict | None = None) -> None:
     run_id, trace_id, trigger = run.id, run.trace_id, run.trigger
     # 出了 session 再执行——采集要跑几分钟，不能占着连接
     token = current_run.set((run_id, trace_id))
@@ -170,7 +190,10 @@ def _perform(config, spec, scope, run, run_collector, offline: bool) -> None:
     try:
         logger.info("▶ %s 开始（%s 触发）", config.collector_key, trigger)
         with SessionLocal() as db:
-            ctx = _build_context(db, spec, scope, json.loads(config.options or "{}"), offline=offline)
+            ctx = _build_context(
+                db, spec, scope, json.loads(config.options or "{}"),
+                offline=offline, aso_cfg=aso_cfg,
+            )
         result = run_collector(ctx)
         if offline and spec.key == "apple.analytics" and not result.stats.get("replayed"):
             status, error = "skipped", "No complete Apple Analytics data was available to replay."

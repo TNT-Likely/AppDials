@@ -331,7 +331,7 @@ def test_portfolio_page_data(db, monkeypatch, portfolio_apps):
     assert client.get("/api/portfolio").status_code == 401
     assert client.post("/api/auth/login", json={"password": "test-password-123"}).status_code == 200
     payload = client.get("/api/portfolio").json()
-    assert set(payload) == {"generated_at", "today", "apps", "digest", "ranking", "brief"}
+    assert set(payload) == {"generated_at", "today", "apps", "digest", "ranking", "totals", "brief"}
     assert payload["today"] == "2026-12-27" and payload["brief"]["enabled"] is False
     rows = {row["key"]: row for row in payload["apps"]}
     duet_id = portfolio_apps["duet"].id

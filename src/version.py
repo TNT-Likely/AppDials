@@ -4,4 +4,4 @@ from __future__ import annotations
 
 import os
 
-__version__ = os.environ.get("APP_VERSION") or "0.11.0"
+__version__ = os.environ.get("APP_VERSION") or "0.12.0"

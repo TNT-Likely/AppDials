@@ -19,7 +19,7 @@ from ..config import get_settings
 from ..database import SessionLocal
 from ..models import NotifyChannel
 from ..security import decrypt_credentials
-from . import notify, signals
+from . import notify, portfolio, signals
 from .automation import read, write
 from .report_sender import public_url
 
@@ -106,6 +106,42 @@ def view(db, now: datetime | None = None) -> dict:
             "history": read(db, "brief_history", []), "next_run": next_run(db, now)}
 
 
+def _commercial_pulse(db, lang: str) -> str | None:
+    """One-line cross-app commercial & traffic summary when live data is present."""
+    totals = portfolio.commercial_totals(db)
+    combined = totals.get("combined_proceeds_30d_usd")
+    ios_usd = totals.get("ios_proceeds_30d_usd")
+    play_usd = totals.get("play_proceeds_30d_usd")
+    active_subs = totals.get("active_subs")
+    free_trials = totals.get("free_trials")
+    gh_views = totals.get("github_views_14d")
+    if all(v is None for v in (combined, active_subs, free_trials, gh_views)):
+        return None
+    zh = lang.lower().startswith("zh")
+    parts: list[str] = []
+    if combined is not None:
+        if ios_usd is not None and play_usd is not None:
+            parts.append(f"双端 USD 收益 ${combined:,.2f}" if zh else f"${combined:,.2f} USD proceeds")
+        elif ios_usd is not None:
+            parts.append(f"iOS USD 收益 ${combined:,.2f}" if zh else f"${combined:,.2f} iOS USD proceeds")
+        else:
+            parts.append(f"Play USD 收益 ${combined:,.2f}" if zh else f"${combined:,.2f} Play USD proceeds")
+    if active_subs is not None:
+        if free_trials is not None:
+            parts.append(f"在订 {active_subs:,} 人（试用 {free_trials:,}）" if zh
+                         else f"{active_subs:,} active subs ({free_trials:,} trials)")
+        else:
+            parts.append(f"在订 {active_subs:,} 人" if zh else f"{active_subs:,} active subs")
+    elif free_trials is not None:
+        parts.append(f"试用 {free_trials:,} 人" if zh else f"{free_trials:,} trials")
+    if gh_views is not None:
+        parts.append(f"GitHub 近 14 天访问 {gh_views:,}" if zh else f"{gh_views:,} GitHub views (14d)")
+    if not parts:
+        return None
+    prefix = "经营快照（近 30 天）：" if zh else "30d pulse: "
+    return prefix + " · ".join(parts)
+
+
 def send(trigger: str = "manual", now: datetime | None = None) -> dict | None:
     """Build and push one brief. Delivery failures are recorded, never raised."""
     if not _lock.acquire(blocking=False):
@@ -133,6 +169,9 @@ def send(trigger: str = "manual", now: datetime | None = None) -> dict | None:
                 for item in group["items"]:
                     item["days"] = ages[item["key"]]
             title, text = signals.render(digest, lang, day)
+            pulse_line = _commercial_pulse(db, lang)
+            if pulse_line:
+                text = f"{text}\n\n{pulse_line}"
             attempts = state.get("attempts", 0) + 1 if state.get("date") == day.isoformat() else 1
             entry = {"date": day.isoformat(), "time": local.isoformat(timespec="seconds"),
                      "trigger": "schedule" if scheduled else "manual", "status": "sending",
@@ -156,7 +195,8 @@ def send(trigger: str = "manual", now: datetime | None = None) -> dict | None:
                           "url": f"{base}/#{item['href']}" if base else None}
                          for group in digest["groups"] for item in group["items"]]
                 notify.send(channel.type, decrypt_credentials(channel.config_enc), title, text,
-                            f"{base}/#/portfolio" if base else None, data={"date": day.isoformat(), "items": items})
+                            f"{base}/#/portfolio" if base else None,
+                            data={"date": day.isoformat(), "items": items, "pulse": pulse_line})
                 entry["status"] = "sent"
             except Exception as exc:  # noqa: BLE001 — shown on the settings page
                 entry["status"] = "failed"

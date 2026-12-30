@@ -892,19 +892,308 @@ def _apple_diagnostics(S: StateReader) -> dict:
     }
 
 
-def _play_vitals(S: StateReader) -> tuple[list[dict], list[dict]]:
-    """读取 Play vitals 日序列与异常问题清单；兼容只存了原始 MetricSet 的旧状态。"""
+def _apple_subscriber_cohorts(S: StateReader, app_apple_id: str) -> dict:
+    """从账号级订阅者留存状态投影单个 App 的队列留存与优惠码兑换。"""
+    store = S.conn("apple", "subscriber_cohorts", {}) or {}
+    if not isinstance(store, dict):
+        store = {}
+    apps = store.get("apps")
+    app_entry = apps.get(app_apple_id) if (app_apple_id and isinstance(apps, dict)) else None
+    if not isinstance(app_entry, dict):
+        app_entry = {}
+    return {
+        "permission_denied": bool(store.get("permission_denied")),
+        "cohorts": list(app_entry.get("cohorts") or []),
+        "offer_codes": list(app_entry.get("offer_codes") or []),
+        "total_subscribers": int(app_entry.get("total_subscribers") or 0),
+        "paid_subscribers": int(app_entry.get("paid_subscribers") or 0),
+        "updated_at": store.get("_updated_at"),
+    }
+
+
+def _storefront_experiments(S: StateReader) -> dict:
+    """读取目标级 App Store 商店实验元数据（CPP / PPO / In-App Events）。"""
+    store = S.target("apple", "storefront_experiments", {}) or {}
+    if not isinstance(store, dict):
+        store = {}
+    return {
+        "permission_denied": bool(store.get("permission_denied")),
+        "custom_pages": list(store.get("custom_pages") or []),
+        "experiments": list(store.get("experiments") or []),
+        "app_events": list(store.get("app_events") or []),
+        "updated_at": store.get("_updated_at"),
+    }
+
+
+def _aso_ranks(S: StateReader) -> dict:
+    """读取目标级 ASO 榜单与关键词排名历史序列。"""
+    store = S.target("apple", "aso_ranks", {}) or {}
+    if not isinstance(store, dict):
+        store = {}
+    return {
+        "countries": list(store.get("countries") or []),
+        "keywords_config": list(store.get("keywords_config") or []),
+        "keywords": dict(store.get("keywords") or {}),
+        "charts": dict(store.get("charts") or {}),
+        "updated_at": store.get("_updated_at"),
+    }
+
+
+def _play_tracks(S: StateReader) -> dict:
+    """读取 Google Play 各发布轨道与灰度放量比例。"""
+    store = S.target("play", "tracks", {}) or {}
+    if not isinstance(store, dict):
+        store = {}
+    return {
+        "permission_denied": bool(store.get("permission_denied")),
+        "tracks": list(store.get("tracks") or []),
+        "updated_at": store.get("_updated_at"),
+    }
+
+
+def _play_traffic_by_country(play_series: dict) -> list[dict]:
+    """Play 商店获客按国家/地区拆解，保留原国家码并本地化显示名。"""
+    out: list[dict] = []
+    for item in (play_series or {}).get("store_traffic_by_country") or []:
+        if not isinstance(item, dict):
+            continue
+        raw_code = str(item.get("code") or item.get("name") or "").strip()
+        if not raw_code:
+            continue
+        out.append({
+            "code": raw_code,
+            "name": _country_name(raw_code),
+            "visitors": int(item.get("visitors") or 0),
+            "acquisitions": int(item.get("acquisitions") or 0),
+            "conversion_pct": item.get("conversion_pct"),
+        })
+    return out
+
+
+def _clean_round(value: float, digits: int) -> float:
+    rounded = round(value, digits)
+    return 0.0 if rounded == 0 else rounded
+
+
+def _reconcile_apple_revenue(purchases: dict, apple_finance: dict) -> list[dict]:
+    """月度营收对账与隐含抽成瀑布（Apple Analytics 估算 vs 财务结算，严禁跨币种汇率换算）。"""
+    daily_by_month: dict[str, dict] = {}
+    for row in (purchases or {}).get("daily") or []:
+        if not isinstance(row, dict):
+            continue
+        day = row.get("date")
+        if not isinstance(day, str) or len(day) < 7:
+            continue
+        ym = day[:7]
+        acc = daily_by_month.setdefault(
+            ym,
+            {
+                "est_sales": 0.0,
+                "has_est_sales": False,
+                "est_proceeds": 0.0,
+                "has_est_proceeds": False,
+                "est_refunds": 0,
+                "has_est_refunds": False,
+                "complete_days": 0,
+                "days": 0,
+            },
+        )
+        acc["days"] += 1
+        if row.get("complete") is True:
+            acc["complete_days"] += 1
+        if row.get("sales_usd") is not None:
+            acc["est_sales"] += float(row["sales_usd"])
+            acc["has_est_sales"] = True
+        if row.get("proceeds_usd") is not None:
+            acc["est_proceeds"] += float(row["proceeds_usd"])
+            acc["has_est_proceeds"] = True
+        if row.get("refunds") is not None:
+            acc["est_refunds"] += int(row["refunds"])
+            acc["has_est_refunds"] = True
+
+    finance_by_mc: dict[tuple[str, str], dict] = {}
+    for item in (apple_finance or {}).get("months") or []:
+        if not isinstance(item, dict):
+            continue
+        ym = str(item.get("month") or "").strip()[:7]
+        cur = str(item.get("currency") or "").strip().upper()
+        if not ym or not cur:
+            continue
+        fin = finance_by_mc.setdefault((ym, cur), {"units": 0, "proceeds": 0.0})
+        if item.get("units") is not None:
+            fin["units"] += int(item["units"])
+        if item.get("proceeds") is not None:
+            fin["proceeds"] += float(item["proceeds"])
+
+    currencies_by_month: dict[str, set[str]] = {}
+    for ym in daily_by_month:
+        currencies_by_month.setdefault(ym, set()).add("USD")
+    for ym, cur in finance_by_mc:
+        currencies_by_month.setdefault(ym, set()).add(cur)
+
+    rows_out: list[dict] = []
+    for ym in sorted(currencies_by_month, reverse=True)[:18]:
+        daily_acc = daily_by_month.get(ym)
+        for cur in sorted(currencies_by_month[ym], key=lambda c: (0 if c == "USD" else 1, c)):
+            fin = finance_by_mc.get((ym, cur))
+            settled_units = fin["units"] if fin is not None else None
+            settled = fin["proceeds"] if fin is not None else None
+
+            if cur == "USD" and daily_acc is not None:
+                est_sales = daily_acc["est_sales"] if daily_acc["has_est_sales"] else None
+                est_proceeds = daily_acc["est_proceeds"] if daily_acc["has_est_proceeds"] else None
+                est_refunds = daily_acc["est_refunds"] if daily_acc["has_est_refunds"] else None
+                complete_days = daily_acc["complete_days"]
+            else:
+                est_sales = None
+                est_proceeds = None
+                est_refunds = None
+                complete_days = 0
+
+            implied_fee_pct = (
+                _clean_round((1 - est_proceeds / est_sales) * 100, 1)
+                if (cur == "USD" and est_sales is not None and est_sales > 0 and est_proceeds is not None)
+                else None
+            )
+            variance = (
+                _clean_round(settled - est_proceeds, 2)
+                if (cur == "USD" and settled is not None and est_proceeds is not None)
+                else None
+            )
+
+            rows_out.append({
+                "month": ym,
+                "currency": cur,
+                "est_sales": _clean_round(est_sales, 2) if est_sales is not None else None,
+                "est_proceeds": _clean_round(est_proceeds, 2) if est_proceeds is not None else None,
+                "est_refunds": est_refunds,
+                "settled_units": settled_units,
+                "settled_proceeds": _clean_round(settled, 2) if settled is not None else None,
+                "implied_fee_pct": implied_fee_pct,
+                "variance": variance,
+                "complete_days": complete_days,
+            })
+    return rows_out
+
+
+def _reconcile_play_revenue(play_commerce: dict) -> list[dict]:
+    """Play 月度营收对账与隐含抽成瀑布（严格按原币种对齐，绝不跨币种换算）。"""
+    daily_mc: dict[tuple[str, str], dict] = {}
+    month_refunds: dict[str, dict] = {}
+
+    for row in (play_commerce or {}).get("daily") or []:
+        if not isinstance(row, dict):
+            continue
+        day = row.get("date")
+        if not isinstance(day, str) or len(day) < 7:
+            continue
+        ym = day[:7]
+
+        if row.get("refunds") is not None:
+            r_acc = month_refunds.setdefault(ym, {"refunds": 0})
+            r_acc["refunds"] += int(row["refunds"])
+
+        sales_map = row.get("sales_by_currency") or {}
+        if not sales_map and row.get("sales_usd") is not None:
+            sales_map = {"USD": row["sales_usd"]}
+        if isinstance(sales_map, dict):
+            for raw_cur, amt in sales_map.items():
+                cur = str(raw_cur or "").strip().upper()
+                if not cur or amt is None:
+                    continue
+                acc = daily_mc.setdefault(
+                    (ym, cur),
+                    {"est_sales": 0.0, "has_sales": False, "est_proceeds": 0.0, "has_proceeds": False},
+                )
+                acc["est_sales"] += float(amt)
+                acc["has_sales"] = True
+
+        proceeds_map = row.get("proceeds_by_currency") or {}
+        if not proceeds_map and row.get("proceeds_usd") is not None:
+            proceeds_map = {"USD": row["proceeds_usd"]}
+        if isinstance(proceeds_map, dict):
+            for raw_cur, amt in proceeds_map.items():
+                cur = str(raw_cur or "").strip().upper()
+                if not cur or amt is None:
+                    continue
+                acc = daily_mc.setdefault(
+                    (ym, cur),
+                    {"est_sales": 0.0, "has_sales": False, "est_proceeds": 0.0, "has_proceeds": False},
+                )
+                acc["est_proceeds"] += float(amt)
+                acc["has_proceeds"] = True
+
+    earnings_mc: dict[tuple[str, str], float] = {}
+    for item in (play_commerce or {}).get("earnings_monthly") or []:
+        if not isinstance(item, dict):
+            continue
+        ym = str(item.get("month") or "").strip()[:7]
+        cur = str(item.get("currency") or "").strip().upper()
+        amt = item.get("amount")
+        if amt is None:
+            amt = item.get("proceeds")
+        if not ym or not cur or amt is None:
+            continue
+        earnings_mc[(ym, cur)] = earnings_mc.get((ym, cur), 0.0) + float(amt)
+
+    currencies_by_month: dict[str, set[str]] = {}
+    for ym, cur in daily_mc:
+        currencies_by_month.setdefault(ym, set()).add(cur)
+    for ym, cur in earnings_mc:
+        currencies_by_month.setdefault(ym, set()).add(cur)
+
+    rows_out: list[dict] = []
+    for ym in sorted(currencies_by_month, reverse=True)[:18]:
+        est_refunds = month_refunds[ym]["refunds"] if ym in month_refunds else None
+        for cur in sorted(currencies_by_month[ym], key=lambda c: (0 if c == "USD" else 1, c)):
+            acc = daily_mc.get((ym, cur))
+            est_sales = acc["est_sales"] if (acc is not None and acc["has_sales"]) else None
+            est_proceeds = acc["est_proceeds"] if (acc is not None and acc["has_proceeds"]) else None
+            settled = earnings_mc.get((ym, cur))
+
+            implied_fee_pct = (
+                _clean_round((1 - est_proceeds / est_sales) * 100, 1)
+                if (est_sales is not None and est_sales > 0 and est_proceeds is not None)
+                else None
+            )
+            variance = (
+                _clean_round(settled - est_proceeds, 2)
+                if (settled is not None and est_proceeds is not None)
+                else None
+            )
+
+            rows_out.append({
+                "month": ym,
+                "currency": cur,
+                "est_sales": _clean_round(est_sales, 2) if est_sales is not None else None,
+                "est_proceeds": _clean_round(est_proceeds, 2) if est_proceeds is not None else None,
+                "est_refunds": est_refunds,
+                "settled_proceeds": _clean_round(settled, 2) if settled is not None else None,
+                "implied_fee_pct": implied_fee_pct,
+                "variance": variance,
+            })
+    return rows_out
+
+
+def _play_vitals(S: StateReader) -> tuple[list[dict], list[dict], list[dict]]:
+    """读取 Play vitals 日序列、异常问题清单与官方异常检测；兼容只存了原始 MetricSet 的旧状态。"""
     raw = S.target("play", "vitals", {}) or {}
     if not raw:
-        return [], []
-    if "vitals_daily" in raw and "error_issues" in raw:
-        return list(raw.get("vitals_daily") or []), list(raw.get("error_issues") or [])
+        return [], [], []
+    if "vitals_daily" in raw and "error_issues" in raw and "vitals_anomalies" in raw:
+        return (
+            list(raw.get("vitals_daily") or []),
+            list(raw.get("error_issues") or []),
+            list(raw.get("vitals_anomalies") or []),
+        )
     parsed = parse_vitals(raw)
-    return parsed["vitals_daily"], parsed["error_issues"]
+    vitals_daily = parsed["vitals_daily"] if parsed["vitals_daily"] else list(raw.get("vitals_daily") or [])
+    error_issues = parsed["error_issues"] if parsed["error_issues"] else list(raw.get("error_issues") or [])
+    return vitals_daily, error_issues, parsed["vitals_anomalies"]
 
 
 def _play_commerce(S: StateReader) -> dict:
-    """读取 Play 批量销售、商品、月度结算与订阅日序列。"""
+    """读取 Play 批量销售、商品、月度结算、订阅与买家日序列。"""
     store = S.target("play", "commerce", {}) or {}
     return {
         "permission_denied": bool(store.get("permission_denied")),
@@ -912,6 +1201,8 @@ def _play_commerce(S: StateReader) -> dict:
         "products": list(store.get("products") or []),
         "earnings_monthly": list(store.get("earnings_monthly") or []),
         "subscriptions_daily": list(store.get("subscriptions_daily") or []),
+        "buyers_daily": list(store.get("buyers_daily") or []),
+        "subscriptions_by_country": list(store.get("subscriptions_by_country") or []),
         "updated_at": store.get("_updated_at"),
     }
 
@@ -1394,10 +1685,17 @@ def build(S: StateReader, *, as_of: date | None = None) -> dict:
         "updated_at": raw_sessions_period.get("_updated_at"),
     }
     apple_subscriptions = _apple_subscriptions(S, app_id)
+    apple_subscriber_cohorts = _apple_subscriber_cohorts(S, app_id)
     apple_finance = _apple_finance(S, app_id)
     apple_diagnostics = _apple_diagnostics(S)
-    play_vitals_daily, play_error_issues = _play_vitals(S)
+    storefront_experiments = _storefront_experiments(S)
+    aso_ranks = _aso_ranks(S)
+    purchases = _purchases(analytics)
+    apple_reconciliation = _reconcile_apple_revenue(purchases, apple_finance)
+    play_vitals_daily, play_error_issues, play_vitals_anomalies = _play_vitals(S)
     play_commerce = _play_commerce(S)
+    play_tracks = _play_tracks(S)
+    play_reconciliation = _reconcile_play_revenue(play_commerce)
     github_traffic = _github_traffic(S, main_repo_key)
 
     releases = _releases(S)
@@ -1464,15 +1762,24 @@ def build(S: StateReader, *, as_of: date | None = None) -> dict:
         "referrers": _referrers(analytics.get("referrer_daily") or []),
         "star_history": _star_history(S, main_repo_key),
         "github_traffic": github_traffic,
-        "purchases": _purchases(analytics),
+        "purchases": purchases,
         "apple_subscriptions": apple_subscriptions,
+        "apple_subscriber_cohorts": apple_subscriber_cohorts,
         "apple_finance": apple_finance,
+        "apple_reconciliation": apple_reconciliation,
         "apple_diagnostics": apple_diagnostics,
+        "discovery_campaigns": analytics.get("discovery_campaigns") or [],
+        "preorder_daily": analytics.get("preorder_daily") or [],
+        "storefront_experiments": storefront_experiments,
+        "aso_ranks": aso_ranks,
         "play_rating_dims": play_series.get("rating_dimensions") or {},
         "play_reviews": play_reviews,
         "play_vitals_daily": play_vitals_daily,
         "play_error_issues": play_error_issues,
+        "play_vitals_anomalies": play_vitals_anomalies,
+        "play_tracks": play_tracks,
         "play_commerce": play_commerce,
+        "play_reconciliation": play_reconciliation,
         "retention": retention,
         "ratings_global": global_rating,
         "summary": summary(daily, analytics, play_series, feedback, freshness, today,
@@ -1520,6 +1827,7 @@ def build(S: StateReader, *, as_of: date | None = None) -> dict:
         "play_traffic_monthly": bucket_series(play_series.get("store_traffic_daily") or [],
                                               "visitors", "month"),
         "play_traffic_by_source": play_series.get("store_traffic_by_source") or [],
+        "play_traffic_by_country": _play_traffic_by_country(play_series),
         "play_dimensions": play_series.get("install_dimensions") or {},
         "play_dimension_date": play_series.get("dimension_snapshot_date"),
         "play_version_adoption": play_series.get("version_adoption_daily") or [],

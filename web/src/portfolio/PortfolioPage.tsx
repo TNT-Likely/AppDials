@@ -11,9 +11,10 @@ import { Skeleton, StaleOverlay, TableSkeleton } from "../components/Loading";
 import { Select } from "../components/controls";
 import { InfoTip } from "../components/ui";
 import { fmt } from "../data";
-import { displayText, isEnglish, t } from "../i18n";
+import { displayText, isEnglish, locale, t } from "../i18n";
 import type {
-  Digest, Exclusion, Portfolio, PortfolioApp, RankMetric, RankRow, Ranking, ReviewItem, Signal, Source,
+  Digest, Exclusion, Portfolio, PortfolioApp, PortfolioCommercial, PortfolioTotals,
+  RankMetric, RankRow, Ranking, ReviewItem, Signal, Source,
 } from "./types";
 import "./portfolio.css";
 
@@ -37,6 +38,33 @@ const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 const count = (n: number, noun: string, zh: string) => t(plural(n, noun), `${n} ${zh}`);
 /** 拼类名；没有就返回 undefined，免得渲染出空的 class。 */
 const cls = (...names: (string | false | undefined)[]) => names.filter(Boolean).join(" ") || undefined;
+
+const fmtUsd = (value: number) => {
+  const sign = value < 0 ? "-" : "";
+  return `${sign}$${Math.abs(value).toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+};
+const fmtCurrencyAmount = (value: number) =>
+  value.toLocaleString(locale, { maximumFractionDigits: 2 });
+const fmtCompact = (value: number) => {
+  const abs = Math.abs(value);
+  if (abs >= 1_000_000) return `${Number((value / 1_000_000).toFixed(1))}M`;
+  if (abs >= 1_000) return `${Number((value / 1_000).toFixed(1))}k`;
+  return value.toLocaleString(locale);
+};
+
+function hasCommercialData(commercial?: PortfolioCommercial): boolean {
+  if (!commercial) return false;
+  return (
+    commercial.ios_proceeds_30d_usd !== null
+    || commercial.play_proceeds_30d_usd !== null
+    || Object.keys(commercial.play_currencies_30d ?? {}).length > 0
+    || commercial.ios_active_subs !== null
+    || commercial.play_active_subs !== null
+    || commercial.ios_wau !== null
+    || commercial.ios_mau !== null
+    || commercial.github_views_14d !== null
+  );
+}
 
 const SOURCE_LABEL: Record<Source, string> = { ios: "iOS", play: "Play", github: "GitHub" };
 const ABSENT: Record<Source, string> = {
@@ -215,9 +243,67 @@ function DigestCard({ digest, apps, appCount, generatedAt }: {
   );
 }
 
+// ── 商业与流量汇总条 ───────────────────────────────────────────────────
+
+function CommercialSummaryStrip({ totals, apps }: { totals?: PortfolioTotals; apps: PortfolioApp[] }) {
+  if (!totals) return null;
+  const hasProceeds = totals.combined_proceeds_30d_usd !== null;
+  const hasSubs = totals.active_subs !== null;
+  const hasViews = totals.github_views_14d !== null;
+  if (!hasProceeds && !hasSubs && !hasViews) return null;
+
+  const cloneVals = apps
+    .map(app => app.commercial?.github_clones_14d)
+    .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+  const totalClones = cloneVals.length ? cloneVals.reduce((sum, v) => sum + v, 0) : null;
+
+  const proceedsBreakdown = (() => {
+    const ios = totals.ios_proceeds_30d_usd;
+    const play = totals.play_proceeds_30d_usd;
+    if (ios !== null && play !== null) return `iOS ${fmtUsd(ios)} · Play ${fmtUsd(play)}`;
+    if (ios !== null) return `iOS ${fmtUsd(ios)}`;
+    if (play !== null) return `Play ${fmtUsd(play)}`;
+    return null;
+  })();
+
+  return (
+    <div className="stat-row" aria-label={t("Portfolio commercial summary", "全部应用商业与流量汇总")}>
+      {hasProceeds && (
+        <section className="card">
+          <span>{t("30d Combined Proceeds (USD)", "近 30 天双端收益 (USD)")}</span>
+          <div><strong>{fmtUsd(totals.combined_proceeds_30d_usd!)}</strong></div>
+          {proceedsBreakdown && <small>{proceedsBreakdown}</small>}
+        </section>
+      )}
+      {hasSubs && (
+        <section className="card">
+          <span>{t("Active Paid Subscribers", "在订付费订阅")}</span>
+          <div><strong>{fmt(totals.active_subs)}</strong></div>
+          <small>
+            {totals.free_trials !== null && totals.free_trials > 0
+              ? t(`+${fmt(totals.free_trials)} trials`, `+${fmt(totals.free_trials)} 试用中`)
+              : t("Latest paid snapshot", "最新在订快照")}
+          </small>
+        </section>
+      )}
+      {hasViews && (
+        <section className="card">
+          <span>{t("GitHub Views (14d)", "GitHub 近 14 天访问")}</span>
+          <div><strong>{fmt(totals.github_views_14d)}</strong></div>
+          <small>
+            {totalClones !== null && totalClones > 0
+              ? t(`${fmt(totalClones)} clones (14d)`, `${fmt(totalClones)} 次克隆（近 14 天）`)
+              : t("Across linked repositories", "已关联仓库近 14 天合计")}
+          </small>
+        </section>
+      )}
+    </div>
+  );
+}
+
 // ── 全部应用 ───────────────────────────────────────────────────────────
 
-type Column = "app" | "downloads" | "ios_rating" | "installs" | "play_rating" | "stars" | "reviews" | "data";
+type Column = "app" | "downloads" | "ios_rating" | "installs" | "play_rating" | "stars" | "commercial" | "reviews" | "data";
 /** order：按提醒数；window：要有一周所有参与的应用都报齐才能比；snapshot：直接比最新值。 */
 type SortKind = "order" | "window" | "snapshot";
 interface Sort { metric: RankMetric; kind: SortKind; label: string; column: Column }
@@ -238,6 +324,7 @@ const COLUMNS: { key: Column; label: string }[] = [
   { key: "installs", label: t("Play installs", "Play 安装") },
   { key: "play_rating", label: t("Play rating", "Play 评分") },
   { key: "stars", label: t("Stars", "Star") },
+  { key: "commercial", label: t("Commercial", "商业与活跃") },
   { key: "reviews", label: t("Reviews", "评论") },
   { key: "data", label: t("Data", "数据") },
 ];
@@ -336,6 +423,90 @@ function SnapshotCell({ app, source, value, path, format, sorted, exclusion }: {
   return <td className={cls("num", sorted && "sorted")}><Link to={appLink(path, app.key)}>{format(value)}</Link></td>;
 }
 
+function CommercialCell({ app }: { app: PortfolioApp }) {
+  const c = app.commercial;
+  if (!c || !hasCommercialData(c)) return <td className="num muted">—</td>;
+
+  const nonUsd = Object.entries(c.play_currencies_30d ?? {})
+    .filter(([, amount]) => typeof amount === "number" && Number.isFinite(amount));
+  const hasSubs = c.ios_active_subs !== null || c.play_active_subs !== null;
+  const totalSubs = (c.ios_active_subs ?? 0) + (c.play_active_subs ?? 0);
+  const subsTip = [
+    c.ios_active_subs !== null ? `iOS ${fmt(c.ios_active_subs)}` : null,
+    c.play_active_subs !== null ? `Play ${fmt(c.play_active_subs)}` : null,
+    c.ios_free_trials !== null && c.ios_free_trials > 0
+      ? t(`+${fmt(c.ios_free_trials)} trials`, `+${fmt(c.ios_free_trials)} 试用中`)
+      : null,
+  ].filter(Boolean).join(" · ");
+
+  const hasActivity = c.ios_wau !== null || c.ios_mau !== null;
+  const activityLabel = [
+    c.ios_wau !== null ? `WAU ${fmtCompact(c.ios_wau)}` : null,
+    c.ios_mau !== null ? `MAU ${fmtCompact(c.ios_mau)}` : null,
+  ].filter(Boolean).join(" · ");
+  const activityTip = t(
+    `iOS opt-in active devices: ${[
+      c.ios_wau !== null ? `WAU ${fmt(c.ios_wau)}` : null,
+      c.ios_mau !== null ? `MAU ${fmt(c.ios_mau)}` : null,
+    ].filter(Boolean).join(" · ")}`,
+    `iOS 同意分享数据活跃设备：${[
+      c.ios_wau !== null ? `WAU ${fmt(c.ios_wau)}` : null,
+      c.ios_mau !== null ? `MAU ${fmt(c.ios_mau)}` : null,
+    ].filter(Boolean).join(" · ")}`,
+  );
+
+  const viewsTip = c.github_views_14d !== null
+    ? [
+      t(`GitHub 14d traffic: ${fmt(c.github_views_14d)} views`, `GitHub 近 14 天流量：${fmt(c.github_views_14d)} 次访问`),
+      c.github_clones_14d !== null ? t(`${fmt(c.github_clones_14d)} clones`, `${fmt(c.github_clones_14d)} 次克隆`) : null,
+    ].filter(Boolean).join(" · ")
+    : undefined;
+
+  const chipStyle = { lineHeight: "17px" } as const;
+
+  return (
+    <td className="num" style={{ whiteSpace: "normal" }}>
+      <div style={{ display: "inline-flex", flexWrap: "wrap", justifyContent: "flex-end", gap: 4, maxWidth: 300 }}>
+        {c.ios_proceeds_30d_usd !== null && (
+          <Link className="src-chip ios" style={chipStyle} to={appLink("/revenue", app.key)}
+            title={t("iOS 30d finalized proceeds (USD)", "iOS 近 30 天已确认收益 (USD)")}>
+            iOS {fmtUsd(c.ios_proceeds_30d_usd)}
+          </Link>
+        )}
+        {c.play_proceeds_30d_usd !== null && (
+          <Link className="src-chip play" style={chipStyle} to={appLink("/play-revenue", app.key)}
+            title={t("Google Play 30d explicit USD proceeds", "Google Play 近 30 天美元收益")}>
+            Play {fmtUsd(c.play_proceeds_30d_usd)}
+          </Link>
+        )}
+        {nonUsd.map(([code, amount]) => (
+          <Link key={code} className="src-chip play" style={chipStyle} to={appLink("/play-revenue", app.key)}
+            title={t(`Google Play 30d proceeds in ${code} (native currency, no FX conversion)`,
+              `Google Play 近 30 天 ${code} 收益（原币种展示，不做汇率换算）`)}>
+            {code} {fmtCurrencyAmount(amount)}
+          </Link>
+        ))}
+        {hasSubs && (
+          <Link className="app-chip" to={appLink(c.ios_active_subs !== null ? "/revenue" : "/play-revenue", app.key)}
+            title={subsTip || t("Active paid subscribers", "活跃付费订阅")}>
+            {t(`Subs: ${fmt(totalSubs)}`, `在订 ${fmt(totalSubs)}`)}
+          </Link>
+        )}
+        {hasActivity && (
+          <Link className="app-chip" to={appLink("/engagement", app.key)} title={activityTip}>
+            {activityLabel}
+          </Link>
+        )}
+        {c.github_views_14d !== null && (
+          <Link className="src-chip github" style={chipStyle} to={appLink("/community", app.key)} title={viewsTip}>
+            {t(`${fmtCompact(c.github_views_14d)} views`, `${fmtCompact(c.github_views_14d)} 访问`)}
+          </Link>
+        )}
+      </div>
+    </td>
+  );
+}
+
 function ReviewsCell({ app }: { app: PortfolioApp }) {
   const low = app.low.ios + app.low.play;
   if (!low && !app.pending) {
@@ -403,6 +574,11 @@ function AppsCard({ apps, ranking }: { apps: PortfolioApp[]; ranking: Portfolio[
   }, [apps, byKey, rank.rows, rank.excluded]);
   const window = sort.kind === "window" ? rank.window : null;
   const on = (column: Column) => column === sort.column;
+  const showCommercial = useMemo(() => apps.some(app => hasCommercialData(app.commercial)), [apps]);
+  const visibleColumns = useMemo(
+    () => (showCommercial ? COLUMNS : COLUMNS.filter(column => column.key !== "commercial")),
+    [showCommercial],
+  );
 
   return (
     <section className="card apps span-12">
@@ -432,7 +608,7 @@ function AppsCard({ apps, ranking }: { apps: PortfolioApp[]; ranking: Portfolio[
         <table className="data apps-table">
           <thead>
             <tr>
-              {COLUMNS.map(column => (
+              {visibleColumns.map(column => (
                 <th scope="col" key={column.key} className={cls(on(column.key) && "sorted")}
                   aria-sort={on(column.key) ? "descending" : undefined}>
                   {column.label}
@@ -468,6 +644,7 @@ function AppsCard({ apps, ranking }: { apps: PortfolioApp[]; ranking: Portfolio[
                     format={value => value.toFixed(2)} sorted={on("play_rating")} exclusion={reason("play_rating")} />
                   <SnapshotCell app={app} source="github" value={app.stars} path="/community"
                     format={fmt} sorted={on("stars")} exclusion={reason("stars")} />
+                  {showCommercial && <CommercialCell app={app} />}
                   <ReviewsCell app={app} />
                   <DataCell app={app} />
                 </tr>
@@ -565,6 +742,7 @@ export default function PortfolioPage({ onStatus }: { onStatus?: (data: Portfoli
   return (
     <StaleOverlay loading={loading}>
       {alertBanner}
+      <CommercialSummaryStrip totals={data.totals} apps={data.apps} />
       <div className="portfolio w-grid">
         <DigestCard digest={data.digest} apps={apps} appCount={data.apps.length} generatedAt={data.generated_at} />
         <div className="portfolio-insights span-7">

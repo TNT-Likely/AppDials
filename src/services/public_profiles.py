@@ -13,9 +13,12 @@ LABELS = {
     "downloads": "iOS downloads",
     "installs": "Play installs",
     "proceeds": "iOS proceeds",
+    "play_proceeds": "Play proceeds",
+    "active_subs": "Active subscribers",
     "ios_rating": "App Store rating",
     "play_rating": "Play rating",
     "stars": "GitHub stars",
+    "github_views": "GitHub views",
 }
 
 
@@ -40,18 +43,73 @@ def _window(rows, field):
             "through": end.isoformat(), "values": values}
 
 
+def _play_proceeds_window(rows):
+    """30-day explicit USD proceeds from Play commerce daily rows (never sums non-USD)."""
+    known = {}
+    for row in rows or []:
+        if not isinstance(row, dict) or not row.get("date"):
+            continue
+        by_ccy = row.get("proceeds_by_currency")
+        raw = by_ccy.get("USD") if isinstance(by_ccy, dict) and "USD" in by_ccy else row.get("proceeds_usd")
+        value = _number(raw)
+        if value is not None:
+            known[date.fromisoformat(row["date"])] = value
+    if not known:
+        return {"value": None}
+    end = max(known)
+    values = [known.get(end - timedelta(days=i)) for i in reversed(range(30))]
+    observed = [v for v in values if v is not None]
+    return {"value": round(sum(observed), 2), "days": len(observed),
+            "through": end.isoformat(), "values": values}
+
+
+def _latest_int(rows, field):
+    latest_day = None
+    latest_val = None
+    for row in rows or []:
+        if not isinstance(row, dict) or not row.get("date"):
+            continue
+        value = _number(row.get(field))
+        if value is not None and (latest_day is None or row["date"] >= latest_day):
+            latest_day = row["date"]
+            latest_val = int(value)
+    return latest_val
+
+
+def _active_subs(revenue, play_revenue):
+    ios_subs = _latest_int(((revenue or {}).get("apple_subscriptions") or {}).get("daily"), "active_paid")
+    play_subs = _latest_int(((play_revenue or {}).get("play_commerce") or {}).get("subscriptions_daily"), "active")
+    if ios_subs is None and play_subs is None:
+        return {"value": None}
+    return {"value": (ios_subs or 0) + (play_subs or 0)}
+
+
+def _github_views(community):
+    traffic = (community or {}).get("github_traffic") or {}
+    views = _number(traffic.get("views_14d"))
+    return {"value": int(views) if views is not None else None}
+
+
 def project(db: Session, app: App, metrics: set[str], releases: bool) -> dict:
     """Only emit typed fields. Never forward full summaries, releases or daily rows."""
     boards = {"meta"}
     if metrics & {"downloads", "installs"} or releases:
         boards.add("overview")
-    if "proceeds" in metrics:
+    if metrics & {"proceeds", "active_subs"}:
         boards.add("revenue")
+    if metrics & {"play_proceeds", "active_subs"}:
+        boards.add("play-revenue")
+    if "github_views" in metrics:
+        boards.add("community")
     payloads = {row.board_key: json.loads(row.payload) for row in db.query(BoardPayload).filter(
         BoardPayload.app_id == app.id, BoardPayload.board_key.in_(boards))}
     summary = payloads.get("meta", {}).get("summary") or {}
     overview = payloads.get("overview", {})
-    purchases = payloads.get("revenue", {}).get("purchases") or {}
+    revenue = payloads.get("revenue", {})
+    play_revenue = payloads.get("play-revenue", {})
+    community = payloads.get("community", {})
+    purchases = revenue.get("purchases") or {}
+    play_commerce = play_revenue.get("play_commerce") or {}
     windows = {
         "downloads": (overview.get("daily_downloads"), "value"),
         "installs": (overview.get("play_installs_daily"), "installs"),
@@ -59,9 +117,18 @@ def project(db: Session, app: App, metrics: set[str], releases: bool) -> dict:
     }
     cards = {}
     for key in LABELS:
-        if key in metrics:
-            cards[key] = (_window(*windows[key]) if key in windows
-                          else {"value": _number(summary.get(key))})
+        if key not in metrics:
+            continue
+        if key in windows:
+            cards[key] = _window(*windows[key])
+        elif key == "play_proceeds":
+            cards[key] = _play_proceeds_window(play_commerce.get("daily"))
+        elif key == "active_subs":
+            cards[key] = _active_subs(revenue, play_revenue)
+        elif key == "github_views":
+            cards[key] = _github_views(community)
+        else:
+            cards[key] = {"value": _number(summary.get(key))}
     profile = {"name": app.name, "metrics": cards}
     if releases:
         rows = overview.get("recent_releases") or []
@@ -80,8 +147,10 @@ def badge(metric: str, card: dict) -> str:
     value = card["value"]
     if "days" in card:
         label += f' · {card["days"]}d' if card["days"] == 30 else f' · {card["days"]}/30d'
+    elif metric == "github_views" and value is not None:
+        label += " · 14d"
     display = "N/A" if value is None else f"{value:,}"
-    if value is not None and metric == "proceeds":
+    if value is not None and metric in ("proceeds", "play_proceeds"):
         display = f"${value:,.2f}"
     elif value is not None and metric.endswith("_rating"):
         display = f"{value:.2f}/5"

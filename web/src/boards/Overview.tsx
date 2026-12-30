@@ -4,6 +4,7 @@ import { useContext } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { AppsContext, fmt, useMetrics } from "../data";
 import { OverviewPanels } from "../components/OverviewPanels";
+import { MarketingEventsPanel } from "../components/MarketingEventsPanel";
 import { FeedbackList } from "./Releases";
 import { AreaChart } from "../components/charts";
 import { Alerts, Card, DataTable, KpiRow, SectionHeading } from "../components/ui";
@@ -154,6 +155,8 @@ export default function Overview() {
         insights={<AppInsights data={d} days={days} query={queryStr} compact />}
         lowRatings={lowRatingsCard}
       />
+
+      {d.app?.key && <MarketingEventsPanel appKey={d.app.key} />}
 
       <details className="source-details" open={!d.app.apple_id && !d.app.play_package}>
         <summary>{t("Platform details", "各平台详细指标")}</summary>

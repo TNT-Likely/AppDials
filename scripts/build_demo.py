@@ -47,7 +47,8 @@ def generate():
                 path = f"reports/{cadence}/{choice['key']}"
                 for lang in ("en", "zh"):
                     reports[f"{path}/{lang}"] = get(path, app=key, lang=lang, legacy=False)
-        write(key, dict(boards=boards, daily=daily, observations=observations, reports=reports))
+        events = get("releases/events", app=key)
+        write(key, dict(boards=boards, daily=daily, observations=observations, reports=reports, events=events))
 
 
 if __name__ == "__main__":

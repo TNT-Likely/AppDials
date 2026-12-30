@@ -72,6 +72,40 @@ export async function sampleRequest(path: string, init?: RequestInit) {
       ],
     };
   }
+  if (route === "releases/diagnostic-logs" && (!init?.method || init.method === "GET")) {
+    return {
+      signature_id: q.get("signature_id") ?? "sig-demo",
+      sample: true,
+      logs: [
+        {
+          version: "2.4.0",
+          build: "2401",
+          os_version: "iOS 18.2",
+          device: "iPhone16,1",
+          termination_reason: "Main thread unresponsive > 2000ms",
+          frames: [
+            "OrbitNotes :: SyncEngine.flushPendingBatch() (+148)",
+            "OrbitNotes :: SQLiteStore.commitTransaction() (+64)",
+            "libsqlite3.dylib :: sqlite3_step (+412)",
+            "UIKitCore :: -[UIApplication _runWithMainScene:] (+96)",
+          ],
+        },
+      ],
+    };
+  }
+  if (route === "releases/events" && (!init?.method || init.method === "GET") && q.has("app")) {
+    const data = await fixture<Snapshot & { events?: unknown[] }>(q.get("app")!);
+    return data.events ?? [];
+  }
+  if (route === "aso/keywords" && (!init?.method || init.method === "GET") && q.has("app")) {
+    const data = await fixture<Snapshot>(q.get("app")!);
+    const aso = (data.boards.acquisition as { aso_ranks?: { countries?: string[]; keywords_config?: string[] } } | undefined)?.aso_ranks;
+    return {
+      app: q.get("app"),
+      countries: aso?.countries ?? ["cn", "us"],
+      keywords: aso?.keywords_config ?? [],
+    };
+  }
   if (route === "boards/apps") return index.apps;
   if (route === "portfolio") return index.portfolio;
   if (route === "reports/periods") return index.periods[q.get("cadence")!];

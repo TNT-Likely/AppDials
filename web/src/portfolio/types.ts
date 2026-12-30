@@ -105,6 +105,28 @@ export interface Ranking {
   excluded: Exclusion[];
 }
 
+export interface PortfolioCommercial {
+  ios_proceeds_30d_usd: number | null;
+  play_proceeds_30d_usd: number | null;
+  play_currencies_30d: Record<string, number>;
+  ios_active_subs: number | null;
+  ios_free_trials: number | null;
+  play_active_subs: number | null;
+  ios_wau: number | null;
+  ios_mau: number | null;
+  github_views_14d: number | null;
+  github_clones_14d: number | null;
+}
+
+export interface PortfolioTotals {
+  ios_proceeds_30d_usd: number | null;
+  play_proceeds_30d_usd: number | null;
+  combined_proceeds_30d_usd: number | null;
+  active_subs: number | null;
+  free_trials: number | null;
+  github_views_14d: number | null;
+}
+
 export interface PortfolioApp {
   key: string;
   name: string;
@@ -123,6 +145,7 @@ export interface PortfolioApp {
   attention: { alerts: number; notices: number };
   /** Low ratings of the last seven days per store. */
   low: { ios: number; play: number };
+  commercial?: PortfolioCommercial;
 }
 
 export interface Portfolio {
@@ -131,6 +154,7 @@ export interface Portfolio {
   apps: PortfolioApp[];
   digest: Digest;
   ranking: Record<RankMetric, Ranking>;
+  totals?: PortfolioTotals;
   brief: {
     enabled: boolean;
     next_run: string | null;

@@ -1,13 +1,66 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { ApiError, get } from "../api";
 import { t } from "../i18n";
 import { AreaChart, BarsH, GranularityChart, regionLabel } from "../components/charts";
-import { Card, DataTable, KpiRow, PlatformSubNav } from "../components/ui";
+import { Skeleton } from "../components/Loading";
+import { Card, DataTable, Drawer, KpiRow, PlatformSubNav } from "../components/ui";
 import { fmt, useMetrics } from "../data";
+import type { AppleDiagnosticSignature, DiagnosticLogEntry } from "../types";
+
+interface DiagnosticLogsResponse {
+  signature_id: string;
+  sample?: boolean;
+  logs: DiagnosticLogEntry[];
+}
 
 export default function Engagement() {
   const d = useMetrics();
-  const q = d.app.key ? `?app=${encodeURIComponent(d.app.key)}` : "";
+  const appKey = d.app?.key ?? "";
+  const q = appKey ? `?app=${encodeURIComponent(appKey)}` : "";
   const [periodTab, setPeriodTab] = useState<"weekly" | "monthly">("weekly");
+  const [activeSig, setActiveSig] = useState<AppleDiagnosticSignature | null>(null);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsError, setLogsError] = useState<{ status?: number; message: string } | null>(null);
+  const [logsResult, setLogsResult] = useState<DiagnosticLogsResponse | null>(null);
+
+  useEffect(() => {
+    setActiveSig(null);
+    setLogsResult(null);
+    setLogsError(null);
+  }, [appKey]);
+
+  useEffect(() => {
+    const sigId = activeSig?.id?.trim();
+    if (!sigId) {
+      setLogsLoading(false);
+      setLogsResult(null);
+      setLogsError(null);
+      return;
+    }
+    let cancelled = false;
+    setLogsLoading(true);
+    setLogsError(null);
+    setLogsResult(null);
+    get<DiagnosticLogsResponse>(
+      `/api/releases/diagnostic-logs?app=${encodeURIComponent(appKey)}&signature_id=${encodeURIComponent(sigId)}`,
+    )
+      .then(res => {
+        if (!cancelled) setLogsResult(res);
+      })
+      .catch(err => {
+        if (cancelled) return;
+        setLogsError({
+          status: err instanceof ApiError ? err.status : undefined,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      })
+      .finally(() => {
+        if (!cancelled) setLogsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSig, appKey]);
 
   const e = d.engagement ?? {};
   const sessions = d.sessions_daily ?? [];
@@ -403,25 +456,56 @@ export default function Engagement() {
               title={t("Diagnostic signatures", "诊断签名")}
               source="ios"
               info={t(
-                "Top crash, hang, and disk write diagnostic signatures for recent live App Store versions.",
-                "近期线上版本的主要崩溃、卡顿与磁盘写入诊断签名及权重。",
+                "Top crash, hang, and disk write diagnostic signatures for recent live App Store versions. Click View stack to inspect on-demand call stack logs.",
+                "近期线上版本的主要崩溃、卡顿与磁盘写入诊断签名及权重。点击「查看堆栈」可按需拉取调用栈日志。",
               )}
             >
-              <DataTable
-                open
-                columns={[
-                  t("Type", "类型"),
-                  t("Version", "版本"),
-                  t("Signature", "签名"),
-                  t("Weight", "权重"),
-                ]}
-                rows={diagSignatures.map((row) => [
-                  row.type ?? "—",
-                  row.version ?? "—",
-                  row.signature,
-                  row.weight != null ? `${row.weight}%` : "—",
-                ])}
-              />
+              <div className="scroll-x">
+                <table className="data">
+                  <thead>
+                    <tr>
+                      <th>{t("Type", "类型")}</th>
+                      <th>{t("Version", "版本")}</th>
+                      <th style={{ textAlign: "left" }}>{t("Signature", "签名")}</th>
+                      <th>{t("Weight", "权重")}</th>
+                      <th>{t("Stack", "堆栈")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {diagSignatures.map((row, idx) => (
+                      <tr key={row.id ?? `${row.type ?? ""}-${row.version ?? ""}-${row.signature}-${idx}`}>
+                        <td>{row.type ?? "—"}</td>
+                        <td>{row.version ?? "—"}</td>
+                        <td
+                          style={{
+                            textAlign: "left",
+                            fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                            fontSize: 12,
+                            overflowWrap: "anywhere",
+                          }}
+                        >
+                          {row.signature}
+                        </td>
+                        <td>{row.weight != null ? `${row.weight}%` : "—"}</td>
+                        <td>
+                          {row.id ? (
+                            <button
+                              type="button"
+                              className="btn"
+                              style={{ padding: "4px 10px", fontSize: 12, whiteSpace: "nowrap" }}
+                              onClick={() => setActiveSig(row)}
+                            >
+                              {t("View stack", "查看堆栈")}
+                            </button>
+                          ) : (
+                            <span style={{ color: "var(--ink-3)" }}>—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </Card>
           )}
         </div>
@@ -433,6 +517,165 @@ export default function Engagement() {
           )}
         </p>
       )}
+
+      <Drawer
+        open={Boolean(activeSig)}
+        title={t("Diagnostic stack trace", "诊断调用堆栈")}
+        onClose={() => setActiveSig(null)}
+      >
+        {activeSig && (
+          <div style={{ display: "grid", gap: 16 }}>
+            <div
+              style={{
+                padding: "12px 14px",
+                borderRadius: 12,
+                background: "var(--surface-sunk)",
+                border: "1px solid var(--rule)",
+                display: "grid",
+                gap: 8,
+              }}
+            >
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                {activeSig.type && <span className="src-chip ios">{activeSig.type}</span>}
+                {activeSig.version && (
+                  <span className="badge" style={{ padding: "1px 8px" }}>
+                    v{activeSig.version}
+                  </span>
+                )}
+                {activeSig.weight != null && (
+                  <span className="badge" style={{ padding: "1px 8px" }}>
+                    {t("Weight", "权重")} {activeSig.weight}%
+                  </span>
+                )}
+                {logsResult?.sample === true && (
+                  <span className="badge waiting" style={{ padding: "1px 8px" }}>
+                    <span className="dot" />
+                    {t("Sample log", "示例堆栈")}
+                  </span>
+                )}
+              </div>
+              <div
+                style={{
+                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  color: "var(--ink)",
+                  overflowWrap: "anywhere",
+                }}
+              >
+                {activeSig.signature}
+              </div>
+            </div>
+
+            {logsLoading && (
+              <div style={{ display: "grid", gap: 10 }}>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <Skeleton width={92} height={22} radius={99} />
+                  <Skeleton width={76} height={22} radius={99} />
+                  <Skeleton width={88} height={22} radius={99} />
+                </div>
+                <Skeleton width="100%" height={140} radius={10} />
+                <Skeleton width="100%" height={110} radius={10} />
+              </div>
+            )}
+
+            {logsError && (
+              <div className={`alert ${logsError.status === 403 ? "info" : "critical"}`}>
+                <span className="ico">{logsError.status === 403 ? "🔒" : "⚠️"}</span>
+                <span className="txt">
+                  <b>
+                    {logsError.status === 403
+                      ? t("App Store Connect permission required", "需要 App Store Connect 诊断日志权限")
+                      : t("Failed to fetch diagnostic logs", "拉取诊断堆栈失败")}
+                  </b>
+                  {" · "}
+                  {logsError.message}
+                </span>
+              </div>
+            )}
+
+            {!logsLoading && !logsError && logsResult && (
+              logsResult.logs.length === 0 ? (
+                <p className="empty">
+                  {t(
+                    "No diagnostic stack logs returned by App Store Connect for this signature.",
+                    "App Store Connect 暂未返回该签名的堆栈日志。",
+                  )}
+                </p>
+              ) : (
+                <div style={{ display: "grid", gap: 14 }}>
+                  {logsResult.logs.map((entry, idx) => (
+                    <div
+                      key={`${entry.version}-${entry.build}-${entry.device}-${idx}`}
+                      style={{
+                        border: "1px solid var(--rule)",
+                        borderRadius: 12,
+                        padding: "12px 14px",
+                        display: "grid",
+                        gap: 10,
+                        background: "var(--surface)",
+                      }}
+                    >
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                        {(entry.version || entry.build) && (
+                          <span className="badge" style={{ padding: "2px 8px" }}>
+                            {entry.version || "—"}
+                            {entry.build ? ` (${entry.build})` : ""}
+                          </span>
+                        )}
+                        {entry.os_version && (
+                          <span className="badge" style={{ padding: "2px 8px" }}>
+                            {entry.os_version}
+                          </span>
+                        )}
+                        {entry.device && (
+                          <span className="badge" style={{ padding: "2px 8px" }}>
+                            {entry.device}
+                          </span>
+                        )}
+                        {entry.termination_reason && (
+                          <span
+                            style={{
+                              fontSize: 11.5,
+                              fontWeight: 560,
+                              padding: "2px 8px",
+                              borderRadius: 6,
+                              color: "var(--critical)",
+                              background: "color-mix(in oklab, var(--critical) 11%, transparent)",
+                              overflowWrap: "anywhere",
+                            }}
+                          >
+                            {entry.termination_reason}
+                          </span>
+                        )}
+                      </div>
+                      <pre
+                        style={{
+                          margin: 0,
+                          padding: "10px 12px",
+                          borderRadius: 9,
+                          background: "var(--surface-sunk)",
+                          border: "1px solid var(--rule)",
+                          fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+                          fontSize: 12,
+                          lineHeight: 1.6,
+                          color: "var(--ink)",
+                          overflowX: "auto",
+                          whiteSpace: "pre",
+                        }}
+                      >
+                        {entry.frames.length > 0
+                          ? entry.frames.join("\n")
+                          : t("(No stack frames available)", "（无可用堆栈帧）")}
+                      </pre>
+                    </div>
+                  ))}
+                </div>
+              )
+            )}
+          </div>
+        )}
+      </Drawer>
     </>
   );
 }

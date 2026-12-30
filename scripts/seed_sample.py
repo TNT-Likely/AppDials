@@ -231,6 +231,16 @@ def ios_app(key: str, downloads: dict[str, int], through: int, releases: list[tu
             "cohorts": cohorts,
             "discovery_daily": daily(START, through, lambda o: {
                 "impressions": round(units(o) * 7.5), "page_views": round(units(o) * 1.5)}),
+            "discovery_campaigns": [
+                {"name": "Default Product Page", "page_type": "DEFAULT", "impressions": round(total_units_90d * 4.8), "page_views": round(total_units_90d * 1.05), "taps": round(total_units_90d * 0.62)},
+                {"name": "Offline Sync Spotlight (CPP)", "page_type": "CUSTOM_PRODUCT_PAGE", "impressions": round(total_units_90d * 1.4), "page_views": round(total_units_90d * 0.42), "taps": round(total_units_90d * 0.28)},
+                {"name": "Winter Workflow Challenge", "page_type": "IN_APP_EVENT", "impressions": round(total_units_90d * 0.9), "page_views": round(total_units_90d * 0.24), "taps": round(total_units_90d * 0.14)},
+            ],
+            "preorder_daily": daily(max(START, through - 20), max(START, through - 7), lambda o: {
+                "ordered": max(2, round(units(o) * 0.18)),
+                "canceled": 1 if o % 4 == 0 else 0,
+                "fulfilled": max(0, round(units(o) * 0.15)) if o >= through - 10 else 0,
+            }),
             "install_delete_daily": daily(START, through, lambda o: {
                 "install": units(o), "delete": round(units(o) * .11), "reinstall": round(units(o) * .02)}),
             "install_perf_daily": daily(max(START, through - 89), through, lambda o: {
@@ -254,6 +264,41 @@ def ios_app(key: str, downloads: dict[str, int], through: int, releases: list[tu
                 "downloading": units(o), "opting_in": round(units(o) * .27)}),
             **commerce(key, downloads),
             "purchases_complete_days": [day(offset) for offset in range(START, through + 1)],
+            "_updated_at": f"{last}T12:00:00Z",
+        },
+        "storefront_experiments": {
+            "permission_denied": False,
+            "custom_pages": [
+                {"id": f"cpp-{key}-1", "name": "Offline Sync Spotlight", "url": f"https://apps.apple.com/app/id6400123456?ppid=cpp-{key}-1", "visible": True},
+                {"id": f"cpp-{key}-2", "name": "Markdown & iPad Workflow", "url": f"https://apps.apple.com/app/id6400123456?ppid=cpp-{key}-2", "visible": True},
+            ],
+            "experiments": [
+                {"id": f"ppo-{key}-1", "name": "Dark Mode Hero Screenshots", "state": "RUNNING", "traffic_proportion": 50, "start_date": f"{day(-14)}T00:00:00Z", "end_date": None},
+            ],
+            "app_events": [
+                {"id": f"evt-{key}-1", "reference_name": "Winter Workflow Challenge", "badge": "CHALLENGE", "state": "PUBLISHED", "start_date": f"{day(-5)}T00:00:00Z", "end_date": f"{day(10)}T23:59:59Z"},
+            ],
+            "_updated_at": f"{last}T12:00:00Z",
+        },
+        "aso_ranks": {
+            "countries": ["cn", "us"],
+            "keywords_config": ["offline notes", "markdown", "笔记"],
+            "keywords": {
+                "cn": {
+                    "笔记": [{"date": day(o), "rank": max(1, 14 - (o + 14) // 3 + (o % 2))} for o in range(-14, 1)],
+                    "markdown": [{"date": day(o), "rank": max(1, 7 - (o + 14) // 5)} for o in range(-14, 1)],
+                    "offline notes": [{"date": day(o), "rank": 22 + (o % 3)} for o in range(-14, 1)],
+                },
+                "us": {
+                    "offline notes": [{"date": day(o), "rank": max(1, 18 - (o + 14) // 4)} for o in range(-14, 1)],
+                    "markdown": [{"date": day(o), "rank": max(1, 11 - (o + 14) // 6)} for o in range(-14, 1)],
+                    "笔记": [{"date": day(o), "rank": None} for o in range(-14, 1)],
+                },
+            },
+            "charts": {
+                "cn": [{"date": day(o), "free_rank": max(1, 48 - (o + 14) // 3), "paid_rank": None} for o in range(-14, 1)],
+                "us": [{"date": day(o), "free_rank": max(1, 74 - (o + 14) // 4), "paid_rank": None} for o in range(-14, 1)],
+            },
             "_updated_at": f"{last}T12:00:00Z",
         },
     }
@@ -280,6 +325,14 @@ def play_app(package: str, installs: dict[str, int], through: int, rating: float
                 "active_devices": devices[day(o)], "total_users": devices[day(o)] * 3}),
             "store_traffic_daily": daily(START, through, lambda o: {
                 "visitors": round(units(o) * 19), "acquisitions": units(o)}),
+            "store_traffic_by_country": [
+                {"name": "US", "visitors": 14820, "acquisitions": 948, "conversion_pct": 6.40},
+                {"name": "JP", "visitors": 9640, "acquisitions": 328, "conversion_pct": 3.40},
+                {"name": "DE", "visitors": 6120, "acquisitions": 441, "conversion_pct": 7.21},
+                {"name": "GB", "visitors": 4850, "acquisitions": 330, "conversion_pct": 6.80},
+                {"name": "KR", "visitors": 4210, "acquisitions": 135, "conversion_pct": 3.21},
+                {"name": "IN", "visitors": 3980, "acquisitions": 112, "conversion_pct": 2.81},
+            ],
             "ratings_daily": daily(START, through, lambda o: {
                 "daily_avg": round(RNG.uniform(3.9, 4.9), 2), "total_avg": round(RNG.uniform(4.3, 4.6), 2)}),
             "crashes_daily": daily(START, through, lambda o: {
@@ -316,8 +369,21 @@ def play_app(package: str, installs: dict[str, int], through: int, rating: float
                 "anr_rate_pct": round(0.11 + RNG.uniform(-0.04, 0.06), 2),
                 "slow_start_pct": round(3.2 + RNG.uniform(-0.5, 0.6), 2),
                 "slow_rendering_pct": round(4.8 + RNG.uniform(-0.7, 0.8), 2),
+                "excessive_wakeup_pct": round(2.1 + RNG.uniform(-0.4, 0.6), 2),
+                "stuck_wakelock_pct": round(0.04 + RNG.uniform(-0.01, 0.02), 3),
+                "lmk_rate_pct": round(0.85 + RNG.uniform(-0.2, 0.3), 2),
                 "distinct_users": round(devices[day(o)] * 0.62),
             }),
+            "vitals_anomalies": [
+                {
+                    "name": f"apps/{package}/anomalies/a1",
+                    "metric_set": "crashRateMetricSet",
+                    "metric": "userPerceivedCrashRate",
+                    "start_date": day(through - 4),
+                    "end_date": day(through - 2),
+                    "dimensions": {"versionCode": "520", "apiLevel": "34"},
+                }
+            ] if not tide else [],
             "error_issues": [
                 {
                     "id": f"err-{package}-1", "type": "CRASH",
@@ -361,6 +427,35 @@ def play_app(package: str, installs: dict[str, int], through: int, rating: float
                 "new": max(1, round(units(o) / 18)),
                 "cancelled": max(0, round(units(o) / 38)),
             }),
+            "buyers_daily": daily(max(START, through - 59), through, lambda o: (
+                lambda ft, rp: {"buyers": ft + rp, "first_time": ft, "repeat": rp}
+            )(max(2, round(units(o) / 11)), max(1, round(units(o) / 16)))),
+            "subscriptions_by_country": [
+                {"country": "US", "active": 168, "new": 34, "cancelled": 11},
+                {"country": "DE", "active": 64, "new": 12, "cancelled": 4},
+                {"country": "JP", "active": 58, "new": 15, "cancelled": 5},
+                {"country": "GB", "active": 44, "new": 9, "cancelled": 3},
+                {"country": "KR", "active": 31, "new": 7, "cancelled": 2},
+            ],
+        },
+        "tracks": {
+            "permission_denied": False,
+            "tracks": [
+                {
+                    "track": "production",
+                    "releases": [
+                        {"name": "5.2.0", "version_codes": ["520"], "status": "inProgress", "user_fraction": 0.25},
+                        {"name": "5.1.8", "version_codes": ["518"], "status": "completed", "user_fraction": None},
+                    ],
+                },
+                {
+                    "track": "beta",
+                    "releases": [
+                        {"name": "5.2.1-beta1", "version_codes": ["521"], "status": "completed", "user_fraction": None},
+                    ],
+                },
+            ],
+            "_updated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
         },
     }
 
@@ -372,7 +467,26 @@ def github_account(repos: dict[str, int]) -> dict:
                for offset in range(-29, 1)}
     latest = {repo: {"stars": stars, "forks": round(stars * .084), "watchers": round(stars * .03),
                      "open_issues": round(stars * .015), "pushed_at": now, "license": "AGPL-3.0",
-                     "release_downloads_total": stars * 7, "collected_at": now}
+                     "release_downloads_total": stars * 7,
+                     "release_downloads_by_platform": {
+                         "Android APK": round(stars * 3.1),
+                         "macOS": round(stars * 1.9),
+                         "Windows": round(stars * 1.3),
+                         "Linux": round(stars * 0.7),
+                     },
+                     "release_platform_by_tag": {
+                         "v2.4.0": {"Android APK": round(stars * 0.8), "macOS": round(stars * 0.55), "Windows": round(stars * 0.35), "Linux": round(stars * 0.18)},
+                         "v2.3.0": {"Android APK": round(stars * 1.1), "macOS": round(stars * 0.72), "Windows": round(stars * 0.48), "Linux": round(stars * 0.25)},
+                         "v2.2.0": {"Android APK": round(stars * 1.2), "macOS": round(stars * 0.63), "Windows": round(stars * 0.47), "Linux": round(stars * 0.27)},
+                     },
+                     "community_pulse": {
+                         "open_bugs": max(2, round(stars * 0.004)),
+                         "open_features": max(4, round(stars * 0.008)),
+                         "closed_30d": max(6, round(stars * 0.011)),
+                         "opened_30d": max(5, round(stars * 0.009)),
+                         "median_close_hours": 18.4,
+                     },
+                     "collected_at": now}
               for repo, stars in repos.items()}
     return {"latest": latest, "history": history}
 
@@ -472,6 +586,48 @@ def apple_finance_state(app_id: str) -> dict:
     return {"permission_denied": False, "months": months, "_updated_at": now}
 
 
+def apple_subscriber_cohorts_state(app_id: str) -> dict:
+    """Synthetic privacy-preserving Apple subscriber cohort retention & offer codes."""
+    now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    cohorts = []
+    for m_idx in range(6, 0, -1):
+        y, m = TODAY.year, TODAY.month - m_idx
+        while m <= 0:
+            m += 12
+            y -= 1
+        ym = f"{y:04d}-{m:02d}"
+        subs = 48 + (6 - m_idx) * 7
+        paid = round(subs * 0.68)
+        trials = round(subs * 0.82)
+        conv = round(trials * 0.64)
+        # Matured months count = m_idx (offset 0 .. m_idx - 1)
+        curve_vals = [100.0, 81.2, 72.4, 66.8, 62.5, 59.1][:m_idx]
+        cohorts.append({
+            "cohort_month": ym,
+            "subscribers": subs,
+            "paid_subscribers": paid,
+            "trial_starts": trials,
+            "trial_converted": conv,
+            "conversion_pct": round(conv / trials * 100, 1),
+            "retention": curve_vals,
+        })
+    return {
+        "permission_denied": False,
+        "apps": {
+            app_id: {
+                "cohorts": cohorts,
+                "offer_codes": [
+                    {"code": "ORBIT50", "offer_name": "Launch 50% Off", "subscription": "Plus yearly", "redemptions": 46, "top_country": "US"},
+                    {"code": "V2EXFREE", "offer_name": "Community 1-Month Trial", "subscription": "Plus monthly", "redemptions": 31, "top_country": "CN"},
+                ],
+                "total_subscribers": sum(c["subscribers"] for c in cohorts),
+                "paid_subscribers": sum(c["paid_subscribers"] for c in cohorts),
+            }
+        },
+        "_updated_at": now,
+    }
+
+
 def seed(args) -> None:
     data_dir = Path(args.data_dir).resolve()
     if data_dir.exists() and (not data_dir.is_dir() or any(data_dir.iterdir())):
@@ -489,7 +645,7 @@ def seed(args) -> None:
 
     from src import bootstrap
     from src.database import SessionLocal
-    from src.models import App, CollectorConfig, Connection, NotifyChannel, Run, Series, Setting, Target
+    from src.models import App, CollectorConfig, Connection, NotifyChannel, ReleaseEvent, Run, Series, Setting, Target
     from src.security import encrypt_credentials
     from src.services.dashboard.rebuild import rebuild_app
 
@@ -544,9 +700,11 @@ def seed(args) -> None:
         states = [
             (None, "apple:orbit:sales_daily", sales("6400123456", orbit_downloads)),
             (None, "apple:orbit:subscriptions", apple_subscriptions_state("6400123456", -1)),
+            (None, "apple:orbit:subscriber_cohorts", apple_subscriber_cohorts_state("6400123456")),
             (None, "apple:orbit:finance_monthly", apple_finance_state("6400123456")),
             (None, "apple:studio:sales_daily", sales("6400987654", inkwell_downloads)),
             (None, "apple:studio:subscriptions", apple_subscriptions_state("6400987654", -1)),
+            (None, "apple:studio:subscriber_cohorts", apple_subscriber_cohorts_state("6400987654")),
             (None, "apple:studio:finance_monthly", apple_finance_state("6400987654")),
             *[(orbit.id, f"apple:orbit:6400123456:{name}", value) for name, value in ios_app(
                 "orbit-notes", orbit_downloads, -1, [(-210, "2.1.0"), (-150, "2.2.0"), (-64, "2.3.0"), (-3, "2.4.0")], [
@@ -571,6 +729,14 @@ def seed(args) -> None:
             (None, "github:side:repos", github_account({"hexnotes/hex-notes": 412})),
         ]
         db.add_all([Series(key=key, payload=json.dumps(value), app_id=app_id) for app_id, key, value in states])
+        db.add_all([
+            ReleaseEvent(app_id=orbit.id, source="all", event_date=TODAY - timedelta(days=17),
+                         kind="launch", title="Show HN & V2EX Launch",
+                         note="Shared v2.3 offline sync demo on HN and V2EX"),
+            ReleaseEvent(app_id=orbit.id, source="all", event_date=TODAY - timedelta(days=5),
+                         kind="campaign", title="Winter 50% Promo (ORBIT50)",
+                         note="Annual plan launch promotion"),
+        ])
         db.commit()
         for app in apps:
             rebuild_app(db, app)

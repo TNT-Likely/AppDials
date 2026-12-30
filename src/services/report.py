@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..models import App
-from .dashboard.build import _daily_downloads, _purchase_total
+from .dashboard.build import _apple_subscriptions, _daily_downloads, _purchase_total
 from .dashboard.insights import days_since
 from .dashboard.reader import StateReader
 
@@ -201,6 +201,66 @@ def _pct_or_none(num, den) -> float | None:
     return round(num / den * 100, 1) if num is not None and den else None
 
 
+def _period_unique_devices(entries: list[dict], ws: date, we: date, cadence: str) -> int | None:
+    """Match a sessions_period weekly/monthly entry overlapping [ws, we]."""
+    min_overlap = 4 if cadence == WEEKLY else 15
+    best: tuple[int, date, int] | None = None
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        raw_start = entry.get("period_start")
+        unique = entry.get("unique_devices")
+        if not isinstance(raw_start, str) or unique is None or isinstance(unique, bool):
+            continue
+        try:
+            ps = date.fromisoformat(raw_start[:10])
+        except ValueError:
+            continue
+        if cadence == WEEKLY:
+            pe = ps + timedelta(days=6)
+        else:
+            pe = date(ps.year + (ps.month == 12), ps.month % 12 + 1, 1) - timedelta(days=1)
+        overlap = (min(we, pe) - max(ws, ps)).days + 1
+        if overlap < min_overlap:
+            continue
+        candidate = (overlap, ps, int(unique))
+        if best is None or candidate[:2] > best[:2]:
+            best = candidate
+    return best[2] if best is not None else None
+
+
+def _play_row_usd(row: dict) -> float | None:
+    by_ccy = row.get("proceeds_by_currency")
+    if isinstance(by_ccy, dict) and by_ccy.get("USD") is not None:
+        return float(by_ccy["USD"])
+    if row.get("proceeds_usd") is not None:
+        return float(row["proceeds_usd"])
+    return None
+
+
+def _github_traffic_daily(entry) -> list[dict]:
+    if not isinstance(entry, dict):
+        return []
+    raw_daily = entry.get("daily") or {}
+    if isinstance(raw_daily, dict):
+        return [
+            {"date": day,
+             "views": int(vals.get("views") or 0),
+             "clones": int(vals.get("clones") or 0)}
+            for day, vals in sorted(raw_daily.items())
+            if isinstance(vals, dict)
+        ]
+    if isinstance(raw_daily, list):
+        return [
+            {"date": r["date"],
+             "views": int(r.get("views") or 0),
+             "clones": int(r.get("clones") or 0)}
+            for r in raw_daily
+            if isinstance(r, dict) and r.get("date")
+        ]
+    return []
+
+
 # ── 报告构建 ────────────────────────────────────────────────────────────
 
 
@@ -336,9 +396,7 @@ def build_report(db: Session, app: App, cadence: str, period: str, *,
         activity_note = t(f"The 90-day opt-in rate is {cov_rate}%. For unique devices across the period, "
                           "check Usage in App Store Connect.",
                           f"近 90 天共享数据同意率为 {cov_rate}%。请在 App Store Connect 的「使用情况」查看周期去重活跃设备数。")
-    sections.append({"key": "ios_activity", "title": t("iOS · Activity", "iOS · 活跃与使用"), "source": "ios",
-                     "note": activity_note,
-                     "rows": [
+    activity_rows = [
         activity.row(t("Daily active devices", "日均活跃设备"), act, act_p,
                      note=t("Daily average across all install ages.", "安装账龄报告各桶合计的日均")),
         usage.row(t("Sessions", "会话数"), ses, ses_p),
@@ -347,7 +405,29 @@ def build_report(db: Session, app: App, cadence: str, period: str, *,
         _row(t("Opt-in rate", "数据覆盖率"), cov_rate, cov_rate_p, unit="%", absolute_delta=True,
              note=t("Changes in participation can affect activity trends.",
                     "同意共享数据的用户占比（近 90 天累计），其变化会影响活跃指标的环比。")),
-    ]})
+    ]
+    sessions_period = S.target("apple", "sessions_period", {}) or {}
+    sp_entries = sessions_period.get("weekly" if cadence == WEEKLY else "monthly") or []
+    period_active = _period_unique_devices(sp_entries, start, end, cadence)
+    if period_active is not None:
+        period_active_p = _period_unique_devices(sp_entries, p_start, p_end, cadence)
+        if cadence == WEEKLY:
+            activity_rows.append(_row(
+                t("Weekly active devices (WAU)", "周活跃设备 (WAU)"),
+                period_active, period_active_p,
+                note=t("Opt-in unique devices from weekly session reports.",
+                       "周粒度会话报告实测（仅 opt-in 设备）"),
+            ))
+        else:
+            activity_rows.append(_row(
+                t("Monthly active devices (MAU)", "月活跃设备 (MAU)"),
+                period_active, period_active_p,
+                note=t("Opt-in unique devices from monthly session reports.",
+                       "月粒度会话报告实测（仅 opt-in 设备）"),
+            ))
+    sections.append({"key": "ios_activity", "title": t("iOS · Activity", "iOS · 活跃与使用"), "source": "ios",
+                     "note": activity_note,
+                     "rows": activity_rows})
 
     # ── iOS 商店曝光 ──
     imp, imp_d = _win(disc, "impressions", start, end)
@@ -428,6 +508,46 @@ def build_report(db: Session, app: App, cadence: str, period: str, *,
             _row(t("Proceeds through this period", "截至本期期末的开发者收益"),
                  _purchase_total(historical_purchases, "proceeds_usd"), None, unit=" USD"),
         ]})
+
+    # ── App Store 订阅（存量快照 + 周期订阅事件）──
+    apple_subs = _apple_subscriptions(S, S.apple_id)
+    sub_daily = apple_subs["daily"]
+    sub_events = apple_subs["events"]
+    if any(r["date"] <= last for r in sub_daily):
+        sub_paid = _at(sub_daily, "active_paid", end)
+        sub_paid_p = _at(sub_daily, "active_paid", p_end)
+        sub_trial = _at(sub_daily, "free_trial", end)
+        sub_trial_p = _at(sub_daily, "free_trial", p_end)
+        sub_rows = [
+            _row(t("Active paid subscriptions", "在订付费订阅"), sub_paid, sub_paid_p,
+                 absolute_delta=True, note=t("Snapshot at period end.", "截至本期期末快照")),
+            _row(t("Free trials", "试用中订阅"), sub_trial, sub_trial_p,
+                 absolute_delta=True, note=t("Snapshot at period end.", "截至本期期末快照")),
+        ]
+        sub_ev_rows = [
+            {"date": r["date"],
+             "new_paid": (r.get("subscribe") or 0) + (r.get("trial_convert") or 0),
+             "cancel": r.get("cancel") or 0}
+            for r in sub_events
+        ]
+        new_paid_cur, ev_cur_d = _win(sub_ev_rows, "new_paid", start, end)
+        new_paid_prev, ev_prev_d = _win(sub_ev_rows, "new_paid", p_start, p_end)
+        cancel_cur, _ = _win(sub_ev_rows, "cancel", start, end)
+        cancel_prev, _ = _win(sub_ev_rows, "cancel", p_start, p_end)
+        if ev_cur_d or ev_prev_d:
+            ev_cov = Coverage(ev_cur_d, ev_prev_d, span, prev_span, lang)
+            sub_rows.extend([
+                ev_cov.row(t("New paid subscriptions", "新增付费订阅"), new_paid_cur, new_paid_prev,
+                           note=t("Direct subscriptions + trial conversions.", "直接订阅 + 试用转付费")),
+                ev_cov.row(t("Cancellations", "取消订阅"), cancel_cur, cancel_prev),
+            ])
+        sections.append({
+            "key": "ios_subscriptions",
+            "title": t("App Store Subscriptions", "App Store 订阅"),
+            "source": "ios",
+            "note": t("From App Store Connect subscription reports.", "来自 App Store Connect 订阅报表。"),
+            "rows": sub_rows,
+        })
 
     # ── 口碑（评分快照差 + 本期新评论）──
     def _ratings_at(on_or_before: date) -> tuple[int | None, float | None]:
@@ -572,6 +692,59 @@ def build_report(db: Session, app: App, cadence: str, period: str, *,
                                    "Google 只给均分不给评分数，均分 1.0 可能只源自一条差评。请在 Play Console 查看评论原文。"),
                          "rows": worst_rows})
 
+    # ── Google Play 收入与订阅 ──
+    play_commerce = S.target("play", "commerce", {}) or {}
+    pc_daily = play_commerce.get("daily") or []
+    pc_subs = sorted(
+        [r for r in (play_commerce.get("subscriptions_daily") or []) if isinstance(r, dict) and r.get("date")],
+        key=lambda r: r["date"],
+    )
+    pc_cur = [r for r in pc_daily if isinstance(r, dict) and r.get("date") and first <= r["date"] <= last]
+    pc_prev = [r for r in pc_daily if isinstance(r, dict) and r.get("date") and prev_first <= r["date"] <= prev_last]
+    pc_subs_cur = [r for r in pc_subs if first <= r["date"] <= last]
+    if pc_cur or pc_subs_cur:
+        play_rev_rows: list[dict] = []
+        if pc_cur:
+            orders_cur = sum(int(r.get("orders") or 0) for r in pc_cur)
+            orders_prev = sum(int(r.get("orders") or 0) for r in pc_prev) if pc_prev else None
+            refunds_cur = sum(int(r.get("refunds") or 0) for r in pc_cur)
+            refunds_prev = sum(int(r.get("refunds") or 0) for r in pc_prev) if pc_prev else None
+            play_rev_rows.append(_row(t("Orders", "订单数"), orders_cur, orders_prev))
+            play_rev_rows.append(_row(t("Refunds", "退款数"), refunds_cur, refunds_prev))
+            usd_cur_vals = [v for r in pc_cur if (v := _play_row_usd(r)) is not None]
+            usd_prev_vals = [v for r in pc_prev if (v := _play_row_usd(r)) is not None]
+            if usd_cur_vals:
+                has_non_usd = any(
+                    str(ccy).upper() != "USD"
+                    for r in pc_cur
+                    for ccy, amt in (r.get("proceeds_by_currency") or {}).items()
+                    if amt is not None
+                )
+                usd_note = (
+                    t("USD transactions only; excludes other currencies.", "仅统计 USD 结算交易，不含其他币种。")
+                    if has_non_usd else ""
+                )
+                play_rev_rows.append(_row(
+                    t("USD Proceeds", "美元收益"),
+                    round(sum(usd_cur_vals), 2),
+                    round(sum(usd_prev_vals), 2) if usd_prev_vals else None,
+                    unit=" USD", absolute_delta=True, note=usd_note,
+                ))
+        if pc_subs_cur:
+            psub_cur = _at(pc_subs, "active", end)
+            psub_prev = _at(pc_subs, "active", p_end)
+            play_rev_rows.append(_row(
+                t("Active subscriptions", "活跃订阅"), psub_cur, psub_prev,
+                absolute_delta=True, note=t("Snapshot at period end.", "截至本期期末快照"),
+            ))
+        sections.append({
+            "key": "play_revenue",
+            "title": t("Google Play Revenue", "Google Play 收入"),
+            "source": "play",
+            "note": t("From Google Play sales and subscription reports.", "来自 Google Play 销售与订阅批量报告。"),
+            "rows": play_rev_rows,
+        })
+
     # ── GitHub ──
     def _repo_at(on_or_before: date, field: str):
         best = None
@@ -595,13 +768,24 @@ def build_report(db: Session, app: App, cadence: str, period: str, *,
     if stars_row["value"] is None and repos_hist:
         gh_note = t(f"GitHub snapshots start on {min(repos_hist)}. Earlier comparisons are unavailable.",
                     f"GitHub 快照自 {min(repos_hist)} 起每日积累，更早的周期没有对比基线。")
-    sections.append({"key": "github", "title": t("GitHub · Community and releases", "GitHub（社区 / 直装）"), "source": "github",
-                     "note": gh_note, "rows": [
+    gh_rows = [
         stars_row,
         _snap_row(t("Forks", "Fork 累计"), "forks"),
         rel_row,
         _snap_row(t("Open issues", "未关闭 issue"), "open_issues"),
-    ]})
+    ]
+    traffic_store = S.conn("github", "traffic", {}) or {}
+    traffic_entry = traffic_store.get(S.main_repo) if isinstance(traffic_store, dict) and S.main_repo else None
+    traffic_daily = _github_traffic_daily(traffic_entry)
+    gh_views, gh_views_d = _win(traffic_daily, "views", start, end)
+    gh_clones, gh_clones_d = _win(traffic_daily, "clones", start, end)
+    if gh_views_d or gh_clones_d:
+        gh_views_p, _ = _win(traffic_daily, "views", p_start, p_end)
+        gh_clones_p, _ = _win(traffic_daily, "clones", p_start, p_end)
+        gh_rows.append(coverage(traffic_daily, "views").row(t("Views", "仓库访问"), gh_views, gh_views_p))
+        gh_rows.append(coverage(traffic_daily, "clones").row(t("Clones", "仓库克隆"), gh_clones, gh_clones_p))
+    sections.append({"key": "github", "title": t("GitHub · Community and releases", "GitHub（社区 / 直装）"), "source": "github",
+                     "note": gh_note, "rows": gh_rows})
 
     # ── 趋势：近 8 周 / 6 月 ──
     n_trend = 8 if cadence == WEEKLY else 6

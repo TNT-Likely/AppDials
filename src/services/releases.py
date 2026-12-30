@@ -17,6 +17,99 @@ from .dashboard.insights import ReleaseSeries, _period, release_catalog, review_
 from .dashboard.reader import StateReader
 
 CHECKPOINTS = (1, 3, 7, 14)
+_PLAY_TRACK_PRIORITY = ("production", "beta", "alpha", "internal")
+
+
+def _numeric_value(raw: object) -> int | float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if math.isfinite(val) else None
+
+
+def _play_rollout_for_version(tracks_state: dict, version: str) -> dict | None:
+    """Match a Google Play release across tracks (production -> beta -> alpha -> internal)."""
+    target = str(version or "").strip()
+    if not target or not isinstance(tracks_state, dict):
+        return None
+    raw_tracks = tracks_state.get("tracks")
+    if not isinstance(raw_tracks, list):
+        return None
+
+    priority = {name: idx for idx, name in enumerate(_PLAY_TRACK_PRIORITY)}
+    ordered_tracks = sorted(
+        (t for t in raw_tracks if isinstance(t, dict) and str(t.get("track") or "").strip()),
+        key=lambda t: priority.get(str(t.get("track") or "").strip().lower(), len(priority)),
+    )
+    for track_entry in ordered_tracks:
+        track_name = str(track_entry.get("track") or "").strip()
+        releases = track_entry.get("releases")
+        if not isinstance(releases, list):
+            continue
+        for rel in releases:
+            if not isinstance(rel, dict):
+                continue
+            raw_codes = (
+                rel.get("version_codes")
+                if rel.get("version_codes") is not None
+                else rel.get("versionCodes")
+            )
+            codes = [
+                str(c).strip()
+                for c in (raw_codes or [])
+                if c is not None and str(c).strip() != ""
+            ]
+            name = str(rel.get("name") or "").strip()
+            if target in codes or (name and name == target):
+                frac_raw = (
+                    rel.get("user_fraction")
+                    if "user_fraction" in rel
+                    else rel.get("userFraction")
+                )
+                frac_val = _numeric_value(frac_raw)
+                return {
+                    "track": track_name,
+                    "name": str(rel.get("name") or ""),
+                    "version_codes": codes,
+                    "status": str(rel.get("status") or ""),
+                    "user_fraction": float(frac_val) if frac_val is not None else None,
+                }
+    return None
+
+
+def _ios_app_event_markers(sf_state: dict, first: str, last: str) -> list[dict]:
+    """Build synthetic read-only event markers for Apple In-App Events inside [first, last]."""
+    raw_events = sf_state.get("app_events") if isinstance(sf_state, dict) else None
+    if not isinstance(raw_events, list):
+        return []
+    markers: list[dict] = []
+    for item in raw_events:
+        if not isinstance(item, dict):
+            continue
+        start_day = _valid_iso_date(item.get("start_date"))
+        if start_day is None:
+            continue
+        day_str = start_day.isoformat()
+        if not (first <= day_str <= last):
+            continue
+        ref_name = str(item.get("reference_name") or item.get("name") or "").strip() or "In-App Event"
+        badge_or_state = str(item.get("badge") or item.get("state") or "").strip()
+        markers.append({
+            "id": None,
+            "source": "ios",
+            "date": day_str,
+            "kind": "app_event",
+            "title": ref_name,
+            "note": badge_or_state,
+            "readonly": True,
+        })
+    markers.sort(key=lambda m: (m["date"], m["title"]))
+    return markers
 
 
 def _valid_iso_date(raw: object) -> date | None:
@@ -156,7 +249,11 @@ class ReleaseObservations:
             state.target("play", "reviews", {}) if source == "play" else {},
         )
         self._vitals = state.target("play", "vitals", {}) if source == "play" else {}
+        self._play_tracks = state.target("play", "tracks", {}) if source == "play" else {}
         self._diagnostics = state.target("apple", "diagnostics", {}) if source == "ios" else {}
+        self._storefront_experiments = (
+            state.target("apple", "storefront_experiments", {}) if source == "ios" else {}
+        )
         self.phased_releases = (
             _phased_releases(state.target("apple", "versions", {}))
             if source == "ios"
@@ -180,6 +277,11 @@ class ReleaseObservations:
         if self.source != "ios":
             return None
         return self.phased_releases.get(version)
+
+    def play_rollout(self, version: str) -> dict | None:
+        if self.source != "play":
+            return None
+        return _play_rollout_for_version(self._play_tracks, version)
 
     def _phased_start_date(self, version: str) -> date | None:
         pr = self.phased_release(version)
@@ -231,6 +333,7 @@ class ReleaseObservations:
         else:
             date_source = "first_seen"
 
+        play_rollout = self.play_rollout(version)
         diagnostics = (
             _apple_diagnostics_for_version(self._diagnostics, version)
             if self.source == "ios"
@@ -242,14 +345,19 @@ class ReleaseObservations:
             error_issues, error_issues_matched = [], False
 
         events = self.db.query(ReleaseEvent).filter(
-            ReleaseEvent.app_id == self.app.id, ReleaseEvent.source == self.source,
+            ReleaseEvent.app_id == self.app.id,
+            ReleaseEvent.source.in_([self.source, "all"]),
             ReleaseEvent.event_date.between(date.fromisoformat(first), date.fromisoformat(last)),
         ).order_by(ReleaseEvent.event_date, ReleaseEvent.id)
+        events_out = [event_out(event) for event in events]
+        if self.source == "ios":
+            events_out.extend(_ios_app_event_markers(self._storefront_experiments, first, last))
         result = {
             "source": self.source, "version": version, "state": row.get("state"),
             "date": start.isoformat(), "observed_date": row["date"], "date_source": date_source,
             "observed_timestamp": row.get("observed_timestamp"),
             "phased_release": pr_info,
+            "play_rollout": play_rollout,
             "diagnostics": diagnostics,
             "error_issues": error_issues,
             "error_issues_version_matched": error_issues_matched,
@@ -260,7 +368,7 @@ class ReleaseObservations:
             "breakdown": self.series.breakdown(after_days),
             "coverage": {"before": before["metric_coverage"], "after": after["metric_coverage"],
                          **({"previous": previous_period["after"]["metric_coverage"]} if previous_period else {})},
-            "events": [event_out(event) for event in events],
+            "events": events_out,
             "attribution": self._attribution(before_days, after_days, before, after),
         }
         if include_settings:
@@ -321,5 +429,126 @@ class ReleaseObservations:
 
 
 def event_out(event):
-    return {"id": event.id, "date": event.event_date.isoformat(), "kind": event.kind,
-            "title": event.title, "note": event.note}
+    return {
+        "id": event.id,
+        "source": event.source,
+        "date": event.event_date.isoformat(),
+        "kind": event.kind,
+        "title": event.title,
+        "note": event.note,
+    }
+
+
+def _event_metric_series(db, app) -> dict[str, dict[str, int | float]]:
+    """Load per-day attribution series across iOS, Play, and GitHub for an app."""
+    state = StateReader(db, app)
+
+    ios_downloads: dict[str, int | float] = {}
+    for row in _daily_downloads(state, state.apple_id):
+        if not isinstance(row, dict):
+            continue
+        day = row.get("date")
+        val = _numeric_value(row.get("value"))
+        if isinstance(day, str) and val is not None:
+            ios_downloads[day] = val
+
+    play_installs: dict[str, int | float] = {}
+    play_series = state.target("play", "series", {}) or {}
+    if isinstance(play_series, dict):
+        for row in play_series.get("installs_daily") or []:
+            if not isinstance(row, dict):
+                continue
+            day = row.get("date")
+            val = _numeric_value(row.get("installs"))
+            if isinstance(day, str) and val is not None:
+                play_installs[day] = val
+
+    ios_proceeds_usd: dict[str, int | float] = {}
+    analytics = state.target("apple", "analytics_series", {}) or {}
+    if isinstance(analytics, dict):
+        for row in analytics.get("purchases_daily") or []:
+            if not isinstance(row, dict):
+                continue
+            day = row.get("date")
+            val = _numeric_value(row.get("proceeds_usd"))
+            if isinstance(day, str) and val is not None:
+                ios_proceeds_usd[day] = val
+
+    github_views: dict[str, int | float] = {}
+    gh_traffic = state.conn("github", "traffic", {}) or {}
+    if state.main_repo and isinstance(gh_traffic, dict):
+        repo_traffic = gh_traffic.get(state.main_repo)
+        daily_traffic = repo_traffic.get("daily") if isinstance(repo_traffic, dict) else None
+        if isinstance(daily_traffic, dict):
+            for day, entry in daily_traffic.items():
+                if not isinstance(day, str) or not isinstance(entry, dict):
+                    continue
+                val = _numeric_value(entry.get("views"))
+                if val is not None:
+                    github_views[day] = val
+
+    return {
+        "ios_downloads": ios_downloads,
+        "play_installs": play_installs,
+        "ios_proceeds_usd": ios_proceeds_usd,
+        "github_views": github_views,
+    }
+
+
+def _window_attribution(
+    series_by_metric: dict[str, dict[str, int | float]],
+    event_date: date,
+    k: int,
+) -> dict[str, dict]:
+    before_days = [(event_date - timedelta(days=offset)).isoformat() for offset in range(k, 0, -1)]
+    after_days = [(event_date + timedelta(days=offset)).isoformat() for offset in range(k)]
+    out: dict[str, dict] = {}
+    for metric, values in series_by_metric.items():
+        if not values:
+            continue
+        before_vals = [values[d] for d in before_days if d in values]
+        after_vals = [values[d] for d in after_days if d in values]
+        before_cov = len(before_vals)
+        after_cov = len(after_vals)
+        if before_cov == 0 and after_cov == 0:
+            continue
+        complete = before_cov == k and after_cov == k
+        before_sum = round(sum(before_vals), 2) if before_cov > 0 else None
+        after_sum = round(sum(after_vals), 2) if after_cov > 0 else None
+        delta_pct = (
+            round((after_sum / before_sum - 1) * 100, 1)
+            if complete and before_sum is not None and before_sum > 0 and after_sum is not None
+            else None
+        )
+        out[metric] = {
+            "before": before_sum,
+            "after": after_sum,
+            "before_cov": before_cov,
+            "after_cov": after_cov,
+            "complete": complete,
+            "delta_pct": delta_pct,
+        }
+    return out
+
+
+def app_events_with_attribution(db, app) -> list[dict]:
+    """Return all ReleaseEvents for an app (newest first) with honest +3d/+7d lift attribution."""
+    rows = (
+        db.query(ReleaseEvent)
+        .filter(ReleaseEvent.app_id == app.id)
+        .order_by(ReleaseEvent.event_date.desc(), ReleaseEvent.id.desc())
+        .all()
+    )
+    if not rows:
+        return []
+    series_by_metric = _event_metric_series(db, app)
+    return [
+        {
+            **event_out(ev),
+            "attribution": {
+                "d3": _window_attribution(series_by_metric, ev.event_date, 3),
+                "d7": _window_attribution(series_by_metric, ev.event_date, 7),
+            },
+        }
+        for ev in rows
+    ]

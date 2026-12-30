@@ -17,6 +17,7 @@ from .. import _paths  # noqa: F401
 from appdials_providers import CollectContext, MissingCredential
 from appdials_providers._http import PermissionDenied
 from appdials_providers.apple import actions as apple_actions
+from appdials_providers.play import actions as play_actions
 
 from ..config import get_settings
 from ..database import get_db
@@ -24,15 +25,23 @@ from ..deps import get_current_admin
 from ..models import App, Connection, NotifyChannel, ReleaseEvent, ReleaseWatch, Setting, Target
 from ..services.credentials import credentials_for
 from ..services.dashboard.rebuild import refresh_bindings
-from ..services.releases import CHECKPOINTS, ReleaseObservations, event_out
+from ..services.releases import (
+    CHECKPOINTS,
+    ReleaseObservations,
+    app_events_with_attribution,
+    event_out,
+)
 from ..services.stores import DbStateStore, FsRawStore, ProviderRunLogger
 
 router = APIRouter(prefix="/api/releases", tags=["releases"],
                    dependencies=[Depends(get_current_admin)])
 
 Source = Literal["ios", "play"]
+EventSource = Literal["ios", "play", "all"]
 Checkpoint = Literal[1, 3, 7, 14]
 Version = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+Track = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+VersionCode = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
 
 
 def _app(db, app_key):
@@ -86,6 +95,103 @@ def _permission_detail(exc: PermissionDenied, fallback: str) -> str:
     return msg[:500]
 
 
+def _merge_play_tracks_state(
+    tracks_state: dict,
+    track: str,
+    version_code: str,
+    updated: dict,
+) -> tuple[dict, dict]:
+    state = dict(tracks_state) if isinstance(tracks_state, dict) else {}
+    raw_tracks = state.get("tracks")
+    tracks_list: list[dict] = (
+        [dict(item) for item in raw_tracks if isinstance(item, dict)]
+        if isinstance(raw_tracks, list)
+        else []
+    )
+
+    target_track = str((updated or {}).get("track") or track).strip()
+    vc = str(version_code).strip()
+    raw_codes = (updated or {}).get("version_codes")
+    codes = [
+        str(c).strip()
+        for c in (raw_codes if isinstance(raw_codes, list) else [])
+        if c is not None and str(c).strip() != ""
+    ] or [vc]
+
+    frac_raw = (updated or {}).get("user_fraction")
+    user_fraction: float | None = None
+    if frac_raw is not None and not isinstance(frac_raw, bool):
+        try:
+            user_fraction = float(frac_raw)
+        except (TypeError, ValueError):
+            user_fraction = None
+
+    updated_name = str((updated or {}).get("name") or "")
+    updated_status = str((updated or {}).get("status") or "")
+
+    track_entry: dict | None = None
+    for item in tracks_list:
+        if str(item.get("track") or "").strip() == target_track:
+            track_entry = item
+            break
+    if track_entry is None:
+        track_entry = {"track": target_track, "releases": []}
+        tracks_list.append(track_entry)
+
+    releases = [
+        dict(rel) for rel in (track_entry.get("releases") or []) if isinstance(rel, dict)
+    ]
+    matched_rel: dict | None = None
+    for rel in releases:
+        rel_codes = [
+            str(c).strip()
+            for c in (rel.get("version_codes") or [])
+            if c is not None and str(c).strip() != ""
+        ]
+        if vc in rel_codes:
+            matched_rel = rel
+            break
+
+    if matched_rel is not None:
+        matched_rel["name"] = updated_name or str(matched_rel.get("name") or "")
+        matched_rel["version_codes"] = codes
+        matched_rel["status"] = updated_status or str(matched_rel.get("status") or "")
+        matched_rel["user_fraction"] = user_fraction
+        merged_rel = matched_rel
+    else:
+        merged_rel = {
+            "name": updated_name,
+            "version_codes": codes,
+            "status": updated_status,
+            "user_fraction": user_fraction,
+        }
+        releases.append(merged_rel)
+
+    track_entry["releases"] = releases
+    state["tracks"] = tracks_list
+    state["permission_denied"] = False
+    state["_updated_at"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    return state, {"track": target_track, **merged_rel}
+
+
+def _sample_diagnostic_logs() -> list[dict]:
+    return [
+        {
+            "version": "2.4.0",
+            "build": "2401",
+            "os_version": "iOS 18.2",
+            "device": "iPhone16,1",
+            "termination_reason": "Main thread unresponsive > 2000ms",
+            "frames": [
+                "OrbitNotes :: SyncEngine.flushPendingBatch() (+148)",
+                "OrbitNotes :: SQLiteStore.commitTransaction() (+64)",
+                "libsqlite3.dylib :: sqlite3_step (+412)",
+                "UIKitCore :: -[UIApplication _runWithMainScene:] (+96)",
+            ],
+        }
+    ]
+
+
 class NotificationIn(BaseModel):
     channel_id: int | None = Field(default=None, gt=0)
     checkpoints: list[Checkpoint] = Field(default_factory=list, max_length=4)
@@ -125,9 +231,19 @@ class ObservationIn(BaseModel):
 
 class EventIn(BaseModel):
     app: str
-    source: Source
+    source: EventSource
     date: Date
-    kind: Literal["rollout", "full_rollout", "price", "store_assets", "campaign", "rollback", "other"]
+    kind: Literal[
+        "rollout",
+        "full_rollout",
+        "price",
+        "store_assets",
+        "campaign",
+        "launch",
+        "featured",
+        "rollback",
+        "other",
+    ]
     title: str = Field(min_length=1, max_length=120)
     note: str = Field(default="", max_length=2000)
 
@@ -148,6 +264,18 @@ class PhasedReleaseIn(BaseModel):
     )
     version: Version
     action: Literal["PAUSE", "RESUME", "COMPLETE"]
+    days: Checkpoint = 7
+
+
+class PlayRolloutIn(BaseModel):
+    app: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)] = Field(
+        validation_alias=AliasChoices("app", "app_key")
+    )
+    track: Track
+    version_code: VersionCode
+    version: Version
+    action: Literal["HALT", "RESUME", "UPDATE_FRACTION", "COMPLETE"]
+    user_fraction: float | None = Field(default=None, ge=0.01, le=0.99)
     days: Checkpoint = 7
 
 
@@ -298,6 +426,171 @@ def control_phased_release(
         if view.observed(body.version) is not None:
             return view.compare(body.version, window)
     return {"ok": True, "version": body.version, "phased_release": merged_pr}
+
+
+@router.post("/play-rollout")
+def control_play_rollout(
+    body: PlayRolloutIn,
+    days: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    window = days if days is not None else body.days
+    if window not in CHECKPOINTS:
+        raise HTTPException(422, "Choose 1, 3, 7 or 14 days.")
+    if Setting.is_sample(db):
+        raise HTTPException(403, "Google Play rollout controls are disabled in sample instances.")
+
+    app = _app(db, body.app)
+    target = (
+        db.query(Target)
+        .join(Connection)
+        .filter(
+            Target.app_id == app.id,
+            Target.enabled.is_(True),
+            Connection.provider == "play",
+            Connection.enabled.is_(True),
+        )
+        .order_by(Target.id)
+        .first()
+    )
+    if target is None:
+        raise HTTPException(404, "No active Google Play connection.")
+
+    conn = target.connection
+    app_id = app.id
+    app_key = app.key
+    external_id = target.external_id
+    state_store = DbStateStore(f"play:{conn.key}:{external_id}", app_id=app_id)
+    settings = get_settings()
+    ctx = CollectContext(
+        cred=credentials_for(conn),
+        raw=FsRawStore(settings.raw_dir / f"play/{conn.key}/{external_id}"),
+        state=state_store,
+        conn_state=DbStateStore(f"play:{conn.key}"),
+        log=ProviderRunLogger(),
+        external_id=external_id,
+        options={"app_name": app_key},
+    )
+    # Release any SQLite read transaction before calling Google Play API.
+    db.commit()
+
+    try:
+        updated = play_actions.update_play_rollout(
+            ctx,
+            external_id,
+            body.track,
+            body.version_code,
+            body.action,
+            body.user_fraction,
+        )
+    except PermissionDenied as exc:
+        raise HTTPException(
+            403,
+            _permission_detail(
+                exc,
+                "Google Play service account lacks permission to manage releases. "
+                "In Google Play Console -> Users and permissions, grant Manage production releases "
+                "or Manage testing track releases to this service account.",
+            ),
+        ) from exc
+    except MissingCredential as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(502, f"Google Play rollout update failed: {str(exc)[:400]}") from exc
+
+    latest_tracks = state_store.load("tracks", {})
+    merged_state, merged_rollout = _merge_play_tracks_state(
+        latest_tracks,
+        body.track,
+        body.version_code,
+        updated,
+    )
+    state_store.save("tracks", merged_state)
+
+    db.expire_all()
+    refresh_bindings(db, {app_id})
+
+    refreshed_app = db.get(App, app_id)
+    if refreshed_app is not None and refreshed_app.enabled:
+        view = ReleaseObservations(db, refreshed_app, "play")
+        if view.observed(body.version) is not None:
+            return view.compare(body.version, window)
+    return {"ok": True, "version": body.version, "play_rollout": merged_rollout}
+
+
+@router.get("/diagnostic-logs")
+def diagnostic_logs(
+    app: str,
+    signature_id: Annotated[str, Query(min_length=1, max_length=200)],
+    db: Session = Depends(get_db),
+):
+    sig_id = signature_id.strip()
+    if not sig_id:
+        raise HTTPException(422, "signature_id must not be empty.")
+    app_row = _app(db, app)
+    if Setting.is_sample(db):
+        return {
+            "signature_id": sig_id,
+            "sample": True,
+            "logs": _sample_diagnostic_logs(),
+        }
+
+    target = (
+        db.query(Target)
+        .join(Connection)
+        .filter(
+            Target.app_id == app_row.id,
+            Target.enabled.is_(True),
+            Connection.provider == "apple",
+            Connection.enabled.is_(True),
+        )
+        .order_by(Target.id)
+        .first()
+    )
+    if target is None:
+        raise HTTPException(404, "No active App Store connection.")
+
+    conn = target.connection
+    external_id = target.external_id
+    settings = get_settings()
+    ctx = CollectContext(
+        cred=credentials_for(conn),
+        raw=FsRawStore(settings.raw_dir / f"apple/{conn.key}/{external_id}"),
+        state=DbStateStore(f"apple:{conn.key}:{external_id}", app_id=app_row.id),
+        conn_state=DbStateStore(f"apple:{conn.key}"),
+        log=ProviderRunLogger(),
+        external_id=external_id,
+        options={"app_name": app_row.key},
+    )
+    # Release any SQLite read transaction before calling App Store Connect.
+    db.commit()
+
+    try:
+        logs = apple_actions.fetch_diagnostic_logs(ctx, sig_id)
+    except PermissionDenied as exc:
+        raise HTTPException(
+            403,
+            _permission_detail(
+                exc,
+                "App Store Connect API key lacks permission to read diagnostic logs. "
+                "Ensure the key has App Manager, Developer, or Admin role.",
+            ),
+        ) from exc
+    except MissingCredential as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(502, f"App Store diagnostic logs fetch failed: {str(exc)[:400]}") from exc
+
+    return {"signature_id": sig_id, "sample": False, "logs": logs}
+
+
+@router.get("/events")
+def list_events(app: str, db: Session = Depends(get_db)):
+    return app_events_with_attribution(db, _app(db, app))
 
 
 @router.post("/events", status_code=201)

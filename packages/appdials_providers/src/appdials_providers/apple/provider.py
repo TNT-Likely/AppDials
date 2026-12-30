@@ -161,6 +161,13 @@ COLLECTORS = (
         produces=(DataLine("versions", "版本记录", 1),),
         description="createdDate 比实际放量早一两天，看趋势够用",
     ),
+    CollectorSpec(
+        key="apple.aso", provider="apple", name="ASO 与商店实验",
+        scope="target", default_cron="50 11 * * *",
+        run=collectors.collect_aso,
+        produces=(DataLine("aso_ranks", "ASO 排名与商店实验", 1),),
+        description="ASC 商店实验元数据（CPP/PPO/App Events）与零鉴权公开榜单/关键词排名追踪",
+    ),
 )
 
 PROVIDER = ProviderSpec(

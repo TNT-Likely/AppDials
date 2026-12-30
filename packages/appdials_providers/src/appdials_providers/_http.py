@@ -168,6 +168,20 @@ def http_patch_json(url: str, payload: dict, headers: dict[str, str], *, timeout
         raise RuntimeError(f"HTTP {exc.code} PATCH {url}\n{detail}") from exc
 
 
+def http_put_json(url: str, payload: dict, headers: dict[str, str], *, timeout: int = 60) -> dict:
+    data = json.dumps(payload).encode()
+    merged = {"Content-Type": "application/json", **headers}
+    req = urllib.request.Request(url, data=data, headers=merged, method="PUT")
+    try:
+        with OPENER.open(req, timeout=timeout) as resp:
+            return json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:600]
+        if exc.code == 403:
+            raise PermissionDenied(f"HTTP 403 PUT {url}\n{detail}") from exc
+        raise RuntimeError(f"HTTP {exc.code} PUT {url}\n{detail}") from exc
+
+
 def http_delete(url: str, headers: dict[str, str], *, timeout: int = 60) -> None:
     req = urllib.request.Request(url, headers=headers, method="DELETE")
     try:

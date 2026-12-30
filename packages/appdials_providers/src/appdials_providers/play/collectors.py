@@ -10,7 +10,7 @@ import re
 import urllib.parse
 from datetime import date, datetime, timedelta, timezone
 
-from .._http import PermissionDenied, http_get, http_post_json, log, now_iso, today_utc
+from .._http import PermissionDenied, http_delete, http_get, http_post_json, log, now_iso, today_utc
 from ..types import CollectContext, RunResult
 from .client import explain_denied, google_token
 from .parse import (
@@ -329,19 +329,35 @@ def _parse_commerce(ctx: CollectContext, package: str, *, permission_denied: boo
             rows += rows_from_csv_text(ctx.raw.read(k).decode("utf-8", "replace"))
         return rows
 
+    def read_buyers_rows() -> list[dict]:
+        rows: list[dict] = []
+        for k in sorted(k for k in keys if k.startswith("buyers_7d/") and k.endswith("_overview.csv")):
+            rows += rows_from_csv_text(ctx.raw.read(k).decode("utf-8", "replace"))
+        return rows
+
+    def read_sub_country_rows() -> list[dict]:
+        rows: list[dict] = []
+        for k in sorted(k for k in keys if k.startswith("subscriptions/") and k.endswith("_country.csv")):
+            rows += rows_from_csv_text(ctx.raw.read(k).decode("utf-8", "replace"))
+        return rows
+
     out = parse_play_commerce(
         read_sales_csvs,
         read_earnings_csvs,
         read_sub_rows,
         package,
         permission_denied=permission_denied,
+        read_buyers_rows=read_buyers_rows,
+        read_sub_country_rows=read_sub_country_rows,
     )
     ctx.state.save("commerce", out)
     note = "（财务目录无权限）" if permission_denied else ""
     log(
         f"Play 收入解析：{len(out['daily'])} 天订单 · {len(out['products'])} 个商品 · "
         f"{len(out['earnings_monthly'])} 条月度结算 · "
-        f"{len(out['subscriptions_daily'])} 天订阅{note}"
+        f"{len(out['subscriptions_daily'])} 天订阅 · "
+        f"{len(out['buyers_daily'])} 天买家 · "
+        f"{len(out['subscriptions_by_country'])} 国订阅{note}"
     )
     return out
 
@@ -390,6 +406,9 @@ def collect_vitals(ctx: CollectContext) -> RunResult:
         ("anrRateMetricSet", ["anrRate", "distinctUsers"], None),
         ("slowStartRateMetricSet", ["slowStartRate", "distinctUsers"], None),
         ("slowRenderingRateMetricSet", ["slowRenderingRate", "distinctUsers"], None),
+        ("excessiveWakeupRateMetricSet", ["excessiveWakeupRate", "distinctUsers"], None),
+        ("stuckBackgroundWakelockRateMetricSet", ["stuckBackgroundWakelockRate", "distinctUsers"], None),
+        ("lmkRateMetricSet", ["userPerceivedLmkRate", "distinctUsers"], ["lmkRate", "distinctUsers"]),
     )
 
     for metric_set, metrics, fallback_metrics in queries:
@@ -439,6 +458,19 @@ def collect_vitals(ctx: CollectContext) -> RunResult:
     except (RuntimeError, PermissionDenied) as exc:
         log(f"⚠️  Play vitals（errorIssues）跳过：{explain_denied(exc)}")
 
+    # ── 官方异常检测（anomalies），独立容错 ──
+    anomalies_url = (
+        f"https://playdeveloperreporting.googleapis.com/v1beta1/"
+        f"apps/{encoded_pkg}/anomalies?pageSize=20"
+    )
+    try:
+        anomalies_resp = json.loads(http_get(anomalies_url, headers))
+        out["anomalies"] = anomalies_resp
+        anomalies_count = len((anomalies_resp or {}).get("anomalies") or [])
+        log(f"Play vitals：anomalies 已拉取 {anomalies_count} 条")
+    except (RuntimeError, PermissionDenied) as exc:
+        log(f"⚠️  Play vitals（anomalies）跳过：{explain_denied(exc)}")
+
     parsed = parse_vitals(out)
     ctx.state.save("vitals", {"_updated_at": now_iso(), **out, **parsed})
     return RunResult(
@@ -447,6 +479,104 @@ def collect_vitals(ctx: CollectContext) -> RunResult:
             "metric_sets": metric_sets_ok,
             "vitals_days": len(parsed["vitals_daily"]),
             "error_issues": len(parsed["error_issues"]),
+            "vitals_anomalies": len(parsed["vitals_anomalies"]),
+        },
+    )
+
+
+# ── 4. 发布轨道与灰度放量 ───────────────────────────────────────────────
+
+
+def _normalize_track_release(rel: dict) -> dict:
+    frac_raw = rel.get("userFraction")
+    user_fraction: float | None = None
+    if frac_raw is not None:
+        try:
+            user_fraction = float(frac_raw)
+        except (TypeError, ValueError):
+            user_fraction = None
+    return {
+        "name": str(rel.get("name") or ""),
+        "version_codes": [
+            str(vc) for vc in (rel.get("versionCodes") or [])
+            if vc is not None and str(vc) != ""
+        ],
+        "status": str(rel.get("status") or ""),
+        "user_fraction": user_fraction,
+    }
+
+
+def collect_tracks(ctx: CollectContext) -> RunResult:
+    """查询 Google Play 各发布轨道（production/beta/alpha/internal）与分阶段灰度比例。
+
+    通过 Android Publisher API 建只读临时 edit 拉取 tracks 后立即删除该 edit。
+    缺少 API 权限（HTTP 403）时保存 permission_denied=True，不拖垮整应用采集。
+    """
+    package = _package(ctx)
+    encoded_pkg = urllib.parse.quote(package, safe="")
+    token = google_token(ctx, "https://www.googleapis.com/auth/androidpublisher")
+    headers = {"Authorization": f"Bearer {token}"}
+    edits_url = (
+        f"https://androidpublisher.googleapis.com/androidpublisher/v3/"
+        f"applications/{encoded_pkg}/edits"
+    )
+
+    try:
+        edit = http_post_json(edits_url, {}, headers)
+        edit_id = (edit or {}).get("id")
+        if not edit_id:
+            raise RuntimeError("Android Publisher API 未返回 edit id")
+        edit_url = f"{edits_url}/{urllib.parse.quote(str(edit_id), safe='')}"
+        try:
+            tracks_body = json.loads(http_get(f"{edit_url}/tracks", headers))
+        finally:
+            try:
+                http_delete(edit_url, headers)
+            except Exception:  # noqa: BLE001 — 清理临时 edit 失败不影响主结果
+                pass
+    except PermissionDenied as exc:
+        log(
+            "⚠️  Play 发布轨道权限不足：请在 GCP 启用 Google Play Android Developer API，"
+            "并在 Play Console →「用户和权限」为该 service account 授予查看/管理发布权限"
+            f"（{explain_denied(exc)}）"
+        )
+        ctx.state.save("tracks", {
+            "tracks": [],
+            "permission_denied": True,
+            "_updated_at": now_iso(),
+        })
+        return RunResult(fetched=0, stats={"tracks": 0, "permission_denied": True})
+
+    normalized: list[dict] = []
+    for item in (tracks_body or {}).get("tracks") or []:
+        if not isinstance(item, dict):
+            continue
+        track_name = str(item.get("track") or "").strip()
+        if not track_name:
+            continue
+        releases = [
+            _normalize_track_release(rel)
+            for rel in (item.get("releases") or [])
+            if isinstance(rel, dict)
+        ]
+        normalized.append({
+            "track": track_name,
+            "releases": releases,
+        })
+
+    ctx.state.save("tracks", {
+        "tracks": normalized,
+        "permission_denied": False,
+        "_updated_at": now_iso(),
+    })
+    releases_count = sum(len(t["releases"]) for t in normalized)
+    log(f"Play 发布轨道：共 {len(normalized)} 个轨道 · {releases_count} 个版本记录")
+    return RunResult(
+        fetched=len(normalized),
+        stats={
+            "tracks": len(normalized),
+            "releases": releases_count,
+            "permission_denied": False,
         },
     )
 

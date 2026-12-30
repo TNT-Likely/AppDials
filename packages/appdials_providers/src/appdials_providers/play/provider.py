@@ -98,7 +98,14 @@ COLLECTORS = (
             DataLine("vitals", "崩溃率 / ANR / 启动与渲染", 4),
             DataLine("error_issues", "异常问题", 4),
         ),
-        description="拉取崩溃率、ANR、慢启动、慢渲染与 errorIssues；各项独立容错，低量级下部分指标可能为空",
+        description="拉取崩溃率、ANR、慢启动、慢渲染、过度唤醒、后台唤醒锁、LMK 与 errorIssues / anomalies；各项独立容错，低量级下部分指标可能为空",
+    ),
+    CollectorSpec(
+        key="play.tracks", provider="play", name="发布轨道与灰度放量",
+        scope="target", default_cron="25 12 * * *",
+        run=collectors.collect_tracks,
+        produces=(DataLine("tracks", "发布轨道 / 灰度比例", 1),),
+        description="通过 Android Publisher API 查询各发布轨道（production / beta / alpha / internal）及分阶段灰度比例；缺权限时记录 permission_denied 不中断其余采集",
     ),
     CollectorSpec(
         key="play.reviews", provider="play", name="评论",

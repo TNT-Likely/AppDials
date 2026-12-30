@@ -47,10 +47,10 @@ COLLECTORS = (
         # 见 collectors.py 模块注释
         scope="connection", default_cron="0 */6 * * *",
         run=collectors.collect_repos,
-        produces=(DataLine("repos", "star / issue / release 下载", 0),
+        produces=(DataLine("repos", "star / issue / release 分平台下载与社区脉冲", 0),
                   DataLine("star_history", "star 历史（事件级）", 1),
                   DataLine("traffic", "14 天流量永久归档（views / clones / referrers）", 1)),
-        description="实时快照 + 每日 raw 兜底；配置 Token 后自动永久归档 GitHub 仅保留 14 天的访问/克隆与来源（views / clones / referrers），并可从评论收件箱直接创建 Issue",
+        description="实时快照 + 每日 raw 兜底（含 Release 分平台资产下载拆解）；配置 Token 后额外采集社区 Issue 脉冲（Bug / 功能需求 / 30 天开闭与关闭耗时中位数），永久归档 GitHub 仅保留 14 天的访问/克隆与来源（views / clones / referrers），并可从评论收件箱直接创建 Issue",
     ),
 )
 

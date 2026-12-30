@@ -14,15 +14,18 @@ from urllib.parse import quote
 
 from .._http import PermissionDenied, http_get, http_post_json, log, now_iso, today_utc
 from ..ports import RawStore
-from ..types import CollectContext, RunResult
+from ..types import CollectContext, MissingCredential, RunResult
 from .analytics_files import fetch_instance, read_report
 from .client import API, asc_headers, paged
 from .parse import (
+    merge_aso_snapshot,
     parse_analytics_raw,
     parse_finance_tsv,
+    parse_offer_code_tsv,
     parse_perf_power_metrics,
     parse_sales_tsv,
     parse_sessions_period,
+    parse_subscriber_cohorts,
     parse_subscription_event_tsv,
     parse_subscription_tsv,
     pending_sales_days,
@@ -326,10 +329,18 @@ def collect_sales_periodic(ctx: CollectContext) -> RunResult:
 
 SUBSCRIPTIONS_BACKFILL_DAYS = 90
 SUBSCRIPTIONS_RETRY_EMPTY_DAYS = 10
+SUBSCRIBER_BACKFILL_DAYS = 90
+OFFER_CODE_BACKFILL_DAYS = 30
 FINANCE_MONTHS = 12
 
 
-def _fetch_subscription_report(ctx: CollectContext, report_type: str, report_date: str) -> str | None:
+def _fetch_subscription_report(
+    ctx: CollectContext,
+    report_type: str,
+    report_date: str,
+    *,
+    sub_type: str = "SUMMARY",
+) -> str | None:
     vendor = ctx.require(
         "ASC_VENDOR_NUMBER",
         "在「销售和趋势报告」页面上，形如「your name - 12345678」；"
@@ -339,7 +350,7 @@ def _fetch_subscription_report(ctx: CollectContext, report_type: str, report_dat
         f"{API}/salesReports"
         f"?filter[frequency]=DAILY"
         f"&filter[reportDate]={report_date}"
-        f"&filter[reportSubType]=SUMMARY"
+        f"&filter[reportSubType]={sub_type}"
         f"&filter[reportType]={report_type}"
         f"&filter[vendorNumber]={vendor}"
         f"&filter[version]=1_3"
@@ -355,8 +366,78 @@ def _fetch_subscription_report(ctx: CollectContext, report_type: str, report_dat
         raise
 
 
+def _replay_subscriber_cohorts(
+    ctx: CollectContext,
+    *,
+    permission_denied: bool,
+    empty_subscriber: set[str],
+    empty_offer_codes: set[str],
+) -> dict:
+    """从本地原始件重放 SUBSCRIBER 与 SUBSCRIPTION_OFFER_CODE_REDEMPTION，保存隐私安全聚合结果。"""
+    sub_files = [k for k in ctx.raw.list("subscriptions/subscriber") if k.endswith(".tsv")]
+    cohorts_by_app = parse_subscriber_cohorts(
+        ctx.raw.read(k).decode("utf-8-sig", "replace") for k in sub_files
+    )
+
+    oc_files = [k for k in ctx.raw.list("subscriptions/offer_codes") if k.endswith(".tsv")]
+    # 按 (app_id, code, offer_name, subscription) 跨天汇总 offer code 兑换
+    oc_agg: dict[str, dict[tuple[str, str, str], dict]] = {}
+    for key in oc_files:
+        parsed_day = parse_offer_code_tsv(ctx.raw.read(key).decode("utf-8-sig", "replace"))
+        for app_id, items in parsed_day.items():
+            app_map = oc_agg.setdefault(app_id, {})
+            for item in items:
+                k = (item["code"], item["offer_name"], item["subscription"])
+                acc = app_map.setdefault(k, {"redemptions": 0, "countries": {}})
+                red = int(item.get("redemptions") or 0)
+                acc["redemptions"] += red
+                tc = item.get("top_country")
+                if tc:
+                    acc["countries"][tc] = acc["countries"].get(tc, 0) + max(red, 1)
+
+    offer_codes_by_app: dict[str, list[dict]] = {}
+    for app_id, items_map in oc_agg.items():
+        rows: list[dict] = []
+        for (code, offer_name, subscription), acc in items_map.items():
+            countries = acc["countries"]
+            top_country = (
+                min(countries.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+                if countries else None
+            )
+            rows.append({
+                "code": code,
+                "offer_name": offer_name,
+                "subscription": subscription,
+                "redemptions": acc["redemptions"],
+                "top_country": top_country,
+            })
+        rows.sort(key=lambda r: (-r["redemptions"], r["code"], r["offer_name"], r["subscription"]))
+        offer_codes_by_app[app_id] = rows
+
+    apps_payload: dict[str, dict] = {}
+    for app_id in sorted(set(cohorts_by_app) | set(offer_codes_by_app)):
+        cohort_entry = cohorts_by_app.get(app_id) or {}
+        apps_payload[app_id] = {
+            "cohorts": cohort_entry.get("cohorts", []),
+            "offer_codes": offer_codes_by_app.get(app_id, []),
+            "total_subscribers": cohort_entry.get("total_subscribers", 0),
+            "paid_subscribers": cohort_entry.get("paid_subscribers", 0),
+        }
+
+    payload = {
+        "apps": apps_payload,
+        "permission_denied": permission_denied,
+        "_empty_subscriber": sorted(empty_subscriber),
+        "_empty_offer_codes": sorted(empty_offer_codes),
+        "_updated_at": now_iso(),
+    }
+    ctx.state.save("subscriber_cohorts", payload)
+    return payload
+
+
 def collect_subscriptions(ctx: CollectContext) -> RunResult:
-    """每日订阅存量（SUBSCRIPTION）与订阅事件（SUBSCRIPTION_EVENT），connection 级。
+    """每日订阅存量（SUBSCRIPTION）、订阅事件（SUBSCRIPTION_EVENT）、
+    订阅者明细留存（SUBSCRIBER）与优惠码兑换（SUBSCRIPTION_OFFER_CODE_REDEMPTION），connection 级。
 
     404/410 记为 _empty（近 10 天自动重试）；403（PermissionDenied）静默落盘标记，不阻断整轮运行。
     """
@@ -375,6 +456,10 @@ def collect_subscriptions(ctx: CollectContext) -> RunResult:
     )
     skipped = max(0, backfill_days - len(pending_subs)) + max(0, backfill_days - len(pending_events))
     fetched = 0
+
+    cohort_store: dict = ctx.state.load("subscriber_cohorts", {})
+    empty_subscriber = set(cohort_store.get("_empty_subscriber") or [])
+    empty_offer_codes = set(cohort_store.get("_empty_offer_codes") or [])
 
     try:
         for day in sorted(pending_subs):
@@ -406,15 +491,96 @@ def collect_subscriptions(ctx: CollectContext) -> RunResult:
         store["permission_denied"] = True
         store["_updated_at"] = now_iso()
         ctx.state.save("subscriptions", store)
+        _replay_subscriber_cohorts(
+            ctx,
+            permission_denied=True,
+            empty_subscriber=empty_subscriber,
+            empty_offer_codes=empty_offer_codes,
+        )
         log("订阅报告：API 密钥无权读取订阅报告（HTTP 403），已跳过")
         return RunResult(fetched=fetched, skipped=skipped, stats={"permission_denied": True})
 
     store["permission_denied"] = False
     store["_updated_at"] = now_iso()
     ctx.state.save("subscriptions", store)
+
+    # 额外拉取 SUBSCRIBER DETAILED（近 90 天）与 OFFER CODE REDEMPTION（近 30 天）；403 优雅跳过
+    retry_cutoff = (end - timedelta(days=max(retry_empty_days, 1) - 1)).isoformat()
+    sub_backfill = int(ctx.options.get("subscriber_backfill_days", SUBSCRIBER_BACKFILL_DAYS))
+    oc_backfill = int(ctx.options.get("offer_code_backfill_days", OFFER_CODE_BACKFILL_DAYS))
+    cohorts_permission_denied = False
+    subscriber_fetched = 0
+    offer_code_fetched = 0
+
+    sub_days = sorted((end - timedelta(days=offset)).isoformat() for offset in range(sub_backfill))
+    try:
+        for day in sub_days:
+            raw_key = f"subscriptions/subscriber/{day}.tsv"
+            if ctx.raw.exists(raw_key):
+                skipped += 1
+                continue
+            if day in empty_subscriber and day < retry_cutoff:
+                skipped += 1
+                continue
+            tsv = _fetch_subscription_report(ctx, "SUBSCRIBER", day, sub_type="DETAILED")
+            if tsv is None:
+                empty_subscriber.add(day)
+                continue
+            ctx.raw.write(raw_key, tsv)
+            empty_subscriber.discard(day)
+            fetched += 1
+            subscriber_fetched += 1
+    except PermissionDenied:
+        cohorts_permission_denied = True
+        log("订阅者明细报告（SUBSCRIBER）：API 密钥无权读取（HTTP 403），已跳过")
+    except RuntimeError as exc:
+        if "HTTP 400" in str(exc):
+            log(f"订阅者明细报告（SUBSCRIBER）：接口返回 400，已跳过（{str(exc).splitlines()[0]}）")
+        else:
+            log(f"订阅者明细报告（SUBSCRIBER）：拉取中断，保留已落盘文件（{str(exc).splitlines()[0]}）")
+
+    oc_days = sorted((end - timedelta(days=offset)).isoformat() for offset in range(oc_backfill))
+    try:
+        for day in oc_days:
+            raw_key = f"subscriptions/offer_codes/{day}.tsv"
+            if ctx.raw.exists(raw_key):
+                skipped += 1
+                continue
+            if day in empty_offer_codes and day < retry_cutoff:
+                skipped += 1
+                continue
+            tsv = _fetch_subscription_report(
+                ctx, "SUBSCRIPTION_OFFER_CODE_REDEMPTION", day, sub_type="SUMMARY"
+            )
+            if tsv is None:
+                empty_offer_codes.add(day)
+                continue
+            ctx.raw.write(raw_key, tsv)
+            empty_offer_codes.discard(day)
+            fetched += 1
+            offer_code_fetched += 1
+    except PermissionDenied:
+        cohorts_permission_denied = True
+        log("订阅优惠码报告（OFFER_CODE）：API 密钥无权读取（HTTP 403），已跳过")
+    except RuntimeError as exc:
+        if "HTTP 400" in str(exc):
+            log(f"订阅优惠码报告（OFFER_CODE）：接口返回 400，已跳过（{str(exc).splitlines()[0]}）")
+        else:
+            log(f"订阅优惠码报告（OFFER_CODE）：拉取中断，保留已落盘文件（{str(exc).splitlines()[0]}）")
+
+    cohorts_payload = _replay_subscriber_cohorts(
+        ctx,
+        permission_denied=cohorts_permission_denied,
+        empty_subscriber=empty_subscriber,
+        empty_offer_codes=empty_offer_codes,
+    )
+
     days_with_data = sum(1 for v in days.values() if isinstance(v, dict) and not v.get("_empty"))
     events_with_data = sum(1 for v in events.values() if isinstance(v, dict) and not v.get("_empty"))
-    log(f"订阅报告：本轮新增 {fetched} 份，累计存量 {days_with_data} 天 · 事件 {events_with_data} 天")
+    log(
+        f"订阅报告：本轮新增 {fetched} 份（含明细 {subscriber_fetched} · 优惠码 {offer_code_fetched}），"
+        f"累计存量 {days_with_data} 天 · 事件 {events_with_data} 天 · 留存队列 {len(cohorts_payload['apps'])} 个 App"
+    )
     return RunResult(
         fetched=fetched,
         skipped=skipped,
@@ -422,6 +588,10 @@ def collect_subscriptions(ctx: CollectContext) -> RunResult:
             "permission_denied": False,
             "days_with_data": days_with_data,
             "event_days_with_data": events_with_data,
+            "subscriber_fetched": subscriber_fetched,
+            "offer_code_fetched": offer_code_fetched,
+            "cohort_apps": len(cohorts_payload["apps"]),
+            "cohorts_permission_denied": cohorts_permission_denied,
         },
     )
 
@@ -559,17 +729,19 @@ def _ensure_analytics_requests(ctx: CollectContext) -> list[dict]:
 # 每类报告都要单独查询 instances，只请求看板需要的类型。
 # 想看全部报告名单：把 REPORT_ALLOWLIST 设成 None 跑一次，analytics_index 里会列全。
 REPORT_ALLOWLIST = (
-    "App Downloads",                      # 下载（首次/重新/更新）
-    "App Store Discovery and Engagement", # 展示次数、产品页浏览、来源
-    "App Store Installation and Deletion",# 安装与删除
-    "App Sessions Standard",              # 会话 → DAU（排除无 Date 列的 App Sessions Context）
-    "App Sessions Detailed",              # 会话明细
-    "App Crashes",                        # 崩溃
-    "App Store Purchases",                # 内购 / 打赏
-    "App Opt In",                         # 分享数据同意率 → opt-in 口径的换算系数
-    "App Install Performance",            # 安装成功率与耗时 → 看不见的流失
-    "App Store Web Preview Engagement",   # 网页版商店页 → 官网/搜索导流
-    "Platform App Installs",              # 渠道拆分（App Store / TestFlight）
+    "App Downloads",                              # 下载（首次/重新/更新）
+    "App Store Discovery and Engagement",         # 展示次数、产品页浏览、来源
+    "App Store Discovery and Engagement Detailed",# 展示明细（Campaign / CPP / PPO）
+    "App Store Installation and Deletion",        # 安装与删除
+    "App Store Pre-Order",                        # 预订（Ordered / Canceled / Fulfilled）
+    "App Sessions Standard",                      # 会话 → DAU（排除无 Date 列的 App Sessions Context）
+    "App Sessions Detailed",                      # 会话明细
+    "App Crashes",                                # 崩溃
+    "App Store Purchases",                        # 内购 / 打赏
+    "App Opt In",                                 # 分享数据同意率 → opt-in 口径的换算系数
+    "App Install Performance",                    # 安装成功率与耗时 → 看不见的流失
+    "App Store Web Preview Engagement",           # 网页版商店页 → 官网/搜索导流
+    "Platform App Installs",                      # 渠道拆分（App Store / TestFlight）
 )
 # 以 App Sessions 的 App Download Date 计算留存 Cohort。
 
@@ -1048,5 +1220,265 @@ def collect_diagnostics(ctx: CollectContext) -> RunResult:
             "signatures": len(signatures),
             "versions_checked": len(live_versions),
             "permission_denied": permission_denied,
+        },
+    )
+
+
+# ── 5. ASO 与商店实验（target 级）──────────────────────────────────────
+
+ASO_DEFAULT_COUNTRIES = ("cn", "us")
+ASO_MAX_COUNTRIES = 5
+ASO_MAX_KEYWORDS = 20
+
+
+def _aso_config(ctx: CollectContext) -> tuple[list[str], list[str]]:
+    aso_opt = ctx.options.get("aso") if isinstance(ctx.options.get("aso"), dict) else {}
+    countries: list[str] = []
+    raw_countries = aso_opt.get("countries")
+    if isinstance(raw_countries, (list, tuple)):
+        for item in raw_countries:
+            if isinstance(item, str):
+                cc = item.strip().lower()
+                if len(cc) == 2 and cc.isalpha() and cc not in countries:
+                    countries.append(cc)
+    if not countries:
+        countries = list(ASO_DEFAULT_COUNTRIES)
+    countries = countries[:ASO_MAX_COUNTRIES]
+
+    keywords: list[str] = []
+    raw_keywords = aso_opt.get("keywords")
+    if isinstance(raw_keywords, (list, tuple)):
+        for item in raw_keywords:
+            if isinstance(item, str):
+                kw = item.strip()
+                if kw and kw not in keywords:
+                    keywords.append(kw)
+    keywords = keywords[:ASO_MAX_KEYWORDS]
+    return countries, keywords
+
+
+def _collect_storefront_experiments(ctx: CollectContext, app_id: str, name: str) -> dict:
+    """拉取 ASC 商店实验元数据（CPP / PPO / App Events），缺凭据/403/404 均容错跳过。"""
+    custom_pages: list[dict] = []
+    experiments: list[dict] = []
+    app_events: list[dict] = []
+    permission_denied = False
+
+    try:
+        headers = asc_headers(ctx)
+    except MissingCredential:
+        log(f"ASO：{name} 未配置 ASC 凭据，跳过商店实验元数据采集")
+        headers = None
+
+    if headers is not None and app_id:
+        quoted_id = quote(app_id, safe="")
+
+        # 1) Custom Product Pages (CPP)
+        try:
+            body = http_get(
+                f"{API}/apps/{quoted_id}/appCustomProductPages?limit=50",
+                headers,
+                retries=1,
+                timeout=15,
+            )
+            payload = json.loads(body or b"{}")
+            for item in payload.get("data") or []:
+                if not isinstance(item, dict):
+                    continue
+                attrs = item.get("attributes") or {}
+                custom_pages.append({
+                    "id": item.get("id"),
+                    "name": attrs.get("name"),
+                    "url": attrs.get("url"),
+                    "visible": attrs.get("visible"),
+                })
+        except PermissionDenied:
+            permission_denied = True
+            log(f"ASO：{name} appCustomProductPages 无权限（HTTP 403），已跳过")
+        except (RuntimeError, ValueError) as exc:
+            log(f"ASO：{name} appCustomProductPages 暂不可用（{str(exc).splitlines()[0]}）")
+
+        # 2) Product Page Optimization (PPO v2)
+        try:
+            body = http_get(
+                f"{API}/apps/{quoted_id}/appStoreVersionExperimentsV2?limit=20",
+                headers,
+                retries=1,
+                timeout=15,
+            )
+            payload = json.loads(body or b"{}")
+            for item in payload.get("data") or []:
+                if not isinstance(item, dict):
+                    continue
+                attrs = item.get("attributes") or {}
+                experiments.append({
+                    "id": item.get("id"),
+                    "name": attrs.get("name"),
+                    "state": attrs.get("state"),
+                    "traffic_proportion": attrs.get("trafficProportion"),
+                    "start_date": attrs.get("startDate"),
+                    "end_date": attrs.get("endDate"),
+                })
+        except PermissionDenied:
+            permission_denied = True
+            log(f"ASO：{name} appStoreVersionExperimentsV2 无权限（HTTP 403），已跳过")
+        except (RuntimeError, ValueError) as exc:
+            log(f"ASO：{name} appStoreVersionExperimentsV2 暂不可用（{str(exc).splitlines()[0]}）")
+
+        # 3) In-App Events
+        try:
+            body = http_get(
+                f"{API}/apps/{quoted_id}/appEvents?limit=20",
+                headers,
+                retries=1,
+                timeout=15,
+            )
+            payload = json.loads(body or b"{}")
+            for item in payload.get("data") or []:
+                if not isinstance(item, dict):
+                    continue
+                attrs = item.get("attributes") or {}
+                schedules = [
+                    s for s in (attrs.get("territorySchedules") or []) if isinstance(s, dict)
+                ]
+                start_date = attrs.get("startDate")
+                if not start_date and schedules:
+                    starts = [
+                        s.get("eventStart") or s.get("publishStart")
+                        for s in schedules
+                        if s.get("eventStart") or s.get("publishStart")
+                    ]
+                    start_date = min(starts) if starts else None
+                end_date = attrs.get("endDate")
+                if not end_date and schedules:
+                    ends = [s.get("eventEnd") for s in schedules if s.get("eventEnd")]
+                    end_date = max(ends) if ends else None
+                app_events.append({
+                    "id": item.get("id"),
+                    "reference_name": attrs.get("referenceName"),
+                    "badge": attrs.get("badge"),
+                    "state": attrs.get("eventState") or attrs.get("state"),
+                    "start_date": start_date,
+                    "end_date": end_date,
+                })
+        except PermissionDenied:
+            permission_denied = True
+            log(f"ASO：{name} appEvents 无权限（HTTP 403），已跳过")
+        except (RuntimeError, ValueError) as exc:
+            log(f"ASO：{name} appEvents 暂不可用（{str(exc).splitlines()[0]}）")
+
+    return {
+        "custom_pages": custom_pages,
+        "experiments": experiments,
+        "app_events": app_events,
+        "permission_denied": permission_denied,
+        "_updated_at": now_iso(),
+    }
+
+
+def _find_rss_chart_rank(cc: str, chart_kind: str, app_id: str) -> tuple[int | None, bool]:
+    """查询 Apple Marketing Tools 公开 Top 100 榜单排名；返回 (1-indexed rank or None, fetched_ok)。"""
+    url = f"https://rss.applemarketingtools.com/api/v2/{cc}/apps/{chart_kind}/100/apps.json"
+    try:
+        payload = json.loads(http_get(url, retries=1, timeout=15) or b"{}")
+    except (RuntimeError, ValueError):
+        return None, False
+    results = (payload.get("feed") or {}).get("results") or []
+    for idx, item in enumerate(results, start=1):
+        if isinstance(item, dict) and item.get("id") is not None and str(item.get("id")) == app_id:
+            return idx, True
+    return None, True
+
+
+def _find_itunes_keyword_rank(cc: str, keyword: str, app_id: str) -> tuple[int | None, bool]:
+    """查询 iTunes Search 公开接口关键词 Top 100 排名；返回 (1-indexed rank or None, fetched_ok)。"""
+    url = (
+        f"https://itunes.apple.com/search"
+        f"?term={quote(keyword, safe='')}&country={cc}&entity=software&limit=100"
+    )
+    try:
+        payload = json.loads(http_get(url, retries=1, timeout=15) or b"{}")
+    except (RuntimeError, ValueError):
+        return None, False
+    results = payload.get("results") or []
+    app_id_int = int(app_id) if app_id.isdigit() else None
+    for idx, item in enumerate(results, start=1):
+        if not isinstance(item, dict):
+            continue
+        track_id = item.get("trackId")
+        if track_id is None:
+            continue
+        if (app_id_int is not None and track_id == app_id_int) or str(track_id) == app_id:
+            return idx, True
+    return None, True
+
+
+def collect_aso(ctx: CollectContext) -> RunResult:
+    """采集 ASC 商店实验元数据（CPP / PPO / App Events）以及零鉴权公开榜单/关键词排名。"""
+    name = _app_name(ctx)
+    app_id = str(ctx.external_id or "").strip()
+
+    # 1) ASC Storefront Experiments Metadata
+    sf_payload = _collect_storefront_experiments(ctx, app_id, name)
+    ctx.state.save("storefront_experiments", sf_payload)
+
+    # 2) Zero-Auth Public ASO Keyword & Chart Ranking Tracker
+    countries, keywords_config = _aso_config(ctx)
+    chart_hits: dict[str, dict[str, int | None]] = {}
+    keyword_hits: dict[str, dict[str, int | None]] = {}
+    charts_ok = 0
+    keywords_ok = 0
+
+    for cc in countries:
+        free_rank, free_ok = _find_rss_chart_rank(cc, "top-free", app_id)
+        paid_rank, paid_ok = _find_rss_chart_rank(cc, "top-paid", app_id)
+        charts_ok += int(free_ok) + int(paid_ok)
+        chart_hits[cc] = {"free_rank": free_rank, "paid_rank": paid_rank}
+
+        if keywords_config:
+            cc_kw_hits: dict[str, int | None] = {}
+            for kw in keywords_config:
+                rank, ok = _find_itunes_keyword_rank(cc, kw, app_id)
+                if ok:
+                    keywords_ok += 1
+                cc_kw_hits[kw] = rank
+            keyword_hits[cc] = cc_kw_hits
+
+    existing_ranks = ctx.state.load("aso_ranks", {})
+    today_str = today_utc().isoformat()
+    merged = merge_aso_snapshot(
+        existing_ranks,
+        today_str,
+        chart_hits,
+        keyword_hits,
+        countries=countries,
+        keywords_config=keywords_config,
+        updated_at=now_iso(),
+    )
+    ctx.state.save("aso_ranks", merged)
+
+    fetched = (
+        len(sf_payload["custom_pages"])
+        + len(sf_payload["experiments"])
+        + len(sf_payload["app_events"])
+        + charts_ok
+        + keywords_ok
+    )
+    log(
+        f"ASO：{name} CPP {len(sf_payload['custom_pages'])} · PPO {len(sf_payload['experiments'])} · "
+        f"活动 {len(sf_payload['app_events'])} · 榜单查询 {charts_ok}/{len(countries) * 2} · "
+        f"关键词查询 {keywords_ok}/{len(countries) * len(keywords_config)}"
+    )
+    return RunResult(
+        fetched=fetched,
+        stats={
+            "custom_pages": len(sf_payload["custom_pages"]),
+            "experiments": len(sf_payload["experiments"]),
+            "app_events": len(sf_payload["app_events"]),
+            "permission_denied": sf_payload["permission_denied"],
+            "countries": countries,
+            "keywords_count": len(keywords_config),
+            "charts_checked": charts_ok,
+            "keywords_checked": keywords_ok,
         },
     )

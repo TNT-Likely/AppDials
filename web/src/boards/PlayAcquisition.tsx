@@ -1,7 +1,30 @@
-import { AreaChart, GranularityChart } from "../components/charts";
+import { useState } from "react";
+import { AreaChart, BarsH, GranularityChart, regionLabel } from "../components/charts";
 import { Card, DataTable, KpiRow, PlatformSubNav } from "../components/ui";
 import { fmt, useMetrics } from "../data";
-import { t } from "../i18n";
+import { isEnglish, locale, t } from "../i18n";
+import type { PlayTrafficCountry } from "../types";
+
+type CountrySortKey = "visitors" | "acquisitions" | "conversion";
+
+const territoryNames = new Intl.DisplayNames([locale], { type: "region" });
+
+function formatCountryName(item: PlayTrafficCountry): string {
+  const localized = item.name ? regionLabel(item.name) : "";
+  const code = (item.code ?? "").toUpperCase();
+  if (localized && !/^[A-Z]{2}$/.test(localized) && !(isEnglish && /[\u3400-\u9fff]/.test(localized))) {
+    return localized;
+  }
+  const iso = /^[A-Z]{2}$/.test(code) ? code : /^[A-Z]{2}$/.test(item.name) ? item.name.toUpperCase() : "";
+  if (iso) {
+    try {
+      return territoryNames.of(iso) ?? iso;
+    } catch {
+      return iso;
+    }
+  }
+  return localized || code || t("Unknown", "未知");
+}
 
 /** Store listing visits and acquisitions from the store_performance report. */
 export default function PlayAcquisition() {
@@ -9,6 +32,9 @@ export default function PlayAcquisition() {
   const q = d.app.key ? `?app=${encodeURIComponent(d.app.key)}` : "";
   const rows = d.play_traffic_daily ?? [];
   const sources = d.play_traffic_by_source ?? [];
+  const countriesRaw = d.play_traffic_by_country ?? [];
+  const [sortKey, setSortKey] = useState<CountrySortKey>("visitors");
+  const [sortDesc, setSortDesc] = useState(true);
   const last30 = rows.slice(-30);
   const prev30 = rows.slice(-60, -30);
 
@@ -40,6 +66,52 @@ export default function PlayAcquisition() {
       return v ? { x: x.date.slice(5), y: (sum(seg, "acquisitions") / v) * 100, label: x.date } : null;
     })
     .filter((p): p is { x: string; y: number; label: string } => p !== null);
+
+  const countryTotalVisitors = countriesRaw.reduce((acc, row) => acc + (row.visitors ?? 0), 0);
+  const countryTotalAcq = countriesRaw.reduce((acc, row) => acc + (row.acquisitions ?? 0), 0);
+  const countryAvgCvr = countryTotalVisitors > 0 ? (countryTotalAcq / countryTotalVisitors) * 100 : null;
+
+  const countries = countriesRaw.map((row) => {
+    const rate = row.conversion_pct ?? (row.visitors > 0 ? (row.acquisitions / row.visitors) * 100 : null);
+    const notableVolume = row.visitors >= 50 && rate !== null && countryAvgCvr !== null && countryAvgCvr > 0;
+    const isLow = notableVolume && rate <= countryAvgCvr * 0.75;
+    const isStrong = notableVolume && rate >= countryAvgCvr * 1.2;
+    return {
+      ...row,
+      label: formatCountryName(row),
+      rate,
+      isLow,
+      isStrong,
+    };
+  });
+
+  const lowConvCount = countries.filter((row) => row.isLow).length;
+  const topCountriesByVisitors = [...countries]
+    .sort((a, b) => b.visitors - a.visitors || b.acquisitions - a.acquisitions || a.label.localeCompare(b.label))
+    .slice(0, 10);
+
+  const sortedCountries = [...countries].sort((a, b) => {
+    const dir = sortDesc ? -1 : 1;
+    if (sortKey === "conversion") {
+      if (a.rate === null && b.rate === null) return b.visitors - a.visitors;
+      if (a.rate === null) return 1;
+      if (b.rate === null) return -1;
+      return (a.rate - b.rate) * dir || b.visitors - a.visitors;
+    }
+    const diff = sortKey === "acquisitions" ? a.acquisitions - b.acquisitions : a.visitors - b.visitors;
+    return diff * dir || b.visitors - a.visitors || a.label.localeCompare(b.label);
+  });
+
+  const toggleSort = (key: CountrySortKey) => {
+    if (sortKey === key) {
+      setSortDesc((prev) => !prev);
+    } else {
+      setSortKey(key);
+      setSortDesc(true);
+    }
+  };
+
+  const sortArrow = (key: CountrySortKey) => (sortKey === key ? (sortDesc ? " ↓" : " ↑") : "");
 
   return (
     <>
@@ -189,6 +261,136 @@ export default function PlayAcquisition() {
           />
         </Card>
       </div>
+
+      {countries.length > 0 && (
+        <Card
+          title={t("Conversion by country", "分国家商店页转化率")}
+          source="play"
+          hint={
+            countryAvgCvr !== null ? (
+              <>
+                {t("Overall average", "整体平均转化率")}: <b>{countryAvgCvr.toFixed(1)}%</b>
+                {" · "}
+                {t(`${fmt(countries.length)} countries`, `共 ${fmt(countries.length)} 个国家/地区`)}
+                {lowConvCount > 0 && (
+                  <>
+                    {" · "}
+                    {t(
+                      `${lowConvCount} high-traffic market${lowConvCount > 1 ? "s" : ""} below average`,
+                      `${lowConvCount} 个高流量市场低于均值`,
+                    )}
+                  </>
+                )}
+              </>
+            ) : undefined
+          }
+          info={t(
+            "Highlights high-traffic countries (visitors >= 50) with low store listing conversion so you can prioritize store localization, copy, and screenshots.",
+            "识别高访问量（访问 >= 50）但商店页转化率明显偏低的国家/地区，帮助优先安排商店页本地化文案与截图优化。",
+          )}
+        >
+          <div className="w-grid" style={{ marginBottom: 0 }}>
+            <div className="span-7">
+              <div className="scroll-x">
+                <table className="data">
+                  <thead>
+                    <tr>
+                      <th>{t("Country", "国家 / 地区")}</th>
+                      <th aria-sort={sortKey === "visitors" ? (sortDesc ? "descending" : "ascending") : "none"}>
+                        <button
+                          type="button"
+                          onClick={() => toggleSort("visitors")}
+                          style={{ background: "none", border: 0, padding: 0, color: "inherit", font: "inherit", fontWeight: 600 }}
+                        >
+                          {t("Visitors", "访问量")}
+                          {sortArrow("visitors")}
+                        </button>
+                      </th>
+                      <th aria-sort={sortKey === "acquisitions" ? (sortDesc ? "descending" : "ascending") : "none"}>
+                        <button
+                          type="button"
+                          onClick={() => toggleSort("acquisitions")}
+                          style={{ background: "none", border: 0, padding: 0, color: "inherit", font: "inherit", fontWeight: 600 }}
+                        >
+                          {t("Acquisitions", "转化安装")}
+                          {sortArrow("acquisitions")}
+                        </button>
+                      </th>
+                      <th aria-sort={sortKey === "conversion" ? (sortDesc ? "descending" : "ascending") : "none"}>
+                        <button
+                          type="button"
+                          onClick={() => toggleSort("conversion")}
+                          style={{ background: "none", border: 0, padding: 0, color: "inherit", font: "inherit", fontWeight: 600 }}
+                        >
+                          {t("Conversion %", "转化率")}
+                          {sortArrow("conversion")}
+                        </button>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sortedCountries.map((row) => (
+                      <tr key={row.code || row.name}>
+                        <td>
+                          <span>{row.label}</span>
+                          {row.isLow && (
+                            <span
+                              style={{
+                                display: "inline-block",
+                                marginLeft: 7,
+                                fontSize: 10.5,
+                                fontWeight: 600,
+                                padding: "1px 6px",
+                                borderRadius: 5,
+                                color: "var(--warning)",
+                                border: "1px solid color-mix(in oklab, var(--warning) 40%, transparent)",
+                                background: "color-mix(in oklab, var(--warning) 12%, transparent)",
+                                verticalAlign: "1px",
+                              }}
+                            >
+                              {t("Low conv.", "低转化")}
+                            </span>
+                          )}
+                          {row.isStrong && (
+                            <span
+                              style={{
+                                display: "inline-block",
+                                marginLeft: 7,
+                                fontSize: 10.5,
+                                fontWeight: 600,
+                                padding: "1px 6px",
+                                borderRadius: 5,
+                                color: "var(--good-text)",
+                                border: "1px solid color-mix(in oklab, var(--good) 40%, transparent)",
+                                background: "color-mix(in oklab, var(--good) 12%, transparent)",
+                                verticalAlign: "1px",
+                              }}
+                            >
+                              {t("Strong", "高转化")}
+                            </span>
+                          )}
+                        </td>
+                        <td>{fmt(row.visitors)}</td>
+                        <td>{fmt(row.acquisitions)}</td>
+                        <td>{row.rate === null ? "—" : `${row.rate.toFixed(1)}%`}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="span-5">
+              <h4 className="sub">{t("Top 10 by visitors", "访问量 Top 10")}</h4>
+              <BarsH
+                items={topCountriesByVisitors.map((row) => ({ name: row.label, value: row.visitors }))}
+                color="var(--src-play)"
+                suffix={t("", " 次")}
+              />
+            </div>
+          </div>
+        </Card>
+      )}
     </>
   );
 }

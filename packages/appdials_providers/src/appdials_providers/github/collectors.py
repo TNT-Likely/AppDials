@@ -11,9 +11,11 @@ star / issue / release 下载量是「站外热度」的代理指标——安卓
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import shutil
+from statistics import median
 import subprocess
 
 from .._http import PermissionDenied, http_get, log, now_iso, today_utc
@@ -100,6 +102,181 @@ def fold_star_history(starred_dates: "list[str]") -> dict:
         cum += by_day[day]
         series.append({"date": day, "stars": cum})
     return {"events_total": cum, "series": series}
+
+
+_NON_INSTALLER_SUFFIXES = (
+    ".sha256",
+    ".sha512",
+    ".sha1",
+    ".sha256sum",
+    ".sha512sum",
+    ".sha256sums",
+    ".sha512sums",
+    ".md5",
+    ".md5sum",
+    ".b2sum",
+    ".sig",
+    ".asc",
+    ".minisig",
+    ".blockmap",
+    ".yml",
+    ".yaml",
+    ".json",
+    ".jsonl",
+    ".txt",
+    ".md",
+    ".sbom",
+    ".spdx",
+    ".dsym.zip",
+    ".dsym.tar.gz",
+    ".dsym.tar.xz",
+)
+
+_NON_INSTALLER_NAMES = frozenset({
+    "sha256sums",
+    "sha512sums",
+    "md5sums",
+    "checksums",
+    "checksum",
+})
+
+_BUG_LABEL_KEYWORDS = ("bug", "crash", "defect")
+_FEATURE_LABEL_KEYWORDS = ("enhancement", "feature", "idea")
+
+
+def classify_asset_platform(filename: str) -> str | None:
+    """将 GitHub Release 资产文件名归类到目标平台；校验/签名/元数据等非安装包返回 None。"""
+    if not filename or not isinstance(filename, str):
+        return None
+    name = filename.strip().rsplit("/", 1)[-1].lower()
+    if not name:
+        return None
+
+    # 先排除校验和、签名、自动更新元数据、SBOM、调试符号等非安装包，避免重复计数
+    if (
+        name in _NON_INSTALLER_NAMES
+        or name.endswith(_NON_INSTALLER_SUFFIXES)
+        or ".sbom." in name
+        or ".spdx." in name
+    ):
+        return None
+
+    # 强特征扩展名优先，避免文件名里顺带出现其它 OS 词导致误判
+    if name.endswith((".apk", ".aab")):
+        return "Android APK"
+    if name.endswith(".ipa"):
+        return "iOS"
+    if name.endswith((".dmg", ".pkg")):
+        return "macOS"
+    if name.endswith((".exe", ".msi", ".msix", ".appx", ".msixbundle", ".appxbundle")):
+        return "Windows"
+    if name.endswith((".appimage", ".deb", ".rpm", ".snap", ".flatpak")):
+        return "Linux"
+
+    # 通用压缩包 / 裸二进制按文件名 OS 标记归类
+    if (
+        any(tok in name for tok in ("macos", "darwin", "osx", "-mac-", "_mac_", "-mac.", "_mac."))
+        or name.startswith(("mac-", "mac_"))
+        or name.endswith(("-mac", "_mac"))
+    ):
+        return "macOS"
+    if (
+        any(tok in name for tok in ("windows", "win64", "win32", "-win-", "_win_", "-win.", "_win."))
+        or name.startswith(("win-", "win_"))
+        or name.endswith(("-win", "_win"))
+    ):
+        return "Windows"
+    if "linux" in name:
+        return "Linux"
+
+    return "Other"
+
+
+def _parse_iso_dt(raw: object) -> datetime | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def summarize_community_pulse(
+    issues: list[dict],
+    *,
+    now_dt: datetime | None = None,
+) -> dict:
+    """从最近更新的 Issue 列表中提炼轻量社区脉冲指标（自动过滤 Pull Request）。"""
+    if now_dt is None:
+        now = datetime.now(timezone.utc)
+    elif now_dt.tzinfo is None:
+        now = now_dt.replace(tzinfo=timezone.utc)
+    else:
+        now = now_dt.astimezone(timezone.utc)
+
+    cutoff_30d = now - timedelta(days=30)
+    cutoff_90d = now - timedelta(days=90)
+
+    open_bugs = 0
+    open_features = 0
+    closed_30d = 0
+    opened_30d = 0
+    close_hours_90d: list[float] = []
+
+    if isinstance(issues, list):
+        for item in issues:
+            if not isinstance(item, dict) or "pull_request" in item:
+                continue
+
+            state = str(item.get("state") or "").lower()
+            created_dt = _parse_iso_dt(item.get("created_at"))
+            closed_dt = _parse_iso_dt(item.get("closed_at"))
+
+            if state == "open":
+                label_names: list[str] = []
+                for lbl in item.get("labels") or []:
+                    if isinstance(lbl, dict):
+                        lbl_name = lbl.get("name")
+                    elif isinstance(lbl, str):
+                        lbl_name = lbl
+                    else:
+                        lbl_name = None
+                    if lbl_name:
+                        label_names.append(str(lbl_name).lower())
+                if any(kw in lbl for lbl in label_names for kw in _BUG_LABEL_KEYWORDS):
+                    open_bugs += 1
+                if any(kw in lbl for lbl in label_names for kw in _FEATURE_LABEL_KEYWORDS):
+                    open_features += 1
+
+            if created_dt is not None and created_dt >= cutoff_30d:
+                opened_30d += 1
+
+            if state == "closed" and closed_dt is not None:
+                if closed_dt >= cutoff_30d:
+                    closed_30d += 1
+                if closed_dt >= cutoff_90d and created_dt is not None:
+                    hours = (closed_dt - created_dt).total_seconds() / 3600.0
+                    if hours >= 0:
+                        close_hours_90d.append(hours)
+
+    median_close_hours = (
+        round(median(close_hours_90d), 1) if len(close_hours_90d) >= 2 else None
+    )
+    return {
+        "open_bugs": open_bugs,
+        "open_features": open_features,
+        "closed_30d": closed_30d,
+        "opened_30d": opened_30d,
+        "median_close_hours": median_close_hours,
+    }
 
 
 def _clean_referrers(items: object) -> list[dict]:
@@ -406,7 +583,7 @@ def collect_repos(ctx: CollectContext) -> RunResult:
             "license": (info.get("license") or {}).get("spdx_id"),
         }
 
-        # Release 资产下载量：反映有多少人绕过商店直接装 APK / 自建镜像
+        # Release 资产下载量：反映有多少人绕过商店直接装 APK / 桌面端安装包
         try:
             releases = gh_api(f"repos/{repo}/releases?per_page=100", token, paginate=True)
             if not isinstance(releases, list):
@@ -414,12 +591,31 @@ def collect_repos(ctx: CollectContext) -> RunResult:
             downloads = 0
             per_release = {}
             timeline = []
+            platform_totals: dict[str, int] = {}
+            platform_by_tag: dict[str, dict[str, int]] = {}
             for rel in releases:
-                count = sum(a.get("download_count", 0) for a in rel.get("assets", []))
-                tag = rel.get("tag_name", "?")
+                assets = rel.get("assets") or []
+                count = sum(a.get("download_count", 0) for a in assets if isinstance(a, dict))
+                tag = rel.get("tag_name") or "?"
                 if count:
                     per_release[tag] = count
                 downloads += count
+                tag_platforms: dict[str, int] = {}
+                for asset in assets:
+                    if not isinstance(asset, dict):
+                        continue
+                    dl = int(asset.get("download_count") or 0)
+                    if dl <= 0:
+                        continue
+                    platform = classify_asset_platform(str(asset.get("name") or ""))
+                    if platform is None:
+                        continue
+                    platform_totals[platform] = platform_totals.get(platform, 0) + dl
+                    tag_platforms[platform] = tag_platforms.get(platform, 0) + dl
+                if tag_platforms and len(platform_by_tag) < 15 and tag not in platform_by_tag:
+                    platform_by_tag[tag] = dict(
+                        sorted(tag_platforms.items(), key=lambda kv: (-kv[1], kv[0]))
+                    )
                 # 带发布时间的明细：安卓直装没有自动更新，单版本下载量 ≈ 主动更新的活跃用户，
                 # 是推算直装侧活跃规模的唯一依据，所以时间必须留下
                 timeline.append({
@@ -431,10 +627,21 @@ def collect_repos(ctx: CollectContext) -> RunResult:
             entry["release_downloads_by_tag"] = per_release
             entry["release_count"] = len(releases)
             entry["release_timeline"] = timeline[:40]
+            entry["release_downloads_by_platform"] = dict(
+                sorted(platform_totals.items(), key=lambda kv: (-kv[1], kv[0]))
+            )
+            entry["release_platform_by_tag"] = platform_by_tag
         except (RuntimeError, ValueError) as exc:
             log(f"⚠️  {repo} release 拉取失败：{exc}")
             failed_releases.append(repo)
-            for key in ("release_downloads_total", "release_downloads_by_tag", "release_count", "release_timeline"):
+            for key in (
+                "release_downloads_total",
+                "release_downloads_by_tag",
+                "release_count",
+                "release_timeline",
+                "release_downloads_by_platform",
+                "release_platform_by_tag",
+            ):
                 if key in previous.get(repo, {}):
                     entry[key] = previous[repo][key]
             entry["releases_stale"] = True
@@ -456,6 +663,23 @@ def collect_repos(ctx: CollectContext) -> RunResult:
             traffic_store[repo] = _preserve_traffic_entry(
                 traffic_store.get(repo), status="anonymous", updated_at=refresh_time,
             )
+
+        # 轻量社区脉冲：仅在有认证（Token 或本机 gh）时发 1 次非分页请求，绝不消耗匿名 60 次/小时配额
+        if can_read_traffic:
+            try:
+                raw_issues = gh_api(
+                    f"repos/{repo}/issues?state=all&per_page=50&sort=updated",
+                    token,
+                )
+                if not isinstance(raw_issues, list):
+                    raise RuntimeError("Missing issue list in GitHub's response")
+                entry["community_pulse"] = summarize_community_pulse(raw_issues)
+            except (PermissionDenied, RuntimeError, ValueError) as exc:
+                log(f"⚠️  {repo} community pulse 拉取失败（已跳过）：{exc}")
+                if "community_pulse" in previous.get(repo, {}):
+                    entry["community_pulse"] = previous[repo]["community_pulse"]
+        elif "community_pulse" in previous.get(repo, {}):
+            entry["community_pulse"] = previous[repo]["community_pulse"]
 
         snapshot[repo] = entry
         log(f"GitHub：{repo} ★{entry['stars']} · issue {entry['open_issues']} · "

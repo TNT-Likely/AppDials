@@ -8,7 +8,7 @@ META_KEYS 随每个页面下发（页头、导航徽章、Alerts 组件都要）
 from __future__ import annotations
 
 # 持久化的旧分片在首次读取时按这个版本重建。
-SLICE_VERSION = 5
+SLICE_VERSION = 6
 
 # 每个页面都要的：页头（app / generated_at）、导航徽章（reviews.pending）、
 # Alerts 组件（coverage / reviews）
@@ -23,8 +23,11 @@ BOARD_KEYS: dict[str, tuple[str, ...]] = {
                "period_compare", "release_impact", "weekly_downloads"),
     "acquisition": ("discovery_daily", "funnel", "github", "referrers",
                     "territories", "acquisition", "web_preview_daily",
-                    "web_preview_dims", "install_channels"),
-    "revenue": ("purchases", "apple_finance", "apple_subscriptions"),
+                    "web_preview_dims", "install_channels",
+                    "discovery_campaigns", "preorder_daily",
+                    "storefront_experiments", "aso_ranks"),
+    "revenue": ("purchases", "apple_finance", "apple_subscriptions",
+                "apple_subscriber_cohorts", "apple_reconciliation"),
     "engagement": ("crashes_by_version", "crashes_daily", "engagement",
                    "install_delete_daily", "retention", "sessions_daily",
                    "sessions_monthly", "sessions_weekly", "sessions_period",
@@ -36,16 +39,19 @@ BOARD_KEYS: dict[str, tuple[str, ...]] = {
     "play": ("android_reach", "github", "kpi", "play_installs_daily",
              "play_traffic_daily", "ratings", "source_status"),
     "play-acquisition": ("play_traffic_by_source", "play_traffic_daily",
-                         "play_traffic_monthly", "play_traffic_weekly"),
+                         "play_traffic_monthly", "play_traffic_weekly",
+                         "play_traffic_by_country"),
     "play-installs": ("play_installs_daily", "play_installs_monthly",
                       "play_installs_weekly"),
     "play-devices": ("play_dimension_date", "play_dimensions",
                      "play_version_adoption", "play_version_top"),
     "play-stability": ("play_crash_dimensions", "play_crashes_daily",
-                       "play_vitals_daily", "play_error_issues"),
-    "play-revenue": ("play_commerce",),
+                       "play_vitals_daily", "play_error_issues",
+                       "play_vitals_anomalies"),
+    "play-revenue": ("play_commerce", "play_reconciliation"),
     "play-ratings": ("play_rating_dims", "play_ratings_daily", "play_reviews", "ratings"),
-    "releases": ("retrospective", "releases", "apple_diagnostics", "play_error_issues"),
+    "releases": ("retrospective", "releases", "apple_diagnostics",
+                 "play_error_issues", "play_tracks", "storefront_experiments"),
     "community": ("github", "kpi", "star_history", "github_traffic"),
     "health": ("freshness", "source_status"),
 }

@@ -159,11 +159,34 @@ def parse_gcs_reports(read_rows: Callable[[str, str], list[dict]]) -> dict:
 
     def with_rate(e: dict) -> dict:
         return {**e, "conversion_pct": (round(e["acquisitions"] / e["visitors"] * 100, 2)
-                                        if e["visitors"] else None)}
+                                        if e["visitors"] > 0 else None)}
 
     out["store_traffic_daily"] = [with_rate(traffic[k]) for k in sorted(traffic)]
     out["store_traffic_by_source"] = sorted((with_rate(s) for s in by_source.values()),
                                             key=lambda x: -x["visitors"])
+
+    # 获客漏斗按国家/地区拆解（取前 30）
+    by_country: dict[str, dict] = {}
+    for row in read_rows("store_performance", "country"):
+        norm = _norm_row(row)
+        if norm.get("date", "").lower() == "date":
+            continue
+        country = _col(norm, "Country", "Country / Region", "Country/Region", "Country Code")
+        if country.lower() in _IGNORED_COUNTRY_NAMES:
+            continue
+        visitors = _parse_int(_col(norm, "Store listing visitors", "Store Listing Visitors", "Visitors"))
+        acq = _parse_int(_col(norm, "Store listing acquisitions", "Store Listing Acquisitions", "Acquisitions"))
+        c = by_country.setdefault(
+            country,
+            {"name": country, "visitors": 0, "acquisitions": 0},
+        )
+        c["visitors"] += visitors
+        c["acquisitions"] += acq
+
+    out["store_traffic_by_country"] = sorted(
+        (with_rate(c) for c in by_country.values()),
+        key=lambda x: (-x["visitors"], -x["acquisitions"], x["name"]),
+    )[:30]
 
     # ── 维度拆解：活跃设备的最新快照。各维度当日合计应当彼此相等，可用来交叉校验 ──
     dim_cols = {"country": "Country", "device": "Device", "os_version": "Android OS Version",
@@ -394,6 +417,32 @@ def _parse_int(raw) -> int:
         return 0
 
 
+_IGNORED_COUNTRY_NAMES = frozenset({
+    "",
+    "total",
+    "all",
+    "all countries",
+    "all regions",
+    "summary",
+    "--",
+    "-",
+    "country",
+    "country / region",
+    "country/region",
+})
+
+
+def _expand_rows(source) -> list[dict]:
+    raw = source() if callable(source) else (source or ())
+    expanded: list[dict] = []
+    for item in raw or ():
+        if isinstance(item, str):
+            expanded.extend(rows_from_csv_text(item.lstrip("\ufeff")))
+        elif isinstance(item, dict):
+            expanded.append(item)
+    return expanded
+
+
 def _finalize_currencies(totals: dict[str, Decimal]) -> dict[str, float]:
     return {ccy: _money_float(totals[ccy]) for ccy in sorted(totals)}
 
@@ -405,6 +454,8 @@ def parse_play_commerce(
     package: str,
     *,
     permission_denied: bool = False,
+    read_buyers_rows=(),
+    read_sub_country_rows=(),
 ) -> dict:
     """解析 Google Play 收入（salesreport ZIP + earnings ZIP）与订阅（stats/subscriptions）。
 
@@ -560,13 +611,7 @@ def parse_play_commerce(
     ]
 
     # ── 订阅日序列（stats/subscriptions/ overview） ──
-    raw_subs = read_sub_rows() if callable(read_sub_rows) else (read_sub_rows or ())
-    sub_rows_expanded: list[dict] = []
-    for item in raw_subs or ():
-        if isinstance(item, str):
-            sub_rows_expanded.extend(rows_from_csv_text(item.lstrip("\ufeff")))
-        elif isinstance(item, dict):
-            sub_rows_expanded.append(item)
+    sub_rows_expanded = _expand_rows(read_sub_rows)
 
     subs_by_key: dict[tuple[str, str], tuple[int, int, int]] = {}
     for raw_row in sub_rows_expanded:
@@ -601,6 +646,93 @@ def parse_play_commerce(
         for d in sorted(subs_daily)
     ]
 
+    # ── 买家日序列（stats/buyers_7d/*_overview.csv） ──
+    buyers_by_key: dict[tuple[str, str], tuple[int, int, int]] = {}
+    for raw_row in _expand_rows(read_buyers_rows):
+        norm = _norm_row(raw_row)
+        row_pkg = _col(norm, "Package Name", "Package ID")
+        if pkg and row_pkg and row_pkg != pkg:
+            continue
+        day = _parse_iso_date(_col(norm, "Date"))
+        if not day:
+            continue
+        sub_key = _col(norm, "SKU ID", "Product ID")
+        buyers_raw = _col(norm, "Buyers", "Total buyers", "Unique buyers", "7-day buyers")
+        first_time = _parse_int(_col(
+            norm,
+            "New buyers",
+            "First-time buyers",
+            "First time buyers",
+        ))
+        repeat = _parse_int(_col(
+            norm,
+            "Returning buyers",
+            "Repeat buyers",
+        ))
+        buyers = _parse_int(buyers_raw) if buyers_raw else (first_time + repeat)
+        buyers_by_key[(day, sub_key)] = (buyers, first_time, repeat)
+
+    buyers_agg: dict[str, dict[str, int]] = {}
+    for (day, _sub_key), (buyers, first_time, repeat) in buyers_by_key.items():
+        agg = buyers_agg.setdefault(day, {"buyers": 0, "first_time": 0, "repeat": 0})
+        agg["buyers"] += buyers
+        agg["first_time"] += first_time
+        agg["repeat"] += repeat
+
+    buyers_daily = [
+        {"date": d, **buyers_agg[d]}
+        for d in sorted(buyers_agg)
+    ]
+
+    # ── 订阅按国家/地区拆解（stats/subscriptions/*_country.csv） ──
+    # Active 是存量快照（取最新一天），New / Cancelled 是日流量（近 30 天累加）
+    sub_country_by_key: dict[tuple[str, str, str], tuple[int, int, int]] = {}
+    for raw_row in _expand_rows(read_sub_country_rows):
+        norm = _norm_row(raw_row)
+        row_pkg = _col(norm, "Package Name", "Package ID")
+        if pkg and row_pkg and row_pkg != pkg:
+            continue
+        day = _parse_iso_date(_col(norm, "Date"))
+        if not day:
+            continue
+        country = _col(norm, "Country", "Country / Region", "Country/Region", "Country Code")
+        if country.lower() in _IGNORED_COUNTRY_NAMES:
+            continue
+        sub_id = _col(norm, "Subscription ID", "Product ID")
+        active = _parse_int(_col(norm, "Active subscriptions", "Active Subscriptions"))
+        new = _parse_int(_col(norm, "New subscriptions", "New Subscriptions"))
+        cancelled = _parse_int(_col(
+            norm,
+            "Cancelled subscriptions",
+            "Canceled subscriptions",
+            "Cancelled Subscriptions",
+            "Canceled Subscriptions",
+        ))
+        sub_country_by_key[(day, country, sub_id)] = (active, new, cancelled)
+
+    subscriptions_by_country: list[dict] = []
+    if sub_country_by_key:
+        latest_day = max(day for (day, _, _) in sub_country_by_key)
+        cutoff_day = (date.fromisoformat(latest_day) - timedelta(days=29)).isoformat()
+        by_country_sub: dict[str, dict[str, int]] = {}
+        for (day, country, _sub_id), (active, new, cancelled) in sub_country_by_key.items():
+            if day < cutoff_day or day > latest_day:
+                continue
+            entry = by_country_sub.setdefault(country, {"active": 0, "new": 0, "cancelled": 0})
+            if day == latest_day:
+                entry["active"] += active
+            entry["new"] += new
+            entry["cancelled"] += cancelled
+
+        subscriptions_by_country = sorted(
+            (
+                {"country": country, **vals}
+                for country, vals in by_country_sub.items()
+                if vals["active"] or vals["new"] or vals["cancelled"]
+            ),
+            key=lambda x: (-x["active"], -x["new"], x["country"]),
+        )[:20]
+
     return {
         "_updated_at": now_iso(),
         "permission_denied": bool(permission_denied),
@@ -608,6 +740,8 @@ def parse_play_commerce(
         "products": products_out,
         "earnings_monthly": earnings_monthly,
         "subscriptions_daily": subscriptions_daily,
+        "buyers_daily": buyers_daily,
+        "subscriptions_by_country": subscriptions_by_country,
     }
 
 
@@ -664,6 +798,9 @@ def parse_vitals(vitals_state: dict) -> dict:
         ("anrRateMetricSet", "anrRate", "userPerceivedAnrRate", "anr_rate_pct"),
         ("slowStartRateMetricSet", "slowStartRate", None, "slow_start_pct"),
         ("slowRenderingRateMetricSet", "slowRenderingRate", None, "slow_rendering_pct"),
+        ("excessiveWakeupRateMetricSet", "excessiveWakeupRate", None, "excessive_wakeup_pct"),
+        ("stuckBackgroundWakelockRateMetricSet", "stuckBackgroundWakelockRate", None, "stuck_wakelock_pct"),
+        ("lmkRateMetricSet", "userPerceivedLmkRate", "lmkRate", "lmk_rate_pct"),
     )
 
     for set_key, primary_metric, fallback_metric, out_field in metric_specs:
@@ -692,6 +829,9 @@ def parse_vitals(vitals_state: dict) -> dict:
                     "anr_rate_pct": None,
                     "slow_start_pct": None,
                     "slow_rendering_pct": None,
+                    "excessive_wakeup_pct": None,
+                    "stuck_wakelock_pct": None,
+                    "lmk_rate_pct": None,
                     "distinct_users": None,
                 },
             )
@@ -747,7 +887,67 @@ def parse_vitals(vitals_state: dict) -> dict:
             "last_version": _extract_version(last_ver),
         })
 
+    raw_anomalies = state.get("anomalies")
+    if isinstance(raw_anomalies, dict):
+        anomalies_list = raw_anomalies.get("anomalies") or ()
+    elif isinstance(raw_anomalies, list):
+        anomalies_list = raw_anomalies
+    else:
+        anomalies_list = ()
+
+    vitals_anomalies: list[dict] = []
+    for item in anomalies_list:
+        if not isinstance(item, dict):
+            continue
+        raw_ms = str(item.get("metricSet") or item.get("metric_set") or "")
+        metric_set = raw_ms.rsplit("/", 1)[-1] if raw_ms else ""
+        metric_raw = item.get("metric")
+        if isinstance(metric_raw, dict):
+            metric_name = str(metric_raw.get("metric") or "")
+        else:
+            metric_name = str(metric_raw or "")
+
+        timeline = item.get("timelineSpec") if isinstance(item.get("timelineSpec"), dict) else {}
+        start_date = _vitals_row_date(
+            timeline.get("startTime") or item.get("startTime") or item.get("startDate")
+        )
+        end_date = _vitals_row_date(
+            timeline.get("endTime") or item.get("endTime") or item.get("endDate")
+        )
+
+        raw_dims = item.get("dimensions")
+        dims: dict[str, str] = {}
+        if isinstance(raw_dims, dict):
+            for k, v in raw_dims.items():
+                if k and v is not None and str(v) != "":
+                    dims[str(k)] = str(v)
+        elif isinstance(raw_dims, list):
+            for d in raw_dims:
+                if not isinstance(d, dict):
+                    continue
+                dim_key = str(d.get("dimension") or d.get("name") or "").strip()
+                if not dim_key:
+                    continue
+                val = None
+                for vk in ("stringValue", "int64Value", "valueLabel", "value"):
+                    cand = d.get(vk)
+                    if cand is not None and str(cand) != "":
+                        val = str(cand)
+                        break
+                if val is not None:
+                    dims[dim_key] = val
+
+        vitals_anomalies.append({
+            "name": str(item.get("name") or ""),
+            "metric_set": metric_set,
+            "metric": metric_name,
+            "start_date": start_date,
+            "end_date": end_date,
+            "dimensions": dims,
+        })
+
     return {
         "vitals_daily": vitals_daily,
         "error_issues": error_issues,
+        "vitals_anomalies": vitals_anomalies,
     }

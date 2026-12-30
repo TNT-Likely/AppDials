@@ -12,9 +12,11 @@ import { locale, t } from "../i18n";
 import type {
   AppleDiagnosticMetric,
   AppleDiagnosticSignature,
+  DiagnosticLogEntry,
   Feedback,
   PhasedReleaseInfo,
   PlayErrorIssue,
+  PlayRolloutInfo,
   ReleaseWindow,
   Retrospective,
 } from "../types";
@@ -24,19 +26,34 @@ import "../boards/release-observation.css";
 const CHECKPOINTS = [1, 3, 7, 14];
 const EVIDENCE_TABS = ["acquisition", "crashes", "reviews", "daily"] as const;
 type EvidenceTab = typeof EVIDENCE_TABS[number];
-const eventKinds = ["rollout", "full_rollout", "price", "store_assets", "campaign", "rollback", "other"] as const;
+const eventKinds = [
+  "launch",
+  "campaign",
+  "featured",
+  "rollout",
+  "full_rollout",
+  "price",
+  "store_assets",
+  "rollback",
+  "other",
+] as const;
 type EventKind = typeof eventKinds[number];
+type TimelineEventKind = EventKind | "app_event" | (string & {});
 
-function kindName(kind: EventKind) {
-  return {
-    rollout: t("Phased rollout", "灰度发布"),
-    full_rollout: t("Full rollout", "全量发布"),
-    price: t("Price change", "改价"),
-    store_assets: t("Store assets", "商店素材"),
-    campaign: t("Campaign", "推广"),
-    rollback: t("Rollback", "回滚"),
-    other: t("Other", "其他"),
-  }[kind];
+function kindName(kind: TimelineEventKind) {
+  switch (kind) {
+    case "launch": return t("Launch", "宣传发布");
+    case "featured": return t("Featured", "商店推荐");
+    case "rollout": return t("Phased rollout", "灰度发布");
+    case "full_rollout": return t("Full rollout", "全量发布");
+    case "price": return t("Price change", "改价");
+    case "store_assets": return t("Store assets", "商店素材");
+    case "campaign": return t("Campaign", "推广活动");
+    case "rollback": return t("Rollback", "回滚");
+    case "other": return t("Other", "其他");
+    case "app_event": return t("App Event", "App 内活动");
+    default: return kind;
+  }
 }
 
 type Window = ReleaseWindow & {
@@ -50,7 +67,15 @@ type Window = ReleaseWindow & {
 };
 type Day = Retrospective["days"][number] & { version_crashes: number | null; crash_rate: number | null };
 type Notification = { channel_id: number | null; checkpoints: number[]; send_correction: boolean };
-type Event = { id: number; date: string; kind: EventKind; title: string; note: string };
+type Event = {
+  id: number | null;
+  source?: "ios" | "play" | "all";
+  date: string;
+  kind: TimelineEventKind;
+  title: string;
+  note: string;
+  readonly?: boolean;
+};
 
 export interface ObservationDiagnostics {
   signatures: AppleDiagnosticSignature[];
@@ -69,6 +94,7 @@ export interface Observation {
   observed_date: string | null;
   observed_timestamp?: string | null;
   phased_release?: PhasedReleaseInfo | null;
+  play_rollout?: PlayRolloutInfo | null;
   diagnostics?: ObservationDiagnostics | null;
   error_issues?: PlayErrorIssue[];
   error_issues_version_matched?: boolean;
@@ -104,6 +130,628 @@ const PHASED_DAY_PERCENT: Record<number, string> = {
   1: "1%", 2: "2%", 3: "5%", 4: "10%", 5: "20%", 6: "50%", 7: "100%",
 };
 type PhasedAction = "PAUSE" | "RESUME" | "COMPLETE";
+type PlayRolloutAction = "HALT" | "RESUME" | "UPDATE_FRACTION" | "COMPLETE";
+const PLAY_FRACTION_PRESETS = [10, 25, 50, 75] as const;
+
+function playTrackLabel(track: string) {
+  switch (track.toLowerCase()) {
+    case "production": return t("Production", "正式版");
+    case "beta": return "Beta";
+    case "alpha": return "Alpha";
+    case "internal": return "Internal";
+    default: return track;
+  }
+}
+
+function playRolloutStateMeta(status: string): { label: string; color: string; bg: string; border: string } {
+  switch (status) {
+    case "inProgress":
+      return {
+        label: t("In progress", "放量中"),
+        color: "var(--src-play)",
+        bg: "color-mix(in oklab, var(--src-play) 12%, transparent)",
+        border: "color-mix(in oklab, var(--src-play) 36%, transparent)",
+      };
+    case "halted":
+      return {
+        label: t("Halted", "已暂停"),
+        color: "var(--warning)",
+        bg: "color-mix(in oklab, var(--warning) 14%, transparent)",
+        border: "color-mix(in oklab, var(--warning) 40%, transparent)",
+      };
+    case "completed":
+      return {
+        label: t("Completed", "已全量"),
+        color: "var(--good-text)",
+        bg: "color-mix(in oklab, var(--good) 14%, transparent)",
+        border: "color-mix(in oklab, var(--good) 35%, transparent)",
+      };
+    case "draft":
+      return {
+        label: t("Draft", "草稿"),
+        color: "var(--ink-3)",
+        bg: "var(--surface-sunk)",
+        border: "var(--rule-strong)",
+      };
+    default:
+      return {
+        label: status || "—",
+        color: "var(--ink-2)",
+        bg: "var(--surface-sunk)",
+        border: "var(--rule-strong)",
+      };
+  }
+}
+
+function PlayRolloutStrip({
+  data,
+  rollout,
+  selection,
+  horizon,
+  readOnly,
+  onReplaceObservation,
+  refresh,
+}: {
+  data: Observation;
+  rollout: PlayRolloutInfo;
+  selection: Selection;
+  horizon: number;
+  readOnly: boolean;
+  onReplaceObservation: (next: Observation) => void;
+  refresh: () => void;
+}) {
+  const [pendingAction, setPendingAction] = useState<PlayRolloutAction | null>(null);
+  const [fractionInput, setFractionInput] = useState<string>(() => {
+    const currentPct = rollout.user_fraction != null ? Math.round(rollout.user_fraction * 100) : 25;
+    const nextPreset = PLAY_FRACTION_PRESETS.find(p => p > currentPct) ?? Math.min(99, Math.max(1, currentPct));
+    return String(nextPreset);
+  });
+  const [busy, setBusy] = useState(false);
+  const [statusMsg, setStatusMsg] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
+
+  const badge = playRolloutStateMeta(rollout.status);
+  const trackLabel = playTrackLabel(rollout.track);
+  const canControl = !readOnly && (rollout.status === "inProgress" || rollout.status === "halted");
+  const pct = rollout.user_fraction != null
+    ? Math.max(0, Math.min(100, Math.round(rollout.user_fraction * 100)))
+    : rollout.status === "completed"
+      ? 100
+      : null;
+  const parsedPct = Number(fractionInput);
+  const validFraction = Number.isInteger(parsedPct) && parsedPct >= 1 && parsedPct <= 99;
+  const versionCode = rollout.version_codes.includes(selection.version)
+    ? selection.version
+    : (rollout.version_codes[0] || selection.version);
+
+  function openAction(action: PlayRolloutAction) {
+    setPendingAction(action);
+    setErrorMsg("");
+    setStatusMsg("");
+    if (action === "UPDATE_FRACTION") {
+      const currentPct = rollout.user_fraction != null ? Math.round(rollout.user_fraction * 100) : 25;
+      const suggested = PLAY_FRACTION_PRESETS.find(p => p > currentPct) ?? Math.min(99, Math.max(1, currentPct));
+      setFractionInput(String(suggested));
+    }
+  }
+
+  function confirmPrompt(action: PlayRolloutAction) {
+    if (action === "COMPLETE") {
+      return t(
+        `Release build ${versionCode} on ${trackLabel} to 100% of users immediately? This action cannot be undone.`,
+        `确定将 ${trackLabel} 轨道上的版本代码 ${versionCode} 立即向 100% 用户全量发布？此操作不可撤销。`,
+      );
+    }
+    if (action === "HALT") {
+      return t(
+        `Halt Google Play staged rollout for build ${versionCode}? New users stop receiving the update until resumed.`,
+        `确定暂停版本代码 ${versionCode} 的 Google Play 灰度放量？恢复前将停止向新用户推送。`,
+      );
+    }
+    if (action === "RESUME") {
+      return t(
+        `Resume Google Play staged rollout for build ${versionCode}${pct != null ? ` at ${pct}%` : ""}?`,
+        `确定恢复版本代码 ${versionCode} 的 Google Play 灰度放量${pct != null ? `（当前 ${pct}%）` : ""}？`,
+      );
+    }
+    return t(
+      `Choose the target rollout percentage (1–99%) for build ${versionCode} on ${trackLabel}.`,
+      `选择 ${trackLabel} 轨道版本代码 ${versionCode} 的目标放量比例（1–99%）。`,
+    );
+  }
+
+  function confirmButtonLabel(action: PlayRolloutAction) {
+    if (busy) return t("Updating…", "更新中…");
+    if (action === "COMPLETE") return t("Confirm release to 100%", "确认立即全量");
+    if (action === "HALT") return t("Confirm halt", "确认暂停");
+    if (action === "RESUME") return t("Confirm resume", "确认恢复");
+    return validFraction
+      ? t(`Confirm ${parsedPct}% rollout`, `确认调整为 ${parsedPct}%`)
+      : t("Confirm percentage", "确认比例");
+  }
+
+  async function runAction() {
+    if (!pendingAction || busy || readOnly) return;
+    if (pendingAction === "UPDATE_FRACTION" && !validFraction) return;
+    setBusy(true);
+    setErrorMsg("");
+    setStatusMsg("");
+    try {
+      const payload: Record<string, unknown> = {
+        app: selection.app,
+        track: rollout.track,
+        version_code: versionCode,
+        version: selection.version,
+        action: pendingAction,
+        days: horizon,
+      };
+      if (pendingAction === "UPDATE_FRACTION") {
+        payload.user_fraction = Number((parsedPct / 100).toFixed(2));
+      }
+      const res = await post<Observation | { ok: true; play_rollout: PlayRolloutInfo }>(
+        "/api/releases/play-rollout",
+        payload,
+      );
+      if (res && "days" in res && Array.isArray(res.days)) {
+        onReplaceObservation(res);
+      } else if (res && "play_rollout" in res) {
+        onReplaceObservation({ ...data, play_rollout: res.play_rollout });
+        refresh();
+      } else {
+        refresh();
+      }
+      setStatusMsg(t("Google Play rollout updated.", "Google Play 灰度状态已更新。"));
+      setPendingAction(null);
+    } catch (err) {
+      setErrorMsg(errorText(err));
+      setPendingAction(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const barColor = rollout.status === "halted"
+    ? "var(--warning)"
+    : rollout.status === "completed"
+      ? "var(--good)"
+      : "var(--src-play)";
+
+  return (
+    <section
+      className="card"
+      aria-label={t("Google Play staged rollout", "Google Play 灰度放量")}
+      style={{ padding: "14px 18px", display: "grid", gap: 10 }}
+    >
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px 14px" }}>
+        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px 10px", fontSize: 13 }}>
+          <strong style={{ fontWeight: 630 }}>{t("Play staged rollout", "Play 灰度放量")}</strong>
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              padding: "2px 8px",
+              borderRadius: 99,
+              fontSize: 11.5,
+              fontWeight: 620,
+              color: "var(--ink-2)",
+              background: "var(--surface-sunk)",
+              border: "1px solid var(--rule-strong)",
+            }}
+          >
+            {trackLabel}
+          </span>
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              padding: "2px 9px",
+              borderRadius: 99,
+              fontSize: 11.5,
+              fontWeight: 650,
+              color: badge.color,
+              background: badge.bg,
+              border: `1px solid ${badge.border}`,
+            }}
+          >
+            {badge.label}
+          </span>
+          {pct != null && (
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 7, color: "var(--ink-2)", fontVariantNumeric: "tabular-nums" }}>
+              <span
+                aria-hidden="true"
+                style={{
+                  display: "inline-block",
+                  width: 72,
+                  height: 7,
+                  borderRadius: 99,
+                  background: "var(--surface-sunk)",
+                  border: "1px solid var(--rule)",
+                  overflow: "hidden",
+                }}
+              >
+                <span
+                  style={{
+                    display: "block",
+                    height: "100%",
+                    width: `${pct}%`,
+                    background: barColor,
+                    borderRadius: 99,
+                  }}
+                />
+              </span>
+              <strong>{pct}%</strong>
+            </span>
+          )}
+          {rollout.version_codes.length > 0 && (
+            <span style={{ color: "var(--ink-3)", fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
+              {t("Version codes", "版本代码")}: {rollout.version_codes.join(", ")}
+              {rollout.name && rollout.name !== rollout.version_codes.join(", ") ? ` · ${rollout.name}` : ""}
+            </span>
+          )}
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+          {canControl && rollout.status === "inProgress" && (
+            <>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() => openAction("HALT")}
+              >
+                {t("Halt rollout", "暂停灰度")}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() => openAction("UPDATE_FRACTION")}
+              >
+                {t("Update %", "调整比例")}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() => openAction("COMPLETE")}
+              >
+                {t("Release to 100%", "立即全量")}
+              </button>
+            </>
+          )}
+          {canControl && rollout.status === "halted" && (
+            <>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={busy}
+                onClick={() => openAction("RESUME")}
+              >
+                {t("Resume rollout", "恢复灰度")}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() => openAction("UPDATE_FRACTION")}
+              >
+                {t("Update %", "调整比例")}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() => openAction("COMPLETE")}
+              >
+                {t("Release to 100%", "立即全量")}
+              </button>
+            </>
+          )}
+          {readOnly && (rollout.status === "inProgress" || rollout.status === "halted") && (
+            <span style={{ fontSize: 12, color: "var(--ink-3)" }}>
+              {t("Read-only in demo", "演示模式只读")}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {pendingAction && (
+        <div
+          className={pendingAction === "COMPLETE" ? "alert critical" : "alert"}
+          role="region"
+          aria-label={t("Confirm Google Play rollout action", "确认 Google Play 灰度操作")}
+          style={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}
+        >
+          <div style={{ display: "grid", gap: 8, flex: "1 1 280px" }}>
+            <span className="txt">{confirmPrompt(pendingAction)}</span>
+            {pendingAction === "UPDATE_FRACTION" && (
+              <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                {PLAY_FRACTION_PRESETS.map(preset => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={Number(fractionInput) === preset ? "btn primary" : "btn"}
+                    disabled={busy}
+                    onClick={() => setFractionInput(String(preset))}
+                    style={{ padding: "4px 10px", fontSize: 12.5 }}
+                  >
+                    {preset}%
+                  </button>
+                ))}
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12.5, color: "var(--ink-2)", marginLeft: 4 }}>
+                  <span>{t("Custom", "自定义")}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    step={1}
+                    value={fractionInput}
+                    disabled={busy}
+                    aria-label={t("Custom rollout percentage", "自定义灰度比例")}
+                    onChange={e => setFractionInput(e.target.value)}
+                    style={{
+                      width: 68,
+                      padding: "4px 8px",
+                      borderRadius: 7,
+                      border: "1px solid var(--rule-strong)",
+                      background: "var(--surface-sunk)",
+                      color: "inherit",
+                      fontVariantNumeric: "tabular-nums",
+                    }}
+                  />
+                  <span>%</span>
+                </label>
+                {!validFraction && (
+                  <span style={{ fontSize: 12, color: "var(--critical)" }}>
+                    {t("Enter an integer from 1 to 99.", "请输入 1–99 之间的整数。")}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className={pendingAction === "COMPLETE" ? "btn danger" : "btn primary"}
+              disabled={busy || (pendingAction === "UPDATE_FRACTION" && !validFraction)}
+              onClick={() => void runAction()}
+            >
+              {confirmButtonLabel(pendingAction)}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => setPendingAction(null)}
+            >
+              {t("Cancel", "取消")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {statusMsg && (
+        <div className="alert good" role="status">
+          <span className="txt">{statusMsg}</span>
+        </div>
+      )}
+      {errorMsg && (
+        <div className="alert critical" role="alert">
+          <span className="txt">{errorMsg}</span>
+        </div>
+      )}
+    </section>
+  );
+}
+
+interface DiagnosticLogsResponse {
+  signature_id: string;
+  sample: boolean;
+  logs: DiagnosticLogEntry[];
+}
+
+function DiagnosticLogsDrawer({
+  app,
+  signature,
+  onClose,
+}: {
+  app: string;
+  signature: AppleDiagnosticSignature | null;
+  onClose: () => void;
+}) {
+  const sigId = signature?.id ?? "";
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [state, setState] = useState<{
+    key: string;
+    loading: boolean;
+    data?: DiagnosticLogsResponse;
+    error?: string;
+  }>({ key: "", loading: false });
+
+  useEffect(() => {
+    if (!sigId) return;
+    const key = `${app}/${sigId}#${reloadNonce}`;
+    const controller = new AbortController();
+    setState({ key, loading: true });
+    const query = new URLSearchParams({ app, signature_id: sigId });
+    api<DiagnosticLogsResponse>(`/api/releases/diagnostic-logs?${query}`, { signal: controller.signal }).then(
+      data => {
+        if (!controller.signal.aborted) {
+          setState({ key, loading: false, data });
+        }
+      },
+      err => {
+        if (!controller.signal.aborted) {
+          setState({ key, loading: false, error: errorText(err) });
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [app, sigId, reloadNonce]);
+
+  return (
+    <Drawer
+      open={Boolean(signature && sigId)}
+      title={t("Diagnostic stack trace", "诊断堆栈日志")}
+      onClose={onClose}
+    >
+      {signature && (
+        <div style={{ display: "grid", gap: 14 }}>
+          <div
+            style={{
+              padding: "10px 12px",
+              borderRadius: 10,
+              border: "1px solid var(--rule)",
+              background: "var(--surface-sunk)",
+              display: "grid",
+              gap: 6,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6, fontSize: 12 }}>
+              {signature.type && (
+                <span
+                  style={{
+                    padding: "1px 8px",
+                    borderRadius: 99,
+                    fontWeight: 620,
+                    background: "var(--surface)",
+                    border: "1px solid var(--rule-strong)",
+                    color: "var(--ink-2)",
+                  }}
+                >
+                  {signature.type}
+                </span>
+              )}
+              {signature.version && (
+                <span style={{ color: "var(--ink-3)", fontVariantNumeric: "tabular-nums" }}>
+                  v{signature.version}
+                </span>
+              )}
+              {signature.weight != null && (
+                <span style={{ color: "var(--ink-3)", fontVariantNumeric: "tabular-nums" }}>
+                  {t("Weight", "权重")} {round(signature.weight, 1)}%
+                </span>
+              )}
+              {state.data?.sample && (
+                <span
+                  style={{
+                    padding: "1px 8px",
+                    borderRadius: 99,
+                    fontWeight: 620,
+                    color: "var(--warning)",
+                    background: "color-mix(in oklab, var(--warning) 14%, transparent)",
+                    border: "1px solid color-mix(in oklab, var(--warning) 36%, transparent)",
+                  }}
+                >
+                  {t("Sample data", "示例堆栈")}
+                </span>
+              )}
+            </div>
+            <div
+              style={{
+                fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                fontSize: 12,
+                color: "var(--ink)",
+                overflowWrap: "anywhere",
+              }}
+            >
+              {signature.signature || "—"}
+            </div>
+          </div>
+
+          {state.loading && (
+            <p className="empty" style={{ margin: "4px 0" }}>
+              {t("Fetching diagnostic stack traces from App Store Connect…", "正在从 App Store Connect 拉取诊断堆栈…")}
+            </p>
+          )}
+
+          {state.error && (
+            <div className="alert critical" role="alert" style={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
+              <span className="txt">{state.error}</span>
+              <button type="button" className="btn" onClick={() => setReloadNonce(n => n + 1)}>
+                {t("Retry", "重试")}
+              </button>
+            </div>
+          )}
+
+          {!state.loading && !state.error && state.data && (
+            state.data.logs.length === 0 ? (
+              <p className="empty">
+                {t("No stack traces returned for this diagnostic signature.", "该诊断签名暂无可展示的堆栈日志。")}
+              </p>
+            ) : (
+              <div style={{ display: "grid", gap: 14 }}>
+                {state.data.logs.map((entry, idx) => (
+                  <article
+                    key={`${entry.version}-${entry.build}-${entry.device}-${idx}`}
+                    style={{
+                      padding: "12px 14px",
+                      borderRadius: 10,
+                      border: "1px solid var(--rule)",
+                      background: "var(--surface)",
+                      display: "grid",
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6, fontSize: 12 }}>
+                      <strong style={{ fontSize: 12.5, color: "var(--ink)" }}>
+                        #{idx + 1}
+                      </strong>
+                      {entry.version && (
+                        <span style={{ padding: "1px 7px", borderRadius: 6, background: "var(--surface-sunk)", border: "1px solid var(--rule)", color: "var(--ink-2)" }}>
+                          v{entry.version}{entry.build ? ` (${entry.build})` : ""}
+                        </span>
+                      )}
+                      {entry.os_version && (
+                        <span style={{ padding: "1px 7px", borderRadius: 6, background: "var(--surface-sunk)", border: "1px solid var(--rule)", color: "var(--ink-2)" }}>
+                          {entry.os_version}
+                        </span>
+                      )}
+                      {entry.device && (
+                        <span style={{ padding: "1px 7px", borderRadius: 6, background: "var(--surface-sunk)", border: "1px solid var(--rule)", color: "var(--ink-2)" }}>
+                          {entry.device}
+                        </span>
+                      )}
+                    </div>
+
+                    {entry.termination_reason && (
+                      <div style={{ fontSize: 12.5, color: "var(--critical)", overflowWrap: "anywhere" }}>
+                        <strong>{t("Termination", "终止原因")}:</strong> {entry.termination_reason}
+                      </div>
+                    )}
+
+                    {entry.frames.length > 0 ? (
+                      <pre
+                        style={{
+                          margin: 0,
+                          padding: "10px 12px",
+                          borderRadius: 8,
+                          background: "var(--surface-sunk)",
+                          border: "1px solid var(--rule)",
+                          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                          fontSize: 12,
+                          lineHeight: 1.55,
+                          overflowX: "auto",
+                          color: "var(--ink)",
+                        }}
+                      >
+                        {entry.frames.map((frame, frameIdx) => `${String(frameIdx).padStart(2, " ")}  ${frame}`).join("\n")}
+                      </pre>
+                    ) : (
+                      <p className="empty" style={{ margin: 0 }}>
+                        {t("No call stack frames in this log entry.", "此条日志未包含调用栈帧。")}
+                      </p>
+                    )}
+                  </article>
+                ))}
+              </div>
+            )
+          )}
+        </div>
+      )}
+    </Drawer>
+  );
+}
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -511,9 +1159,15 @@ function AddEventForm({ data, selection, onAdded }: {
 }) {
   const [date, setDate] = useState(data.date);
   const [kind, setKind] = useState<string>("campaign");
+  const [eventSource, setEventSource] = useState<"ios" | "play" | "all">(selection.source);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => { setDate(data.date); }, [data.date]);
+  useEffect(() => { setEventSource(selection.source); }, [selection.source]);
+
+  const currentStoreLabel = selection.source === "ios"
+    ? t("Current store (App Store)", "当前商店（App Store）")
+    : t("Current store (Google Play)", "当前商店（Google Play）");
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -523,12 +1177,13 @@ function AddEventForm({ data, selection, onAdded }: {
     setError("");
     try {
       await post("/api/releases/events", {
-        app: selection.app, source: selection.source, date, kind,
+        app: selection.app, source: eventSource, date, kind,
         title: values.get("title"), note: values.get("note"),
       });
       form.reset();
       setDate(data.date);
       setKind("campaign");
+      setEventSource(selection.source);
       onAdded();
     } catch (err) {
       setError(errorText(err));
@@ -548,6 +1203,14 @@ function AddEventForm({ data, selection, onAdded }: {
           <Select aria-label={t("Type", "类型")} value={kind} onChange={setKind}
             options={eventKinds.map(value => ({ value, label: kindName(value) }))} />
         </div>
+      </div>
+      <div className="release-field">{t("Scope", "作用范围")}
+        <Select aria-label={t("Scope", "作用范围")} value={eventSource}
+          onChange={value => setEventSource(value as "ios" | "play" | "all")}
+          options={[
+            { value: selection.source, label: currentStoreLabel },
+            { value: "all", label: t("All platforms (app-wide)", "全平台（应用级）") },
+          ]} />
       </div>
       <label>{t("Title", "标题")}<input name="title" required maxLength={120} /></label>
       <label>{t("Notes", "备注")}<textarea name="note" rows={3} maxLength={2000} /></label>
@@ -571,6 +1234,7 @@ function EventTimeline({ data, selection, refresh, focus, readOnly, onAddEvent }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   async function remove(event: Event) {
+    if (event.readonly || event.id == null) return;
     if (!await confirm({
       title: t("Remove event?", "删除事件？"),
       message: t(`Remove “${event.title}” from the timeline?`, `从时间轴删除「${event.title}」？`),
@@ -588,7 +1252,7 @@ function EventTimeline({ data, selection, refresh, focus, readOnly, onAddEvent }
       setBusy(false);
     }
   }
-  const events = [...data.events].sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+  const events = [...data.events].sort((a, b) => a.date.localeCompare(b.date) || (a.id ?? -1) - (b.id ?? -1));
   const timeline = [...events.map(event => ({ date: event.date, event })), { date: data.date, event: null }]
     .sort((a, b) => a.date.localeCompare(b.date));
   return <Card
@@ -600,16 +1264,50 @@ function EventTimeline({ data, selection, refresh, focus, readOnly, onAddEvent }
     )}
   >
     <ol className="release-timeline">
-      {timeline.map(({ date, event }) => <li key={event?.id ?? "rollout"}>
-        <button type="button" className="review-link" onClick={() => focus(date)}>{date}</button>
-        <div>
-          <strong>{event?.title ?? `${selection.version} · ${dateSource(data)}`}</strong>
-          {event && <small>{kindName(event.kind)}</small>}
-          {(event?.note || (!event && data.note)) && <p>{event?.note || data.note}</p>}
-        </div>
-        {event && !readOnly && <button type="button" className="btn" disabled={busy}
-          onClick={() => void remove(event)}>{t("Remove", "删除")}</button>}
-      </li>)}
+      {timeline.map(({ date, event }, idx) => {
+        const isReadonly = Boolean(event && (event.readonly || event.id == null));
+        const isAppEvent = event?.kind === "app_event";
+        const itemKey = event
+          ? (event.id != null ? `ev-${event.id}` : `ro-${event.date}-${event.kind}-${event.title}-${idx}`)
+          : "rollout";
+        return (
+          <li key={itemKey}>
+            <button type="button" className="review-link" onClick={() => focus(date)}>{date}</button>
+            <div>
+              <strong>{event?.title ?? `${selection.version} · ${dateSource(data)}`}</strong>
+              {event && (
+                isAppEvent ? (
+                  <small style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginTop: 3 }}>
+                    <span
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        padding: "1px 7px",
+                        borderRadius: 99,
+                        fontSize: 11,
+                        fontWeight: 620,
+                        color: "var(--src-ios)",
+                        background: "color-mix(in oklab, var(--src-ios) 11%, transparent)",
+                        border: "1px solid color-mix(in oklab, var(--src-ios) 34%, transparent)",
+                      }}
+                    >
+                      {t("App Event", "App 内活动")}
+                    </span>
+                  </small>
+                ) : (
+                  <small>
+                    {kindName(event.kind)}
+                    {event.source === "all" && ` · ${t("All platforms", "全平台")}`}
+                  </small>
+                )
+              )}
+              {(event?.note || (!event && data.note)) && <p>{event?.note || data.note}</p>}
+            </div>
+            {event && !isReadonly && !readOnly && <button type="button" className="btn" disabled={busy}
+              onClick={() => void remove(event)}>{t("Remove", "删除")}</button>}
+          </li>
+        );
+      })}
     </ol>
     {error && <p className="alert critical" role="alert">{error}</p>}
   </Card>;
@@ -857,7 +1555,10 @@ function ObservationResults({
   selectTab: (tab: EvidenceTab) => void;
   onOpenEvent: () => void;
 }) {
+  const [activeSig, setActiveSig] = useState<AppleDiagnosticSignature | null>(null);
   const ios = selection.source === "ios";
+  const scope = `${selection.app}/${selection.source}/${selection.version}`;
+  useEffect(() => { setActiveSig(null); }, [scope]);
   const volume = ios ? t("First-time downloads", "首次下载") : t("Device installs", "设备安装");
   const traffic = ios ? t("Impressions", "展示") : t("Store visitors", "商店访客");
   const conversion = ios ? t("Downloads per impression", "下载／展示") : t("Visitor conversion", "访客转化");
@@ -878,7 +1579,6 @@ function ObservationResults({
   }
   const reviewMatches = data.reviews.filter(review => review.attribution === "version");
   const concurrent = data.reviews.filter(review => review.attribution !== "version");
-  const scope = `${selection.app}/${selection.source}/${selection.version}`;
   const before = data.days.slice(0, horizon);
   const after = data.days.slice(horizon);
   const compare = (days: Day[]) => days.map(day => ({ date: day.date, value: day.count }));
@@ -912,6 +1612,19 @@ function ObservationResults({
         key={scope}
         data={data}
         phased={data.phased_release}
+        selection={selection}
+        horizon={horizon}
+        readOnly={readOnly}
+        onReplaceObservation={onReplaceObservation}
+        refresh={refresh}
+      />
+    )}
+
+    {data.play_rollout && (
+      <PlayRolloutStrip
+        key={`${scope}/play-rollout`}
+        data={data}
+        rollout={data.play_rollout}
         selection={selection}
         horizon={horizon}
         readOnly={readOnly}
@@ -1096,6 +1809,7 @@ function ObservationResults({
                           <th style={{ textAlign: "left" }}>{t("Version", "版本")}</th>
                           <th style={{ textAlign: "left" }}>{t("Signature", "签名")}</th>
                           <th>{t("Weight", "权重")}</th>
+                          <th>{t("Stack", "堆栈")}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1107,6 +1821,18 @@ function ObservationResults({
                               {sig.signature || "—"}
                             </td>
                             <td>{sig.weight != null ? `${round(sig.weight, 1)}%` : "—"}</td>
+                            <td style={{ whiteSpace: "nowrap" }}>
+                              {sig.id ? (
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  style={{ padding: "3px 9px", fontSize: 12 }}
+                                  onClick={() => setActiveSig(sig)}
+                                >
+                                  {t("View stack", "查看堆栈")}
+                                </button>
+                              ) : "—"}
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -1252,5 +1978,11 @@ function ObservationResults({
         </div>
       )}
     </section>
+
+    <DiagnosticLogsDrawer
+      app={selection.app}
+      signature={activeSig}
+      onClose={() => setActiveSig(null)}
+    />
   </>;
 }

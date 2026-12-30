@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
-from datetime import date
+from collections.abc import Iterable
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from urllib.parse import unquote
 
@@ -490,6 +492,83 @@ def parse_analytics_raw(read_rows) -> dict:
         chan[name] = chan.get(name, 0) + num(row, "Installs")
     out["install_channels"] = [{"name": k, "value": v}
                                for k, v in sorted(chan.items(), key=lambda kv: -kv[1])]
+
+    # ⑬ 展示与互动明细（Campaign / Custom Product Page / PPO / In-App Event）—— 近 90 天 Top 20
+    disc_detail_rows: list[tuple[str, dict]] = []
+    max_disc_day: str | None = None
+    for row in read_rows("App_Store_Discovery_and_Engagement_Detailed"):
+        day = (row.get("Date") or "").strip()
+        if not day or day == "Date":
+            continue
+        disc_detail_rows.append((day, row))
+        if max_disc_day is None or day > max_disc_day:
+            max_disc_day = day
+
+    cutoff_disc_day: str | None = None
+    if max_disc_day:
+        try:
+            cutoff_disc_day = (date.fromisoformat(max_disc_day[:10]) - timedelta(days=89)).isoformat()
+        except ValueError:
+            cutoff_disc_day = None
+
+    campaigns: dict[tuple[str, str], dict] = {}
+    for day, row in disc_detail_rows:
+        if cutoff_disc_day and day[:10] < cutoff_disc_day:
+            continue
+        campaign = (row.get("Campaign") or "").strip()
+        page_title = (row.get("Page Title") or "").strip()
+        page_type = (row.get("Page Type") or "").strip()
+        if campaign.casefold() == "unavailable":
+            campaign = ""
+        if page_title.casefold() == "unavailable":
+            page_title = ""
+        if page_type.casefold() == "unavailable":
+            page_type = ""
+        name = campaign or page_title or page_type
+        if not name:
+            continue
+        key = (name, page_type)
+        entry = campaigns.setdefault(
+            key,
+            {"name": name, "page_type": page_type, "impressions": 0, "page_views": 0, "taps": 0},
+        )
+        cnt = num(row, "Counts")
+        ev = (row.get("Event") or "").strip().casefold()
+        if ev == "impression":
+            entry["impressions"] += cnt
+        elif ev == "page view":
+            entry["page_views"] += cnt
+        elif ev == "tap":
+            entry["taps"] += cnt
+    out["discovery_campaigns"] = sorted(
+        campaigns.values(),
+        key=lambda item: (-item["impressions"], -item["page_views"], -item["taps"], item["name"]),
+    )[:20]
+
+    # ⑭ 预订报告（App Store Pre-Order Standard）
+    preorders: dict[str, dict] = {}
+    for row in read_rows("App_Store_Pre-Order_Standard"):
+        day = (row.get("Date") or "").strip()
+        if not day or day == "Date":
+            continue
+        entry = preorders.setdefault(day, {"ordered": 0, "canceled": 0, "fulfilled": 0})
+        ev = (row.get("Event") or row.get("Action") or "").strip().casefold()
+        if ev:
+            cnt = num(row, "Counts") if "Counts" in row else num(row, "Count")
+            if "cancel" in ev:
+                entry["canceled"] += cnt
+            elif "fulfill" in ev:
+                entry["fulfilled"] += cnt
+            elif "order" in ev:
+                entry["ordered"] += cnt
+        else:
+            entry["ordered"] += (
+                num(row, "Ordered") or num(row, "Pre-Ordered") or num(row, "Orders")
+            )
+            entry["canceled"] += num(row, "Canceled") or num(row, "Cancelled")
+            entry["fulfilled"] += num(row, "Fulfilled")
+    out["preorder_daily"] = [{"date": d, **v} for d, v in sorted(preorders.items())]
+
     return out
 
 
@@ -738,3 +817,294 @@ def parse_perf_power_metrics(payload: dict) -> list[dict]:
                             "device": device,
                         })
     return metrics_out
+
+
+# ── Subscriber Cohorts / Offer Codes / ASO Helpers ─────────────────────
+
+
+def _parse_event_date(raw: str | None) -> date | None:
+    text = (raw or "").strip()
+    if not text or text == "Event Date":
+        return None
+    if len(text) >= 10 and text[4] == "-" and text[7] == "-":
+        try:
+            return date.fromisoformat(text[:10])
+        except ValueError:
+            pass
+    for fmt in ("%m/%d/%Y", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(text[:10], fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _parse_decimal_opt(raw: str | None) -> Decimal | None:
+    text = (raw or "").replace(",", "").strip()
+    if not text:
+        return None
+    try:
+        val = Decimal(text)
+    except InvalidOperation:
+        return None
+    return val if val.is_finite() else None
+
+
+def _add_months(ym: tuple[int, int], offset: int) -> tuple[int, int]:
+    total = ym[0] * 12 + (ym[1] - 1) + offset
+    return (total // 12, total % 12 + 1)
+
+
+def parse_subscriber_cohorts(
+    tsv_texts: Iterable[str],
+    *,
+    as_of: date | None = None,
+) -> dict[str, dict]:
+    """解析 Apple SUBSCRIBER DETAILED TSV（version=1_3）为按月留存与试用转化队列。
+
+    隐私保证：Subscriber ID 仅在内存聚合期经 SHA-256 哈希，原始 ID 与哈希值均绝不落盘或输出。
+    """
+    # app_id -> sub_hash -> {"earliest": date, "had_trial": bool, "paid_months": set[(y, m)]}
+    by_app: dict[str, dict[str, dict]] = {}
+    global_max_ym: tuple[int, int] | None = None
+
+    for tsv_text in tsv_texts:
+        if not tsv_text:
+            continue
+        for row in csv.DictReader(io.StringIO(tsv_text.lstrip("\ufeff")), delimiter="\t"):
+            app_id = (row.get("App Apple ID") or row.get("Apple Identifier") or "").strip()
+            if not app_id or app_id == "App Apple ID":
+                continue
+            ev_date = _parse_event_date(row.get("Event Date"))
+            if ev_date is None:
+                continue
+            raw_sub_id = (row.get("Subscriber ID") or "").strip()
+            if not raw_sub_id:
+                continue
+
+            sub_hash = hashlib.sha256(raw_sub_id.encode("utf-8")).hexdigest()
+            ev_ym = (ev_date.year, ev_date.month)
+            if global_max_ym is None or ev_ym > global_max_ym:
+                global_max_ym = ev_ym
+
+            sub = by_app.setdefault(app_id, {}).get(sub_hash)
+            if sub is None:
+                sub = {"earliest": ev_date, "had_trial": False, "paid_months": set()}
+                by_app[app_id][sub_hash] = sub
+            elif ev_date < sub["earliest"]:
+                sub["earliest"] = ev_date
+
+            refund_val = (row.get("Refund") or "").strip().casefold()
+            is_refund = refund_val in ("yes", "true", "1")
+            qty_raw = row.get("Units") if (row.get("Units") or "").strip() else row.get("Quantity")
+            qty_dec = _parse_decimal_opt(qty_raw)
+            if qty_dec is not None and qty_dec < 0:
+                is_refund = True
+
+            if is_refund:
+                continue
+
+            price_val = _parse_decimal_opt(row.get("Customer Price"))
+            proceeds_val = _parse_decimal_opt(row.get("Developer Proceeds"))
+            intro_type = (row.get("Introductory Price Type") or "").strip()
+
+            is_paid = (
+                (proceeds_val is not None and proceeds_val > 0)
+                or (price_val is not None and price_val > 0)
+            )
+            if is_paid:
+                sub["paid_months"].add(ev_ym)
+
+            is_trial = (
+                "free trial" in intro_type.casefold()
+                or (not is_paid and price_val is not None and price_val == 0)
+            )
+            if is_trial:
+                sub["had_trial"] = True
+
+    if not by_app:
+        return {}
+
+    max_ym = (as_of.year, as_of.month) if as_of is not None else global_max_ym
+    assert max_ym is not None
+
+    out: dict[str, dict] = {}
+    for app_id, subs_map in by_app.items():
+        cohorts_grouped: dict[tuple[int, int], list[dict]] = {}
+        total_paid = 0
+        for sub in subs_map.values():
+            if sub["paid_months"]:
+                total_paid += 1
+            earliest: date = sub["earliest"]
+            cohorts_grouped.setdefault((earliest.year, earliest.month), []).append(sub)
+
+        cohort_rows: list[dict] = []
+        for cohort_ym in sorted(cohorts_grouped)[-18:]:
+            cohort_subs = cohorts_grouped[cohort_ym]
+            if not cohort_subs:
+                continue
+            paid_subs = [s for s in cohort_subs if s["paid_months"]]
+            paid_count = len(paid_subs)
+            trial_starts = sum(1 for s in cohort_subs if s["had_trial"])
+            trial_converted = sum(1 for s in cohort_subs if s["had_trial"] and s["paid_months"])
+            conversion_pct = (
+                round(trial_converted / trial_starts * 100, 1) if trial_starts > 0 else None
+            )
+
+            retention: list[float] = []
+            if paid_count > 0:
+                for offset in range(13):
+                    target_ym = _add_months(cohort_ym, offset)
+                    if target_ym > max_ym:
+                        break
+                    if offset == 0:
+                        retention.append(100.0)
+                    else:
+                        retained = sum(1 for s in paid_subs if target_ym in s["paid_months"])
+                        retention.append(round(retained / paid_count * 100, 1))
+
+            cohort_rows.append({
+                "cohort_month": f"{cohort_ym[0]:04d}-{cohort_ym[1]:02d}",
+                "subscribers": len(cohort_subs),
+                "paid_subscribers": paid_count,
+                "trial_starts": trial_starts,
+                "trial_converted": trial_converted,
+                "conversion_pct": conversion_pct,
+                "retention": retention,
+            })
+
+        out[app_id] = {
+            "cohorts": cohort_rows,
+            "total_subscribers": len(subs_map),
+            "paid_subscribers": total_paid,
+        }
+    return out
+
+
+def parse_offer_code_tsv(tsv_text: str) -> dict[str, list[dict]]:
+    """解析 Apple SUBSCRIPTION_OFFER_CODE_REDEMPTION SUMMARY TSV（version=1_3）。"""
+    if not tsv_text:
+        return {}
+    # app_id -> (code, offer_name, subscription) -> {"redemptions": int, "by_country": dict[str, int]}
+    grouped: dict[str, dict[tuple[str, str, str], dict]] = {}
+
+    for row in csv.DictReader(io.StringIO(tsv_text.lstrip("\ufeff")), delimiter="\t"):
+        app_id = (row.get("App Apple ID") or row.get("Apple Identifier") or "").strip()
+        if not app_id or app_id == "App Apple ID":
+            continue
+        code = (row.get("Offer Code") or "").strip()
+        offer_name = (
+            (row.get("Offer Reference Name") or "").strip()
+            or (row.get("Offer Name") or "").strip()
+        )
+        subscription = (row.get("Subscription Name") or "").strip()
+        if not code and not offer_name:
+            continue
+
+        country = (
+            (row.get("Country") or "").strip()
+            or (row.get("Territory") or "").strip()
+            or (row.get("Country Code") or "").strip()
+        )
+        redemptions = 0
+        for col in ("Redemptions", "Active Standard Price Subscriptions", "Quantity", "Units"):
+            if col in row and (row.get(col) or "").strip():
+                redemptions = _safe_int(row, col)
+                break
+
+        key = (code, offer_name, subscription)
+        entry = grouped.setdefault(app_id, {}).setdefault(
+            key, {"redemptions": 0, "by_country": {}}
+        )
+        entry["redemptions"] += redemptions
+        if country:
+            by_c = entry["by_country"]
+            by_c[country] = by_c.get(country, 0) + redemptions
+
+    out: dict[str, list[dict]] = {}
+    for app_id, items_map in grouped.items():
+        rows: list[dict] = []
+        for (code, offer_name, subscription), vals in items_map.items():
+            by_c: dict[str, int] = vals["by_country"]
+            top_country: str | None = None
+            if by_c:
+                top_country = min(by_c.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+            rows.append({
+                "code": code,
+                "offer_name": offer_name,
+                "subscription": subscription,
+                "redemptions": vals["redemptions"],
+                "top_country": top_country,
+            })
+        rows.sort(key=lambda r: (-r["redemptions"], r["code"], r["offer_name"], r["subscription"]))
+        out[app_id] = rows
+    return out
+
+
+def merge_aso_snapshot(
+    existing: dict | None,
+    today_str: str,
+    chart_hits: dict[str, dict[str, int | None]],
+    keyword_hits: dict[str, dict[str, int | None]],
+    *,
+    countries: list[str],
+    keywords_config: list[str],
+    updated_at: str,
+) -> dict:
+    """将当日 ASO 榜单与关键词排名幂等合并到历史序列中（按日期 upsert，每条序列最多保留 365 天）。"""
+    prev = existing if isinstance(existing, dict) else {}
+
+    # 1) 榜单序列（charts: {cc: [{"date", "free_rank", "paid_rank"}]})
+    prev_charts = prev.get("charts") if isinstance(prev.get("charts"), dict) else {}
+    merged_charts: dict[str, list[dict]] = {}
+    all_chart_ccs = list(dict.fromkeys([*prev_charts.keys(), *chart_hits.keys()]))
+    for cc in all_chart_ccs:
+        by_date: dict[str, dict] = {}
+        raw_series = prev_charts.get(cc)
+        if isinstance(raw_series, list):
+            for item in raw_series:
+                if isinstance(item, dict) and item.get("date"):
+                    d = str(item["date"])
+                    by_date[d] = {
+                        "date": d,
+                        "free_rank": item.get("free_rank"),
+                        "paid_rank": item.get("paid_rank"),
+                    }
+        if cc in chart_hits and isinstance(chart_hits[cc], dict):
+            hit = chart_hits[cc]
+            by_date[today_str] = {
+                "date": today_str,
+                "free_rank": hit.get("free_rank"),
+                "paid_rank": hit.get("paid_rank"),
+            }
+        merged_charts[cc] = [by_date[d] for d in sorted(by_date)[-365:]]
+
+    # 2) 关键词序列（keywords: {cc: {kw: [{"date", "rank"}]}})
+    prev_keywords = prev.get("keywords") if isinstance(prev.get("keywords"), dict) else {}
+    merged_keywords: dict[str, dict[str, list[dict]]] = {}
+    all_kw_ccs = list(dict.fromkeys([*prev_keywords.keys(), *keyword_hits.keys()]))
+    for cc in all_kw_ccs:
+        prev_cc_kws = prev_keywords.get(cc) if isinstance(prev_keywords.get(cc), dict) else {}
+        new_cc_kws = keyword_hits.get(cc) if isinstance(keyword_hits.get(cc), dict) else {}
+        all_kws = list(dict.fromkeys([*prev_cc_kws.keys(), *new_cc_kws.keys()]))
+        cc_out: dict[str, list[dict]] = {}
+        for kw in all_kws:
+            by_date = {}
+            raw_series = prev_cc_kws.get(kw)
+            if isinstance(raw_series, list):
+                for item in raw_series:
+                    if isinstance(item, dict) and item.get("date"):
+                        d = str(item["date"])
+                        by_date[d] = {"date": d, "rank": item.get("rank")}
+            if kw in new_cc_kws:
+                by_date[today_str] = {"date": today_str, "rank": new_cc_kws[kw]}
+            cc_out[kw] = [by_date[d] for d in sorted(by_date)[-365:]]
+        merged_keywords[cc] = cc_out
+
+    return {
+        "countries": list(countries),
+        "keywords_config": list(keywords_config),
+        "keywords": merged_keywords,
+        "charts": merged_charts,
+        "_updated_at": updated_at,
+    }

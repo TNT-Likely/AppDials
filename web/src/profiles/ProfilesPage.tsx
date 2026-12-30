@@ -5,19 +5,29 @@ import { useConfirm } from "../components/controls";
 import { DetailSkeleton } from "../components/Loading";
 import { AppsContext } from "../data";
 import { LanguageSwitch, locale, t } from "../i18n";
-import type { BoardApp } from "../types";
+import type { BoardApp, Metrics } from "../types";
 import "./profiles.css";
 
 const labels = {
   downloads: t("iOS downloads", "iOS 首次下载"),
   installs: t("Play installs", "Play 安装"),
   proceeds: t("iOS proceeds · USD", "iOS 收益 · 美元"),
+  play_proceeds: t("Play proceeds (30d USD)", "Play 近 30 天收益 (USD)"),
+  active_subs: t("Active subscribers", "活跃付费订阅"),
   ios_rating: t("App Store rating", "App Store 评分"),
   play_rating: t("Google Play rating", "Google Play 评分"),
   stars: "GitHub Stars",
+  github_views: t("GitHub views (14d)", "GitHub 近 14 天访问"),
 };
 type Metric = keyof typeof labels;
 const keys = Object.keys(labels) as Metric[];
+const OPT_IN_DEFAULT_OFF = new Set<Metric>(["proceeds", "play_proceeds", "active_subs"]);
+const SPARK_COLOR: Partial<Record<Metric, string>> = {
+  downloads: "var(--series-1)",
+  installs: "var(--series-3)",
+  proceeds: "var(--series-2)",
+  play_proceeds: "var(--src-play)",
+};
 type Card = { value: number | null; values?: (number | null)[]; through?: string; days?: number };
 type Release = { date: string; source: string; version: string };
 type Details = { description: string; website: string | null };
@@ -32,7 +42,10 @@ type Editor = {
 
 function formatted(key: Metric, card: Card) {
   if (card.value === null) return "—";
-  if (key === "proceeds") return card.value.toLocaleString(locale, { style: "currency", currency: "USD" });
+  if (key === "proceeds" || key === "play_proceeds") {
+    const sign = card.value < 0 ? "-" : "";
+    return `${sign}$${Math.abs(card.value).toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
   if (key.endsWith("_rating")) return card.value.toFixed(2) + " ★";
   return card.value.toLocaleString(locale);
 }
@@ -49,11 +62,14 @@ function ProfileView({ content }: { content: Content & Details }) {
     <div className="pf-grid">
       {keys.map((key, index) => {
         const card = metrics[key];
+        const color = SPARK_COLOR[key] ?? `var(--series-${(index % 3) + 1})`;
         return card && <div className="pf-stat" key={key}>
           <span>{labels[key]}</span>
           <strong>{formatted(key, card)}</strong>
-          {card.values && <Sparkline values={card.values} color={`var(--series-${index + 1})`} />}
+          {card.values && <Sparkline values={card.values} color={color} />}
           {card.through && <small>{card.days}/30 {t("days through", "天有数据 · 截至")} {card.through}</small>}
+          {!card.through && card.value !== null && key === "github_views" && <small>{t("14d total", "近 14 天合计")}</small>}
+          {!card.through && card.value !== null && key === "active_subs" && <small>{t("Latest paid snapshot", "最新在订快照")}</small>}
           {card.value === null && <small>{t("Awaiting data", "等待数据")}</small>}
         </div>;
       })}
@@ -92,7 +108,14 @@ export function PublicProfile({ slug }: { slug: string }) {
 
 async function demoEditor(app: BoardApp): Promise<Editor> {
   const { demoDaily, demoReleases } = await import("../demo/sample");
-  const rows: Record<string, number | string | boolean | null>[] = await demoDaily(app.key);
+  const encoded = encodeURIComponent(app.key);
+  const [rows, releaseRows, revenueBoard, playRevenueBoard, communityBoard] = await Promise.all([
+    demoDaily(app.key) as Promise<Record<string, number | string | boolean | null>[]>,
+    demoReleases(app.key),
+    get<Partial<Metrics>>(`/api/boards/revenue?app=${encoded}`).catch(() => null),
+    get<Partial<Metrics>>(`/api/boards/play-revenue?app=${encoded}`).catch(() => null),
+    get<Partial<Metrics>>(`/api/boards/community?app=${encoded}`).catch(() => null),
+  ]);
   function daily(field: string): Card {
     let last = rows.length - 1;
     while (last >= 0 && typeof rows[last][field] !== "number") last--;
@@ -102,16 +125,60 @@ async function demoEditor(app: BoardApp): Promise<Editor> {
       return typeof value === "number" ? value : null;
     });
     const known = values.filter(n => n !== null);
-    return { values, value: known.reduce((sum, n) => sum + n, 0), days: known.length, through: String(rows[last].date) };
+    return { values, value: Math.round(known.reduce((sum, n) => sum + n, 0) * 100) / 100, days: known.length, through: String(rows[last].date) };
   }
-  const metrics = {
-    downloads: daily("ios_downloads"), installs: daily("play_installs"), proceeds: daily("ios_proceeds_usd"),
+  function playProceedsCard(): Card {
+    const known = new Map<string, number>();
+    for (const row of playRevenueBoard?.play_commerce?.daily ?? []) {
+      const raw = row.proceeds_by_currency && "USD" in row.proceeds_by_currency
+        ? row.proceeds_by_currency.USD
+        : row.proceeds_usd;
+      if (row.date && typeof raw === "number" && Number.isFinite(raw)) known.set(row.date, raw);
+    }
+    if (!known.size) return { value: null };
+    const end = [...known.keys()].sort().at(-1)!;
+    const endMs = Date.parse(end);
+    const values = Array.from({ length: 30 }, (_, i) => {
+      const day = new Date(endMs - (29 - i) * 86_400_000).toISOString().slice(0, 10);
+      return known.get(day) ?? null;
+    });
+    const observed = values.filter((n): n is number => n !== null);
+    return {
+      values,
+      value: Math.round(observed.reduce((sum, n) => sum + n, 0) * 100) / 100,
+      days: observed.length,
+      through: end,
+    };
+  }
+  function latestInt<T extends { date?: string }>(items: T[] | undefined, pick: (item: T) => number | undefined): number | null {
+    let latestDay = "";
+    let latestVal: number | null = null;
+    for (const item of items ?? []) {
+      const val = pick(item);
+      if (item.date && typeof val === "number" && Number.isFinite(val) && (!latestDay || item.date >= latestDay)) {
+        latestDay = item.date;
+        latestVal = Math.trunc(val);
+      }
+    }
+    return latestVal;
+  }
+  const iosSubs = latestInt(revenueBoard?.apple_subscriptions?.daily, row => row.active_paid);
+  const playSubs = latestInt(playRevenueBoard?.play_commerce?.subscriptions_daily, row => row.active);
+  const activeSubsValue = iosSubs === null && playSubs === null ? null : (iosSubs ?? 0) + (playSubs ?? 0);
+  const githubViews = communityBoard?.github_traffic?.views_14d;
+  const metrics: Partial<Record<Metric, Card>> = {
+    downloads: daily("ios_downloads"),
+    installs: daily("play_installs"),
+    proceeds: daily("ios_proceeds_usd"),
+    play_proceeds: playProceedsCard(),
+    active_subs: { value: activeSubsValue },
     ios_rating: { value: app.summary?.ios_rating ?? null },
     play_rating: { value: app.summary?.play_rating ?? null },
     stars: { value: app.summary?.stars ?? null },
+    github_views: { value: typeof githubViews === "number" && Number.isFinite(githubViews) ? Math.trunc(githubViews) : null },
   };
   return { revision: "", publication: null, base: "", preview: {
-    name: app.name, metrics, releases: (await demoReleases(app.key)).slice(0, 6),
+    name: app.name, metrics, releases: releaseRows.slice(0, 6),
   } };
 }
 
@@ -173,7 +240,7 @@ function ProfileEditor({ appKey, demo }: { appKey: string; demo: boolean }) {
       setEditor(data);
       const saved = data.publication;
       setDraft({ description: saved?.description ?? "", website: saved?.website ?? "", releases: saved?.releases ?? demo,
-        metrics: saved?.metrics ?? (demo ? keys.filter(k => k !== "proceeds" && data.preview.metrics[k]?.value != null) : []) });
+        metrics: saved?.metrics ?? (demo ? keys.filter(k => !OPT_IN_DEFAULT_OFF.has(k) && data.preview.metrics[k]?.value != null) : []) });
       setError("");
     }).catch(() => {
       if (active) setError(t("Could not load profile.", "加载主页失败。"));

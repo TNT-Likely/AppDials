@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { AreaChart } from "../components/charts";
+import { AreaChart, BarsH, regionLabel } from "../components/charts";
 import { Card, DataTable, InfoTip, KpiRow, PageTabs } from "../components/ui";
 import { fmt, useMetrics } from "../data";
-import { displayText, locale, t } from "../i18n";
+import { displayText, isEnglish, locale, t } from "../i18n";
 import type { PlayCommerceDay } from "../types";
 
 type PlayRevenueTab = "daily" | "earnings" | "subscriptions";
@@ -10,6 +10,21 @@ type PlayRevenueTab = "daily" | "earnings" | "subscriptions";
 const ZERO_DECIMAL_CURRENCIES = new Set(["JPY", "KRW", "VND", "IDR", "TWD"]);
 const decimalFmt = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const integerFmt = new Intl.NumberFormat(locale, { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+const territoryNames = new Intl.DisplayNames([locale], { type: "region" });
+
+function formatCountryLabel(raw: string): string {
+  const code = raw.trim().toUpperCase();
+  if (/^[A-Z]{2}$/.test(code)) {
+    try {
+      return territoryNames.of(code) ?? code;
+    } catch {
+      return code;
+    }
+  }
+  const localized = regionLabel(raw);
+  if (isEnglish && /[\u3400-\u9fff]/.test(localized)) return raw;
+  return localized || t("Unknown", "未知");
+}
 
 function formatAmount(amount: number, currency?: string): string {
   if (currency && ZERO_DECIMAL_CURRENCIES.has(currency.toUpperCase()) && Number.isInteger(amount)) {
@@ -63,16 +78,26 @@ export default function PlayRevenue() {
   const c = d.play_commerce;
   const daily = c?.daily ?? [];
   const products = c?.products ?? [];
+  const buyersDaily = c?.buyers_daily ?? [];
   const earnings = c?.earnings_monthly ?? [];
+  const reconciliation = d.play_reconciliation ?? [];
   const subs = c?.subscriptions_daily ?? [];
+  const subsByCountry = c?.subscriptions_by_country ?? [];
 
-  const hasAnyData = daily.length > 0 || products.length > 0 || earnings.length > 0 || subs.length > 0;
+  const hasAnyData =
+    daily.length > 0 ||
+    products.length > 0 ||
+    buyersDaily.length > 0 ||
+    earnings.length > 0 ||
+    reconciliation.length > 0 ||
+    subs.length > 0 ||
+    subsByCountry.length > 0;
   const defaultTab: PlayRevenueTab =
-    daily.length > 0 || products.length > 0
+    daily.length > 0 || products.length > 0 || buyersDaily.length > 0
       ? "daily"
-      : earnings.length > 0
+      : earnings.length > 0 || reconciliation.length > 0
         ? "earnings"
-        : subs.length > 0
+        : subs.length > 0 || subsByCountry.length > 0
           ? "subscriptions"
           : "daily";
   const [selectedTab, setSelectedTab] = useState<PlayRevenueTab | null>(null);
@@ -164,12 +189,12 @@ export default function PlayRevenue() {
               {
                 key: "earnings",
                 label: t("Monthly earnings", "月度结算"),
-                badge: earnings.length > 0 ? earnings.length : undefined,
+                badge: earnings.length > 0 ? earnings.length : reconciliation.length > 0 ? reconciliation.length : undefined,
               },
               {
                 key: "subscriptions",
                 label: t("Subscriptions", "订阅趋势"),
-                badge: subs.length > 0 ? subs.length : undefined,
+                badge: subs.length > 0 ? subs.length : subsByCountry.length > 0 ? subsByCountry.length : undefined,
               },
             ]}
           />
@@ -241,7 +266,7 @@ export default function PlayRevenue() {
 
           {tab === "daily" && (
             <>
-              {daily.length === 0 && products.length === 0 ? (
+              {daily.length === 0 && products.length === 0 && buyersDaily.length === 0 ? (
                 <Card title={t("Daily sales & SKUs", "每日销售与商品")} source="play">
                   <p className="empty">
                     {t(
@@ -358,6 +383,81 @@ export default function PlayRevenue() {
                     </div>
                   )}
 
+                  {buyersDaily.length > 0 && (() => {
+                    const latestBuyers = buyersDaily.at(-1)!;
+                    return (
+                      <Card
+                        title={t("7-day buyers funnel (first-time vs. repeat)", "7 日买家趋势（首购 vs 复购）")}
+                        source="play"
+                        hint={t(
+                          `Latest ${latestBuyers.date}: ${fmt(latestBuyers.buyers)} buyers (${fmt(latestBuyers.first_time)} first-time · ${fmt(latestBuyers.repeat)} repeat).`,
+                          `最新 ${latestBuyers.date}：总买家 ${fmt(latestBuyers.buyers)} 人（首购 ${fmt(latestBuyers.first_time)} · 复购 ${fmt(latestBuyers.repeat)}）。`,
+                        )}
+                        info={t(
+                          "Rolling 7-day unique buyers split into first-time and repeat buyers from Google Play buyers_7d reports.",
+                          "来自 Google Play buyers_7d 报表的 7 日滚动独立买家趋势，拆分为首购买家与复购买家。",
+                        )}
+                      >
+                        <div className="legend">
+                          <span className="item">
+                            <span className="swatch" style={{ background: "var(--src-play)" }} />
+                            {t("First-time buyers", "首购买家")}
+                          </span>
+                          <span className="item">
+                            <span className="swatch" style={{ background: "var(--series-1)" }} />
+                            {t("Repeat buyers", "复购买家")}
+                          </span>
+                        </div>
+                        <AreaChart
+                          label={t("First-time buyers", "首购买家")}
+                          points={buyersDaily.map((row) => ({
+                            x: row.date.slice(5),
+                            y: row.first_time,
+                            label: row.date,
+                          }))}
+                          color="var(--src-play)"
+                          height={225}
+                          overlay={{
+                            label: t("Repeat buyers", "复购买家"),
+                            color: "var(--series-1)",
+                            points: buyersDaily.map((row) => ({
+                              x: row.date.slice(5),
+                              y: row.repeat,
+                              label: row.date,
+                            })),
+                          }}
+                        />
+                        <DataTable
+                          open={daily.length === 0 && products.length === 0}
+                          columns={[
+                            t("Date", "日期"),
+                            t("Buyers", "总买家"),
+                            t("First-time", "首购"),
+                            t("Repeat", "复购"),
+                          ]}
+                          rows={buyersDaily
+                            .slice()
+                            .reverse()
+                            .slice(0, 120)
+                            .map((row) => [
+                              row.date,
+                              fmt(row.buyers),
+                              fmt(row.first_time),
+                              fmt(row.repeat),
+                            ])}
+                        />
+                        {buyersDaily.length > 120 && (
+                          <p className="foot-note">
+                            {t(
+                              `Showing the latest 120 of ${fmt(buyersDaily.length)} days.`,
+                              `仅展示最近 120 天，共 ${fmt(buyersDaily.length)} 天记录。`,
+                            )}
+                          </p>
+                        )}
+                      </Card>
+                    );
+                  })()}
+
                   {products.length > 0 && (
                     <Card
                       title={t("Products & SKUs", "商品与内购表现")}
@@ -465,137 +565,244 @@ export default function PlayRevenue() {
           )}
 
           {tab === "earnings" && (
-            <Card
-              title={t("Monthly earnings", "月度结算")}
-              source="play"
-              info={t(
-                "Settled payouts from Google Play earnings/ reports, sorted newest month first. Amounts are kept strictly per currency and never summed across different currencies.",
-                "来自 Google Play earnings/ 报告的月度结算金额，按最新月份倒序排列。各币种独立展示，绝不跨币种相加。",
-              )}
-            >
-              {sortedEarnings.length > 0 ? (
-                <>
-                  <p className="hint">
-                    {t("Cumulative by currency", "按币种累计")} ·{" "}
-                    <b>{formatCurrencySummary(earningsTotals)}</b>
-                  </p>
-                  <DataTable
-                    open
-                    columns={[t("Month", "月份"), t("Currency", "币种"), t("Amount", "结算金额")]}
-                    rows={sortedEarnings.map((row) => [
-                      row.month,
-                      row.currency,
-                      formatAmount(row.amount, row.currency),
-                    ])}
-                  />
-                </>
-              ) : (
-                <p className="empty">
-                  {t(
-                    "No monthly earnings/ settlement reports recorded yet.",
-                    "暂未入库月度 earnings/ 结算报表。",
+            <>
+              {reconciliation.length > 0 && (
+                <Card
+                  title={t("Monthly reconciliation & implied fee", "月度预估 vs 结算对账")}
+                  source="play"
+                  info={t(
+                    "Compares monthly estimated sales and merchant proceeds from sales/ reports against official settled earnings/ payouts strictly per (month, currency). Zero currency conversion is performed.",
+                    "严格按「月份 + 币种」逐行对比 sales/ 估算销售额、估算收益与 earnings/ 官方结算金额，并计算隐含抽成比例与差额，绝不做跨币种汇率换算。",
                   )}
-                </p>
+                >
+                  <div className="scroll-x">
+                    <table className="data">
+                      <thead>
+                        <tr>
+                          <th>{t("Month", "月份")}</th>
+                          <th>{t("Currency", "币种")}</th>
+                          <th>{t("Est. Sales", "估算销售额")}</th>
+                          <th>{t("Est. Proceeds", "估算收益")}</th>
+                          <th>{t("Refunds", "退款笔数")}</th>
+                          <th>{t("Implied Fee %", "隐含抽成")}</th>
+                          <th>{t("Official Settled", "官方结算")}</th>
+                          <th>{t("Variance", "差额")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {reconciliation.map((row) => {
+                          const varianceColor =
+                            row.variance == null || Math.abs(row.variance) < 0.005
+                              ? "var(--ink-3)"
+                              : row.variance > 0
+                                ? "var(--good-text)"
+                                : "var(--warning)";
+                          return (
+                            <tr key={`${row.month}-${row.currency}`}>
+                              <td style={{ whiteSpace: "nowrap" }}>{row.month}</td>
+                              <td style={{ whiteSpace: "nowrap" }}>
+                                <span className="src-chip play">{row.currency}</span>
+                              </td>
+                              <td>{row.est_sales != null ? formatAmount(row.est_sales, row.currency) : "—"}</td>
+                              <td>{row.est_proceeds != null ? formatAmount(row.est_proceeds, row.currency) : "—"}</td>
+                              <td>{row.est_refunds != null ? fmt(row.est_refunds) : "—"}</td>
+                              <td>{row.implied_fee_pct != null ? `${row.implied_fee_pct.toFixed(1)}%` : "—"}</td>
+                              <td>
+                                {row.settled_proceeds != null
+                                  ? formatAmount(row.settled_proceeds, row.currency)
+                                  : "—"}
+                              </td>
+                              <td style={{ color: varianceColor, fontWeight: row.variance ? 600 : undefined }}>
+                                {row.variance != null
+                                  ? `${row.variance > 0 ? "+" : ""}${formatAmount(row.variance, row.currency)}`
+                                  : "—"}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </Card>
               )}
-            </Card>
+
+              <Card
+                title={t("Monthly earnings", "月度结算")}
+                source="play"
+                info={t(
+                  "Settled payouts from Google Play earnings/ reports, sorted newest month first. Amounts are kept strictly per currency and never summed across different currencies.",
+                  "来自 Google Play earnings/ 报告的月度结算金额，按最新月份倒序排列。各币种独立展示，绝不跨币种相加。",
+                )}
+              >
+                {sortedEarnings.length > 0 ? (
+                  <>
+                    <p className="hint">
+                      {t("Cumulative by currency", "按币种累计")} ·{" "}
+                      <b>{formatCurrencySummary(earningsTotals)}</b>
+                    </p>
+                    <DataTable
+                      open
+                      columns={[t("Month", "月份"), t("Currency", "币种"), t("Amount", "结算金额")]}
+                      rows={sortedEarnings.map((row) => [
+                        row.month,
+                        row.currency,
+                        formatAmount(row.amount, row.currency),
+                      ])}
+                    />
+                  </>
+                ) : (
+                  <p className="empty">
+                    {t(
+                      "No monthly earnings/ settlement reports recorded yet.",
+                      "暂未入库月度 earnings/ 结算报表。",
+                    )}
+                  </p>
+                )}
+              </Card>
+            </>
           )}
 
           {tab === "subscriptions" && (
             <>
-              {subs.length > 0 ? (
+              {subs.length > 0 || subsByCountry.length > 0 ? (
                 <>
-                  <div className="w-grid">
-                    <Card
-                      className="span-6"
-                      title={t("Active subscriptions", "有效订阅趋势")}
-                      source="play"
-                      info={t(
-                        "Daily count of active paid subscriptions from stats/subscriptions/ overview reports.",
-                        "来自 stats/subscriptions/ 概览报表的每日有效订阅数。",
-                      )}
-                    >
-                      <AreaChart
-                        points={subs.map((row) => ({
-                          x: row.date.slice(5),
-                          y: row.active,
-                          label: row.date,
-                        }))}
-                        color="var(--src-play)"
-                        height={225}
-                        zeroBased={false}
-                      />
-                    </Card>
-
-                    <Card
-                      className="span-6"
-                      title={t("New vs. cancelled subscriptions", "新增与取消订阅")}
-                      source="play"
-                      info={t(
-                        "Daily new subscriptions compared against cancellations.",
-                        "每日新增订阅与取消订阅对比。",
-                      )}
-                    >
-                      <div className="legend">
-                        <span className="item">
-                          <span className="swatch" style={{ background: "var(--series-1)" }} />
-                          {t("New", "新增")}
-                        </span>
-                        <span className="item">
-                          <span className="swatch" style={{ background: "var(--critical)" }} />
-                          {t("Cancelled", "取消")}
-                        </span>
-                      </div>
-                      <AreaChart
-                        label={t("New", "新增")}
-                        points={subs.map((row) => ({
-                          x: row.date.slice(5),
-                          y: row.new,
-                          label: row.date,
-                        }))}
-                        color="var(--series-1)"
-                        height={225}
-                        overlay={{
-                          label: t("Cancelled", "取消"),
-                          color: "var(--critical)",
-                          points: subs.map((row) => ({
+                  {subs.length > 0 && (
+                    <div className="w-grid">
+                      <Card
+                        className="span-6"
+                        title={t("Active subscriptions", "有效订阅趋势")}
+                        source="play"
+                        info={t(
+                          "Daily count of active paid subscriptions from stats/subscriptions/ overview reports.",
+                          "来自 stats/subscriptions/ 概览报表的每日有效订阅数。",
+                        )}
+                      >
+                        <AreaChart
+                          points={subs.map((row) => ({
                             x: row.date.slice(5),
-                            y: row.cancelled,
+                            y: row.active,
                             label: row.date,
-                          })),
-                        }}
+                          }))}
+                          color="var(--src-play)"
+                          height={225}
+                          zeroBased={false}
+                        />
+                      </Card>
+
+                      <Card
+                        className="span-6"
+                        title={t("New vs. cancelled subscriptions", "新增与取消订阅")}
+                        source="play"
+                        info={t(
+                          "Daily new subscriptions compared against cancellations.",
+                          "每日新增订阅与取消订阅对比。",
+                        )}
+                      >
+                        <div className="legend">
+                          <span className="item">
+                            <span className="swatch" style={{ background: "var(--series-1)" }} />
+                            {t("New", "新增")}
+                          </span>
+                          <span className="item">
+                            <span className="swatch" style={{ background: "var(--critical)" }} />
+                            {t("Cancelled", "取消")}
+                          </span>
+                        </div>
+                        <AreaChart
+                          label={t("New", "新增")}
+                          points={subs.map((row) => ({
+                            x: row.date.slice(5),
+                            y: row.new,
+                            label: row.date,
+                          }))}
+                          color="var(--series-1)"
+                          height={225}
+                          overlay={{
+                            label: t("Cancelled", "取消"),
+                            color: "var(--critical)",
+                            points: subs.map((row) => ({
+                              x: row.date.slice(5),
+                              y: row.cancelled,
+                              label: row.date,
+                            })),
+                          }}
+                        />
+                      </Card>
+                    </div>
+                  )}
+
+                  {subsByCountry.length > 0 && (
+                    <Card
+                      title={t("Subscriptions by country", "分国家活跃订阅")}
+                      source="play"
+                      info={t(
+                        "Active subscriptions show the latest snapshot per country; new and cancelled counts are summed over the last 30 days.",
+                        "活跃订阅为各国家/地区最新快照存量；新增与取消订阅为近 30 天累计。",
+                      )}
+                    >
+                      <div className="w-grid" style={{ marginBottom: 0 }}>
+                        <div className="span-5">
+                          <h4 className="sub">{t("Active subscriptions (top 10)", "活跃订阅 Top 10")}</h4>
+                          <BarsH
+                            items={subsByCountry.slice(0, 10).map((row) => ({
+                              name: formatCountryLabel(row.country),
+                              value: row.active,
+                            }))}
+                            color="var(--src-play)"
+                          />
+                        </div>
+                        <div className="span-7">
+                          <DataTable
+                            open
+                            columns={[
+                              t("Country", "国家 / 地区"),
+                              t("Active", "活跃订阅"),
+                              t("New (30d)", "新增（30 日）"),
+                              t("Cancelled (30d)", "取消（30 日）"),
+                            ]}
+                            rows={subsByCountry.map((row) => [
+                              formatCountryLabel(row.country),
+                              fmt(row.active),
+                              fmt(row.new),
+                              fmt(row.cancelled),
+                            ])}
+                          />
+                        </div>
+                      </div>
+                    </Card>
+                  )}
+
+                  {subs.length > 0 && (
+                    <Card
+                      title={t("Daily subscription log", "每日订阅记录")}
+                      source="play"
+                    >
+                      <DataTable
+                        open={subs.length <= 31}
+                        columns={[
+                          t("Date", "日期"),
+                          t("Active", "有效订阅"),
+                          t("New", "新增"),
+                          t("Cancelled", "取消"),
+                          t("Net", "净变动"),
+                        ]}
+                        rows={subs
+                          .slice()
+                          .reverse()
+                          .slice(0, 120)
+                          .map((row) => {
+                            const net = row.new - row.cancelled;
+                            return [
+                              row.date,
+                              fmt(row.active),
+                              fmt(row.new),
+                              fmt(row.cancelled),
+                              `${net > 0 ? "+" : ""}${fmt(net)}`,
+                            ];
+                          })}
                       />
                     </Card>
-                  </div>
-
-                  <Card
-                    title={t("Daily subscription log", "每日订阅记录")}
-                    source="play"
-                  >
-                    <DataTable
-                      open={subs.length <= 31}
-                      columns={[
-                        t("Date", "日期"),
-                        t("Active", "有效订阅"),
-                        t("New", "新增"),
-                        t("Cancelled", "取消"),
-                        t("Net", "净变动"),
-                      ]}
-                      rows={subs
-                        .slice()
-                        .reverse()
-                        .slice(0, 120)
-                        .map((row) => {
-                          const net = row.new - row.cancelled;
-                          return [
-                            row.date,
-                            fmt(row.active),
-                            fmt(row.new),
-                            fmt(row.cancelled),
-                            `${net > 0 ? "+" : ""}${fmt(net)}`,
-                          ];
-                        })}
-                    />
-                  </Card>
+                  )}
                 </>
               ) : (
                 <Card title={t("Subscriptions", "订阅趋势")} source="play">

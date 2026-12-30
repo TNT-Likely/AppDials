@@ -38,20 +38,20 @@ export const chapters = [
   {
     id: "new", title: t(`New in ${__APP_VERSION__}`, `${__APP_VERSION__} 新功能`),
     content: <>
-      <h2>{t("100% live metrics — no more frozen baselines", "100% 实测数据，全面告别静态基线")}</h2>
-      <p>{t("Legacy static baseline snapshots, unmaintainable MAU guesses and frozen peer benchmarks are retired and auto-cleaned on startup. Engagement now shows live Apple WAU/MAU, same-month DAU/MAU stickiness, 90-day active devices by territory, live daily/version crashes, real Cohort D1–D28 retention curves, install success rates, and web preview engagement.",
-        "彻底清理历史静态基线、不可更新的月活推算与同类对比，启动自动清除残留脏数据。活跃留存全面接入 Apple 实测 WAU/MAU、严格同月口径 DAU/MAU 粘性、近 90 天分地区活跃设备、每日/分版本崩溃、Cohort 加权留存曲线、安装成功率和网页预览互动。")}</p>
+      <h2>{t("Cross-app commercial cockpit & subscriber renewal cohorts", "跨应用经营驾驶舱与订阅续费留存矩阵")}</h2>
+      <p>{t("All apps, scheduled reports, daily briefs, public profiles/SVG badges and recap cards now unify 30-day USD proceeds, active paid subscribers, trial pools, live WAU/MAU and 14-day GitHub traffic. App Store Revenue adds privacy-preserving M0–M12 subscriber renewal cohort matrices, Offer Code redemptions, and honest per-currency monthly fee reconciliation for both App Store and Google Play.",
+        "「全部应用」、周报月报、每日简报、公开主页/动态 SVG 徽章与成绩单全面打通近 30 天双端收益、活跃付费订阅、试用池、实测 WAU/MAU 与 GitHub 流量。收入看板新增匿名订户 M0–M12 续费留存矩阵、优惠码统计，以及 Apple 与 Play 严格按原币种的月度预估与结算抽成对账。")}</p>
       <p><a href={t("./images/overview.png", "./images/overview-zh.png")}>
         <img width="2048" height="1168" loading="lazy" src={t("./images/overview.png", "./images/overview-zh.png")}
           alt={t("See a full-size overview dashboard with sample data", "查看用样例数据展示的总览看板原图")} />
       </a></p>
-      <h2>{t("Direct store replies, anonymized GitHub Issues & Phased Release controls", "商店评论直回、脱敏 GitHub Issue 与分阶段放量控制")}</h2>
-      <p>{t("Reply directly to App Store and Google Play reviews from the Inbox with reusable templates, or turn bug reviews into redacted GitHub issues in one click. Release reviews now calibrate on iOS phased release start dates, surface Xcode diagnostics and Play error clusters, and let you Pause, Resume or Release to all right from the board.",
-        "在收件箱内直接回复 App Store 与 Google Play 评论并管理回复模板，或一键将反馈转为自动脱敏的 GitHub Issue。版本复盘支持以 iOS 分阶段放量首日校准基准，同屏呈现 Xcode 性能诊断与 Play 错误聚类，并可直接暂停、恢复或全量放量。")}</p>
-      <h2>{t("Play Revenue, Apple Subscriptions/Finance, Android Vitals & GitHub Traffic Archive", "Play 收入、Apple 订阅/财务、Android Vitals 与 GitHub 流量归档")}</h2>
-      <p>{t("Explore a dedicated Google Play Revenue board (original currencies preserved without synthetic FX), official Android Vitals curves, Apple Subscriptions & Finance settlements, permanent GitHub views/clones/referrers archiving beyond GitHub's 14-day window, and per-app alert rules with quiet hours and snooze.",
-        "新增 Google Play 收入看板（按原币种保留明细，不臆造汇率）、官方 Android Vitals 指标曲线、Apple 订阅与月度财务结算、突破官方 14 天限制的 GitHub 流量永久归档，以及支持单应用阈值、免打扰时段和静默确认的实时告警策略。")}</p>
-      <p><Link to="/demo/overview">{t("Open live demo", "打开在线演示")} →</Link> · <Link to="/demo/play-revenue">{t("Explore Play revenue", "查看 Play 收入")} →</Link> · <Link to="/demo/releases">{t("Explore releases", "体验版本复盘")} →</Link></p>
+      <h2>{t("ASO keyword/chart tracking, storefront experiments & launch attribution", "ASO 排名追踪、商店实验与全局营销归因")}</h2>
+      <p>{t("Track App Store keyword rankings and Top Free/Paid charts daily with zero credentials, inspect Custom Product Pages (CPP), Product Page Optimization A/B tests (PPO), In-App Events and Pre-Order velocity, and log app-wide launch or campaign events on Overview to quantify honest +3d / +7d lift across downloads, installs, proceeds and GitHub views.",
+        "免凭据每日追踪 App Store 关键词与免费/付费榜名次，同屏查看自定义产品页（CPP）、A/B 实验（PPO）、App 内活动与预订转化；支持在总览页直接记录发帖、推广或限免事件，自动计算前后 +3 天 / +7 天的跨平台增量归因。")}</p>
+      <h2>{t("Dual-store staged rollout controls, Android Vitals thresholds & OS asset breakdown", "双端灰度放量控制、Vitals 降权红线与跨平台安装包拆解")}</h2>
+      <p>{t("Control Google Play staged rollouts (Halt / Resume / Update % / Release 100%) right beside iOS Phased Releases, inspect Xcode diagnostic call stacks on demand in a drawer, diagnose per-country Play listing conversion and Google Bad Behavior Vitals thresholds, and break down GitHub Release downloads by OS (macOS, Windows, Linux, Android APK).",
+        "在版本复盘页与 iOS 分阶段放量并排支持 Google Play 灰度放量控制（暂停 / 恢复 / 调比例 / 100% 全量）与按需展开 Xcode 诊断堆栈；新增 Play 分国家商店转化率诊断、7 日买家与 Google 降权红线预警，以及 GitHub Release 按 macOS / Windows / Linux / APK 拆解。")}</p>
+      <p><Link to="/demo/portfolio">{t("Open All apps cockpit", "查看全部应用驾驶舱")} →</Link> · <Link to="/demo/acquisition?tab=aso">{t("Explore ASO & experiments", "体验 ASO 与商店实验")} →</Link> · <Link to="/demo/releases">{t("Explore dual-store releases", "体验双端放量复盘")} →</Link></p>
       <h2>{t("Browser-only yearly recaps", "免部署生成年度成绩单")}</h2>
       <p>{t("You can also turn an Apple daily sales report, a Google Play installs overview or a sample into a shareable PNG straight in your browser, with no account or server required.",
         "你也可以直接在浏览器中将 Apple 销售日报、Google Play 安装概览或内置样例生成可分享的 PNG 成绩单，无需注册或部署服务器。")}</p>

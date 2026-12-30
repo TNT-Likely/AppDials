@@ -332,8 +332,143 @@ export interface PlayVitalsDay {
   anr_rate_pct: number | null;
   slow_start_pct: number | null;
   slow_rendering_pct: number | null;
+  excessive_wakeup_pct?: number | null;
+  stuck_wakelock_pct?: number | null;
+  lmk_rate_pct?: number | null;
   distinct_users: number | null;
   user_perceived_crash_rate_pct?: number | null;
+}
+
+export interface PlayVitalsAnomaly {
+  name: string;
+  metric_set: string;
+  metric: string;
+  start_date: string | null;
+  end_date: string | null;
+  dimensions: Record<string, string>;
+}
+
+export interface PlayTrackRelease {
+  name: string;
+  version_codes: string[];
+  status: string;
+  user_fraction: number | null;
+}
+
+export interface PlayTracks {
+  permission_denied: boolean;
+  tracks: { track: string; releases: PlayTrackRelease[] }[];
+  updated_at: string | null;
+}
+
+export interface PlayRolloutInfo {
+  track: string;
+  name: string;
+  version_codes: string[];
+  status: string;
+  user_fraction: number | null;
+}
+
+export interface PlayTrafficCountry {
+  code?: string;
+  name: string;
+  visitors: number;
+  acquisitions: number;
+  conversion_pct: number | null;
+}
+
+export interface AppleSubscriberCohortRow {
+  cohort_month: string;
+  subscribers: number;
+  paid_subscribers: number;
+  trial_starts: number;
+  trial_converted: number;
+  conversion_pct: number | null;
+  retention: number[];
+}
+
+export interface AppleOfferCodeRow {
+  code: string;
+  offer_name: string;
+  subscription: string;
+  redemptions: number;
+  top_country: string | null;
+}
+
+export interface AppleSubscriberCohorts {
+  permission_denied: boolean;
+  cohorts: AppleSubscriberCohortRow[];
+  offer_codes: AppleOfferCodeRow[];
+  total_subscribers: number;
+  paid_subscribers: number;
+  updated_at: string | null;
+}
+
+export interface RevenueReconciliationRow {
+  month: string;
+  currency: string;
+  est_sales: number | null;
+  est_proceeds: number | null;
+  est_refunds?: number | null;
+  settled_units?: number | null;
+  settled_proceeds: number | null;
+  implied_fee_pct: number | null;
+  variance: number | null;
+  complete_days?: number;
+}
+
+export interface DiscoveryCampaign {
+  name: string;
+  page_type: string;
+  impressions: number;
+  page_views: number;
+  taps: number;
+}
+
+export interface PreOrderDay {
+  date: string;
+  ordered: number;
+  canceled: number;
+  fulfilled: number;
+}
+
+export interface StorefrontExperiments {
+  permission_denied: boolean;
+  custom_pages: { id: string; name: string; url: string | null; visible: boolean }[];
+  experiments: {
+    id: string;
+    name: string;
+    state: string;
+    traffic_proportion: number | null;
+    start_date: string | null;
+    end_date: string | null;
+  }[];
+  app_events: {
+    id: string;
+    reference_name: string;
+    badge: string | null;
+    state: string;
+    start_date: string | null;
+    end_date: string | null;
+  }[];
+  updated_at: string | null;
+}
+
+export interface AsoRanks {
+  countries: string[];
+  keywords_config: string[];
+  keywords: Record<string, Record<string, { date: string; rank: number | null }[]>>;
+  charts: Record<string, { date: string; free_rank: number | null; paid_rank: number | null }[]>;
+  updated_at: string | null;
+}
+
+export interface DiagnosticLogEntry {
+  version: string;
+  build: string;
+  os_version: string;
+  device: string;
+  termination_reason: string;
+  frames: string[];
 }
 
 export interface PlayErrorIssue {
@@ -372,6 +507,8 @@ export interface PlayCommerce {
   products: PlayCommerceProduct[];
   earnings_monthly: { month: string; currency: string; amount: number }[];
   subscriptions_daily: { date: string; active: number; new: number; cancelled: number }[];
+  buyers_daily?: { date: string; buyers: number; first_time: number; repeat: number }[];
+  subscriptions_by_country?: { country: string; active: number; new: number; cancelled: number }[];
   updated_at: string | null;
 }
 
@@ -418,7 +555,16 @@ export interface RepoStats {
   license: string | null;
   release_downloads_total?: number;
   release_downloads_by_tag?: Record<string, number>;
+  release_downloads_by_platform?: Record<string, number>;
+  release_platform_by_tag?: Record<string, Record<string, number>>;
   release_count?: number;
+  community_pulse?: {
+    open_bugs: number;
+    open_features: number;
+    closed_30d: number;
+    opened_30d: number;
+    median_close_hours: number | null;
+  };
   views_14d?: number;
   views_14d_uniques?: number;
   clones_14d?: number;
@@ -633,11 +779,21 @@ export interface Metrics {
   web_preview_dims?: WebPreviewDims;
   install_channels?: NamedValue[];
   apple_subscriptions?: AppleSubscriptions;
+  apple_subscriber_cohorts?: AppleSubscriberCohorts;
   apple_finance?: AppleFinance;
+  apple_reconciliation?: RevenueReconciliationRow[];
   apple_diagnostics?: AppleDiagnostics;
+  discovery_campaigns?: DiscoveryCampaign[];
+  preorder_daily?: PreOrderDay[];
+  storefront_experiments?: StorefrontExperiments;
+  aso_ranks?: AsoRanks;
   play_vitals_daily?: PlayVitalsDay[];
+  play_vitals_anomalies?: PlayVitalsAnomaly[];
   play_error_issues?: PlayErrorIssue[];
+  play_tracks?: PlayTracks;
   play_commerce?: PlayCommerce;
+  play_reconciliation?: RevenueReconciliationRow[];
+  play_traffic_by_country?: PlayTrafficCountry[];
   github_traffic?: GitHubTraffic;
   ratings: {
     by_country?: Record<string, Record<string, CountryRating>>;

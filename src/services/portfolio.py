@@ -9,6 +9,7 @@ has reported in full. Apps that cannot join are listed with the reason.
 from __future__ import annotations
 
 from datetime import date, timedelta
+from math import isfinite
 
 from . import signals
 from .dashboard.build import now_iso
@@ -31,6 +32,152 @@ WEEKS = ("downloads", "installs", "active", "play_active", "crashes")
 SNAPSHOTS = {"ios_rating": lambda row: row["ratings"]["ios"],
              "play_rating": lambda row: row["ratings"]["play"],
              "stars": lambda row: row["stars"]}
+SLICE_KEYS = ("meta", "health", "overview", "revenue", "play-revenue", "engagement", "community")
+COMMERCIAL_SLICE_KEYS = ("revenue", "play-revenue", "community")
+
+
+def _number(value) -> int | float | None:
+    return value if type(value) in (int, float) and isfinite(value) else None
+
+
+def _parse_date(raw) -> date | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        return date.fromisoformat(raw[:10])
+    except ValueError:
+        return None
+
+
+def _opt_int(value) -> int | None:
+    num = _number(value)
+    return int(num) if num is not None else None
+
+
+def _latest_int(rows, field: str) -> int | None:
+    latest_day: date | None = None
+    latest_val: int | None = None
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        day = _parse_date(row.get("date"))
+        val = _number(row.get(field))
+        if day is not None and val is not None and (latest_day is None or day >= latest_day):
+            latest_day = day
+            latest_val = int(val)
+    return latest_val
+
+
+def _ios_proceeds_30d_usd(revenue: dict) -> float | None:
+    daily = ((revenue or {}).get("purchases") or {}).get("daily") or []
+    known: dict[date, float] = {}
+    for row in daily:
+        if not isinstance(row, dict) or not row.get("complete"):
+            continue
+        day = _parse_date(row.get("date"))
+        val = _number(row.get("proceeds_usd"))
+        if day is not None and val is not None:
+            known[day] = float(val)
+    if not known:
+        return None
+    end = max(known)
+    start = end - timedelta(days=29)
+    return round(sum(val for day, val in known.items() if start <= day <= end), 2)
+
+
+def _play_proceeds_30d(play_revenue: dict) -> tuple[float | None, dict[str, float]]:
+    """Aggregate Play proceeds over last 30 calendar days; strictly explicit USD only."""
+    daily = ((play_revenue or {}).get("play_commerce") or {}).get("daily") or []
+    dated: list[tuple[date, dict]] = []
+    for row in daily:
+        if not isinstance(row, dict):
+            continue
+        day = _parse_date(row.get("date"))
+        if day is not None:
+            dated.append((day, row))
+    if not dated:
+        return None, {}
+    end = max(day for day, _ in dated)
+    start = end - timedelta(days=29)
+    usd_total = 0.0
+    has_usd = False
+    other: dict[str, float] = {}
+    for day, row in dated:
+        if not (start <= day <= end):
+            continue
+        by_ccy = row.get("proceeds_by_currency")
+        row_usd: float | None = None
+        if isinstance(by_ccy, dict):
+            for ccy, amt in by_ccy.items():
+                num = _number(amt)
+                if num is None:
+                    continue
+                code = str(ccy).upper().strip()
+                if not code:
+                    continue
+                if code == "USD":
+                    row_usd = (row_usd or 0.0) + float(num)
+                else:
+                    other[code] = other.get(code, 0.0) + float(num)
+        if row_usd is None:
+            fallback = _number(row.get("proceeds_usd"))
+            if fallback is not None:
+                row_usd = float(fallback)
+        if row_usd is not None:
+            usd_total += row_usd
+            has_usd = True
+    return (round(usd_total, 2) if has_usd else None,
+            {code: round(val, 2) for code, val in sorted(other.items())})
+
+
+def _commercial(boards: dict[str, dict]) -> dict:
+    revenue = boards.get("revenue") or {}
+    play_revenue = boards.get("play-revenue") or {}
+    engagement = (boards.get("engagement") or {}).get("engagement") or {}
+    traffic = (boards.get("community") or {}).get("github_traffic") or {}
+    apple_subs = revenue.get("apple_subscriptions") or {}
+    play_commerce = play_revenue.get("play_commerce") or {}
+    play_usd, play_currencies = _play_proceeds_30d(play_revenue)
+    return {
+        "ios_proceeds_30d_usd": _ios_proceeds_30d_usd(revenue),
+        "play_proceeds_30d_usd": play_usd,
+        "play_currencies_30d": play_currencies,
+        "ios_active_subs": _latest_int(apple_subs.get("daily"), "active_paid"),
+        "ios_free_trials": _latest_int(apple_subs.get("daily"), "free_trial"),
+        "play_active_subs": _latest_int(play_commerce.get("subscriptions_daily"), "active"),
+        "ios_wau": _opt_int(engagement.get("wau_optin")),
+        "ios_mau": _opt_int(engagement.get("mau_optin")),
+        "github_views_14d": _opt_int(traffic.get("views_14d")),
+        "github_clones_14d": _opt_int(traffic.get("clones_14d")),
+    }
+
+
+def _totals(commercial_rows: list[dict]) -> dict:
+    ios_vals = [c["ios_proceeds_30d_usd"] for c in commercial_rows if c["ios_proceeds_30d_usd"] is not None]
+    play_vals = [c["play_proceeds_30d_usd"] for c in commercial_rows if c["play_proceeds_30d_usd"] is not None]
+    ios_total = round(sum(ios_vals), 2) if ios_vals else None
+    play_total = round(sum(play_vals), 2) if play_vals else None
+    combined = (round((ios_total or 0.0) + (play_total or 0.0), 2)
+                if ios_total is not None or play_total is not None else None)
+    sub_vals = [val for c in commercial_rows
+                for val in (c["ios_active_subs"], c["play_active_subs"]) if val is not None]
+    trial_vals = [c["ios_free_trials"] for c in commercial_rows if c["ios_free_trials"] is not None]
+    view_vals = [c["github_views_14d"] for c in commercial_rows if c["github_views_14d"] is not None]
+    return {
+        "ios_proceeds_30d_usd": ios_total,
+        "play_proceeds_30d_usd": play_total,
+        "combined_proceeds_30d_usd": combined,
+        "active_subs": sum(sub_vals) if sub_vals else None,
+        "free_trials": sum(trial_vals) if trial_vals else None,
+        "github_views_14d": sum(view_vals) if view_vals else None,
+    }
+
+
+def commercial_totals(db) -> dict:
+    """Lightweight cross-app commercial & traffic totals from persisted board slices."""
+    apps = signals.ordered_apps(db)
+    slices = signals.load_slices(db, COMMERCIAL_SLICE_KEYS)
+    return _totals([_commercial(slices.get(app.id, {})) for app in apps])
 
 
 def common_window(series: dict[str, dict[str, float]], *, size: int = WINDOW,
@@ -132,6 +279,7 @@ def _app_row(app, boards: dict[str, dict], platforms: dict[str, bool]) -> dict:
         "stars": summary.get("stars"),
         "pending": (meta.get("reviews") or {}).get("pending_count", 0),
         "feeds": feeds, "through": latest,
+        "commercial": _commercial(boards),
         "series": {
             "downloads": {row["date"]: row["value"] for row in overview.get("daily_downloads") or []
                           if row.get("value") is not None},
@@ -144,8 +292,9 @@ def _app_row(app, boards: dict[str, dict], platforms: dict[str, bool]) -> dict:
 def build(db, today: date | None = None) -> dict:
     today = today or signals.utc_today()
     apps = signals.ordered_apps(db)
-    slices = signals.load_slices(db)
+    slices = signals.load_slices(db, SLICE_KEYS)
     rows = [_app_row(app, slices.get(app.id, {}), _platforms(db, app)) for app in apps]
+    totals = _totals([row["commercial"] for row in rows])
     summary = signals.digest(signals.collect(db, today, apps=apps, slices=slices))
     for row in rows:
         own = [item for group in summary["groups"] for item in group["items"] if row["key"] in item["apps"]]
@@ -172,4 +321,4 @@ def build(db, today: date | None = None) -> dict:
     for row in rows:
         del row["series"]  # only needed to rank; the page reads weeks and rankings
     return {"generated_at": now_iso(), "today": today.isoformat(), "apps": rows,
-            "digest": summary, "ranking": ranking}
+            "totals": totals, "digest": summary, "ranking": ranking}
