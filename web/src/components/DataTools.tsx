@@ -4,6 +4,7 @@ import { get, post } from "../api";
 import { adminMessage } from "../admin/messages";
 import type { RunRow } from "../admin/types";
 import { invalidateBoards, RefreshBoardContext } from "../data";
+import { demo } from "../demo/mode";
 import { locale, t } from "../i18n";
 import { DateField, Select } from "./controls";
 import { Icon } from "./Icon";
@@ -167,7 +168,7 @@ function Repair({ app, recentGap }: { app: string; recentGap?: string }) {
       const result = await post<{ run_id: number }>("/api/data/repair", { app, binding: plan.binding, source, days });
       setRunId(result.run_id);
     } catch (err) {
-      setError((err as Error).message);
+      setError(adminMessage((err as Error).message));
     } finally {
       setPending(false);
     }
@@ -294,9 +295,100 @@ function Export({ app, apple }: { app: string; apple: boolean }) {
   </Card>;
 }
 
+interface PurgeLegacyResult {
+  purged_baselines: number;
+  deleted_keys: string[];
+  rebuilt_apps: number;
+  replay_run_ids: number[];
+}
+
+function LegacyPurge() {
+  const refreshBoard = useContext(RefreshBoardContext);
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<PurgeLegacyResult | null>(null);
+  const [error, setError] = useState("");
+
+  const purge = async () => {
+    if (pending) return;
+    setPending(true);
+    setError("");
+    try {
+      const res = await post<PurgeLegacyResult>("/api/data/purge-legacy");
+      setResult(res);
+      invalidateBoards();
+      refreshBoard();
+    } catch (err) {
+      setError(adminMessage((err as Error).message));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const summary = result
+    ? (() => {
+      const { purged_baselines, rebuilt_apps, replay_run_ids } = result;
+      const replayCount = replay_run_ids.length;
+      if (purged_baselines > 0) {
+        return t(
+          `Cleaned ${purged_baselines} legacy baseline ${purged_baselines === 1 ? "record" : "records"}, rebuilt ${rebuilt_apps} ${rebuilt_apps === 1 ? "app" : "apps"}${replayCount > 0 ? `, queued ${replayCount} replay ${replayCount === 1 ? "run" : "runs"}` : ""}.`,
+          `已清理 ${purged_baselines} 条历史静态基线记录，重建 ${rebuilt_apps} 个应用看板${replayCount > 0 ? `，已排队 ${replayCount} 个离线重算任务` : ""}。`,
+        );
+      }
+      return t(
+        `No legacy baseline records found; rebuilt ${rebuilt_apps} ${rebuilt_apps === 1 ? "app" : "apps"}${replayCount > 0 ? `, queued ${replayCount} replay ${replayCount === 1 ? "run" : "runs"}` : ""}.`,
+        `未发现历史静态基线记录；已重建 ${rebuilt_apps} 个应用看板${replayCount > 0 ? `，已排队 ${replayCount} 个离线重算任务` : ""}。`,
+      );
+    })()
+    : "";
+
+  return (
+    <Card
+      title={t("Legacy baseline maintenance", "历史静态基线维护")}
+      info={t(
+        "Applies to all enabled apps in this instance. Original raw report files are untouched.",
+        "作用于当前实例的所有应用，不会删除本地原始报告文件。",
+      )}
+    >
+      <p className="hint">
+        {t(
+          "Legacy manual baseline snapshots (apple:*:baseline / play:*:baseline) are retired in favor of live API data. Cleaning removes any remaining baseline records, queues offline Analytics replay, and rebuilds all app dashboards.",
+          "历史静态基线快照（apple:*:baseline / play:*:baseline）已退役，现全部采用平台 API 实测数据。点击将清理所有遗留基线记录、排队本地 Analytics 离线重算并重建全部应用看板。",
+        )}
+      </p>
+      <div className="repair-buttons">
+        <button type="button" className="btn" disabled={pending} onClick={() => void purge()}>
+          {pending
+            ? t("Cleaning & rebuilding…", "正在清理并重算…")
+            : t("Clean legacy baselines & rebuild", "清理历史静态基线并重算")}
+        </button>
+      </div>
+      {error && <p className="repair-error" role="alert">{error}</p>}
+      {result && (
+        <div role="status" className="repair-result">
+          <span>{summary}</span>
+          {result.replay_run_ids.length > 0 && (
+            <Link to="/admin/runs">
+              {t(
+                `Replay runs: ${result.replay_run_ids.map((id) => `#${id}`).join(", ")}`,
+                `离线重算任务：${result.replay_run_ids.map((id) => `#${id}`).join("、")}`,
+              )}
+            </Link>
+          )}
+          {result.deleted_keys.length > 0 && (
+            <span>
+              {t("Removed keys:", "已删除键：")} <code>{result.deleted_keys.join(", ")}</code>
+            </span>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 export default function DataTools({ app, apple, recentGap }: { app: string; apple: boolean; recentGap?: string }) {
   return <>
     {apple && <Repair app={app} recentGap={recentGap} />}
     <Export app={app} apple={apple} />
+    {!demo && <LegacyPurge />}
   </>;
 }

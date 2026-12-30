@@ -15,12 +15,14 @@ from sqlalchemy.orm import Session
 
 from appdials_providers.apple import collectors as apple
 
+from ..bootstrap import purge_legacy_baselines
 from ..config import get_settings
 from ..database import get_db
 from ..deps import get_current_admin
-from ..models import App, CollectorConfig, Connection, Run, Setting, Target
+from ..models import App, CollectorConfig, Connection, Run, Series, Setting, Target
 from ..services import runner
 from ..services.dashboard.reader import StateReader
+from ..services.dashboard.rebuild import rebuild_all
 from ..services.data_export import encode_rows, export_rows
 from ..services.stores import FsRawStore
 from .boards import _resolve_app
@@ -136,3 +138,55 @@ def repair(body: Repair, background: BackgroundTasks, db: Session = Depends(get_
     if task:
         background.add_task(task)
     return {"run_id": run_id}
+
+
+@router.post("/purge-legacy")
+def purge_legacy(background: BackgroundTasks, db: Session = Depends(get_db)):
+    deleted_keys = [
+        row[0]
+        for row in db.query(Series.key).filter(Series.key.like("%:baseline")).order_by(Series.key).all()
+    ]
+    targets = (
+        db.query(Target)
+        .join(Connection)
+        .join(App)
+        .filter(
+            Target.enabled.is_(True),
+            Connection.provider == "apple",
+            Connection.enabled.is_(True),
+            App.enabled.is_(True),
+        )
+        .order_by(Target.id)
+        .all()
+    )
+    config_ids: list[int] = []
+    for target in targets:
+        if not _has_analytics(target):
+            continue
+        config = (
+            db.query(CollectorConfig)
+            .filter_by(collector_key="apple.analytics", target_id=target.id)
+            .first()
+        )
+        if config is not None:
+            config_ids.append(config.id)
+    # 结束隐式读事务，避免与独立 session_scope() / BEGIN IMMEDIATE 冲突。
+    db.rollback()
+
+    purged_count = purge_legacy_baselines(rebuild=False)
+
+    run_ids: list[int] = []
+    for config_id in config_ids:
+        db.execute(text("BEGIN IMMEDIATE"))
+        run_id, task = runner.prepare(db, config_id, "replay", offline_replay=True)
+        run_ids.append(run_id)
+        if task:
+            background.add_task(task)
+
+    rebuilt_apps = rebuild_all()
+    return {
+        "purged_baselines": purged_count,
+        "deleted_keys": deleted_keys if purged_count else [],
+        "rebuilt_apps": rebuilt_apps,
+        "replay_run_ids": run_ids,
+    }

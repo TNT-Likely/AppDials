@@ -34,7 +34,8 @@ def test_refunds_survive_netting_and_product_names_do_not_merge_skus():
     assert revenue["products"][0]["partial_refund_usd"] == -1.2
     boards = slice_payload({"purchases": revenue})
     assert boards["revenue"]["purchases"] == revenue
-    assert all("purchases" not in board for key, board in boards.items() if key != "revenue")
+    assert "products" not in boards["overview"]["purchases"]
+    assert all("purchases" not in board for key, board in boards.items() if key not in ("revenue", "overview"))
 
 
 def test_old_purchase_totals_do_not_invent_refunds_or_product_dates():

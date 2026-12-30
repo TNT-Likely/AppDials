@@ -35,7 +35,7 @@ def test_connection(ctx: CollectContext) -> TestResult:
     except Exception as exc:  # noqa: BLE001
         return TestResult(False, str(exc)[:300], int((time.monotonic() - started) * 1000))
     core = (payload.get("resources") or {}).get("core") or {}
-    mode = "已认证" if token else "匿名（公开仓库可读，traffic 数据不可用）"
+    mode = "已认证" if token else "匿名（公开仓库可读，traffic 归档不可用）"
     return TestResult(True, f"连接成功 · {mode} · 剩余配额 {core.get('remaining')}/{core.get('limit')}",
                       int((time.monotonic() - started) * 1000))
 
@@ -48,8 +48,9 @@ COLLECTORS = (
         scope="connection", default_cron="0 */6 * * *",
         run=collectors.collect_repos,
         produces=(DataLine("repos", "star / issue / release 下载", 0),
-                  DataLine("star_history", "star 历史（事件级）", 1)),
-        description="实时数据；star 历史无原始件，每日快照落 raw 兜底",
+                  DataLine("star_history", "star 历史（事件级）", 1),
+                  DataLine("traffic", "14 天流量永久归档（views / clones / referrers）", 1)),
+        description="实时快照 + 每日 raw 兜底；配置 Token 后自动永久归档 GitHub 仅保留 14 天的访问/克隆与来源（views / clones / referrers），并可从评论收件箱直接创建 Issue",
     ),
 )
 
@@ -59,8 +60,10 @@ PROVIDER = ProviderSpec(
     collectors=COLLECTORS,
     credential_fields=(
         Field("GITHUB_TOKEN", "Token（可选）", type="secret", required=False,
-              help="可留空：匿名能读公开仓库（60 次/小时），只少 traffic（访问/克隆量）数据。"
-                   "填 classic token 或 fine-grained（只需仓库读权限；traffic 要 push 权限）"),
+              help="可留空：匿名能读公开仓库（60 次/小时，>500 Star 时跳过历史分页且无 traffic 归档）。"
+                   "填 classic token 或 fine-grained token 提到 5000 次/小时："
+                   "仓库只读可拉取完整 Star 历史；具备 push / Administration 只读权限可永久归档 14 天流量"
+                   "（views / clones / referrers）；额外授予 Issues 写权限可从评论收件箱直接创建 Issue"),
     ),
     target_field=Field("external_id", "仓库", required=True,
                        help="owner/repo 形式；一个 App 可挂多个仓库，主仓在 target 配置里标 main",

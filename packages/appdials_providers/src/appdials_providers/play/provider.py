@@ -30,6 +30,9 @@ ERROR_HINTS = (
     ("does not have storage",
      "GCS 桶权限还没生效（或桶名写错）——GCS 对「桶不存在」和「无权限」都返回 403，"
      "先核对桶名是否与 Play Console「下载报告」页一致"),
+    ("Reply to reviews",
+     "请在 GCP 启用 Google Play Android Developer API，并在 Play Console →「用户和权限」"
+     "为该 service account 授予「回复评价（Reply to reviews）」权限"),
 )
 
 
@@ -82,22 +85,27 @@ COLLECTORS = (
             DataLine("store_traffic_daily", "获客漏斗", 16),
             DataLine("ratings_daily", "评分", 10),
             DataLine("crashes_daily", "崩溃", 5),
+            DataLine("commerce", "收入 / 结算", 5),
+            DataLine("subscriptions_daily", "订阅", 5),
         ),
-        description="唯一的全量非抽样安卓数据。必须比对远端 updated——月度文件每天追加",
+        description="全量非抽样安卓数据（装机、获客、评分、崩溃、订阅与财务销售/结算）。必须比对远端 updated——月度文件每天追加；缺少财务权限时自动跳过收入并保留其余报告",
     ),
     CollectorSpec(
-        key="play.vitals", provider="play", name="vitals（崩溃率 API）",
+        key="play.vitals", provider="play", name="vitals（性能与崩溃 API）",
         scope="target", default_cron="20 12 * * *",
         run=collectors.collect_vitals,
-        produces=(DataLine("vitals", "崩溃率 / ANR", 4),),
-        description="低量级下返回空——不代表没有崩溃，崩溃数据在批量报告里",
+        produces=(
+            DataLine("vitals", "崩溃率 / ANR / 启动与渲染", 4),
+            DataLine("error_issues", "异常问题", 4),
+        ),
+        description="拉取崩溃率、ANR、慢启动、慢渲染与 errorIssues；各项独立容错，低量级下部分指标可能为空",
     ),
     CollectorSpec(
         key="play.reviews", provider="play", name="评论",
         scope="target", default_cron="30 */12 * * *",
         run=collectors.collect_reviews,
         produces=(DataLine("reviews", "评论", 1),),
-        description="GCS 月度 CSV 包含历史评论和开发者回复，reviews API 只覆盖近 7 天的活动",
+        description="GCS 月度 CSV 包含历史评论和开发者回复，reviews API 只覆盖近 7 天的活动；直接回复评论需启用 Google Play Android Developer API 并授予回复评价权限",
     ),
 )
 

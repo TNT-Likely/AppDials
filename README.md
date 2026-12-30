@@ -43,7 +43,7 @@ Save this as `compose.yml` and run `docker compose up -d` in the same folder. Th
 ```yaml
 services:
   appdials:
-    image: ghcr.io/tnt-likely/appdials:0.10.1
+    image: ghcr.io/tnt-likely/appdials:0.11.0
     ports:
       - "${APPDIALS_BIND:-127.0.0.1}:${APPDIALS_PORT:-8080}:8080"
     environment:
@@ -61,12 +61,12 @@ docker compose up -d
 docker compose logs appdials
 ```
 
-The same image is on Docker Hub as `sunxiao0721/appdials:0.10.1`. Use it in the `image` line when Docker Hub is easier to reach from your server. Each [release](https://github.com/TNT-Likely/AppDials/releases/latest) also attaches a `compose.yml` with that version pinned.
+The same image is on Docker Hub as `sunxiao0721/appdials:0.11.0`. Use it in the `image` line when Docker Hub is easier to reach from your server. Each [release](https://github.com/TNT-Likely/AppDials/releases/latest) also attaches a `compose.yml` with that version pinned.
 
 Without Compose:
 
 ```sh
-docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.10.1
+docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.11.0
 ```
 
 ### Deploy with one click
@@ -87,9 +87,9 @@ One app can link to multiple platforms. Create a connection for each platform, t
 
 | Source | Connection | Target | What you can track |
 | --- | --- | --- | --- |
-| App Store Connect | Issuer ID, key ID, private key (`.p8`), vendor number | Numeric Apple app ID | First-time downloads, updates, impressions, sessions, retention, purchases and reviews |
-| Google Play | Service account JSON and the Play Console bulk reports bucket | Android package name | Installs, active devices, acquisition, crashes, ANRs and ratings |
-| GitHub | Optional token for public repositories | `owner/repo` | Stars, forks, open issues and release asset downloads |
+| App Store Connect | Issuer ID, key ID, private key (`.p8`), vendor number | Numeric Apple app ID | First-time downloads, updates, impressions, sessions, live WAU/MAU & cohort retention, subscriptions, finance settlements, Xcode performance/diagnostics, phased releases and review replies |
+| Google Play | Service account JSON and the Play Console bulk reports bucket | Android package name | Installs, active devices, acquisition, revenue/earnings/subscriptions, Android Vitals & error clusters, ratings and review replies |
+| GitHub | Optional token for public repositories | `owner/repo` | Stars, forks, open issues, release asset downloads, permanent traffic archive (>14d views/clones/referrers) and issue creation from reviews |
 
 The **Overview** compares the last 7, 30 or 90 days with the preceding period. Pick a metric, then select a bar to inspect the underlying days. Each feed has its own latest date. **Data health** shows which reports are late.
 

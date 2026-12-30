@@ -43,7 +43,7 @@
 ```yaml
 services:
   appdials:
-    image: ghcr.io/tnt-likely/appdials:0.10.1
+    image: ghcr.io/tnt-likely/appdials:0.11.0
     ports:
       - "${APPDIALS_BIND:-127.0.0.1}:${APPDIALS_PORT:-8080}:8080"
     environment:
@@ -61,12 +61,12 @@ docker compose up -d
 docker compose logs appdials
 ```
 
-同一个镜像也发布在 Docker Hub：`sunxiao0721/appdials:0.10.1`。服务器访问 Docker Hub 更方便时，把 `image` 一行换成它即可。每个[版本](https://github.com/TNT-Likely/AppDials/releases/latest)的发布页也会附带固定版本的 `compose.yml`。
+同一个镜像也发布在 Docker Hub：`sunxiao0721/appdials:0.11.0`。服务器访问 Docker Hub 更方便时，把 `image` 一行换成它即可。每个[版本](https://github.com/TNT-Likely/AppDials/releases/latest)的发布页也会附带固定版本的 `compose.yml`。
 
 不用 Compose 时：
 
 ```sh
-docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.10.1
+docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.11.0
 ```
 
 ### 一键部署
@@ -87,9 +87,9 @@ docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appd
 
 | 平台 | 账号配置 | 目标 | 可查看的指标 |
 | --- | --- | --- | --- |
-| App Store Connect | Issuer ID、Key ID、`.p8` 私钥、Vendor Number | 数字 Apple App ID | 首次下载、更新、展示、会话、留存、内购、评论 |
-| Google Play | 服务账号 JSON、Play Console 批量报告存储桶 | Android 包名 | 安装、活跃设备、获客、崩溃、ANR、评分 |
-| GitHub | 公开仓库可选填 Token | `owner/repo` | Star、Fork、未关闭的 Issue、Release 附件下载 |
+| App Store Connect | Issuer ID、Key ID、`.p8` 私钥、Vendor Number | 数字 Apple App ID | 首次下载、更新、展示、会话、实测 WAU/MAU 与留存曲线、订阅与财务结算、Xcode 性能诊断、分阶段放量控制、商店评论直回 |
+| Google Play | 服务账号 JSON、Play Console 批量报告存储桶 | Android 包名 | 安装、活跃设备、获客、销售/结算/订阅收入、Android Vitals 曲线与错误聚类、评分与评论直回 |
+| GitHub | 公开仓库可选填 Token | `owner/repo` | Star、Fork、未关闭 Issue、Release 附件下载、永久流量归档（突破 14 天限制）及评论一键转 Issue |
 
 「数据总览」支持最近 7、30、90 天与上一周期对比。点指标卡切换趋势，点柱子查看逐日明细。每项指标按自身最新的数据日期计算，「数据健康」会标出更新延迟的报告。
 

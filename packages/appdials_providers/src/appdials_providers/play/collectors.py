@@ -13,7 +13,13 @@ from datetime import date, datetime, timedelta, timezone
 from .._http import PermissionDenied, http_get, http_post_json, log, now_iso, today_utc
 from ..types import CollectContext, RunResult
 from .client import explain_denied, google_token
-from .parse import parse_gcs_reports, parse_review_csvs, rows_from_csv_text
+from .parse import (
+    parse_gcs_reports,
+    parse_play_commerce,
+    parse_review_csvs,
+    parse_vitals,
+    rows_from_csv_text,
+)
 
 
 def _package(ctx: CollectContext) -> str:
@@ -99,11 +105,42 @@ def collect_public_listing(ctx: CollectContext) -> RunResult:
 # ── 2. GCS 批量报告 ─────────────────────────────────────────────────────
 
 
-def collect_gcs_reports(ctx: CollectContext) -> RunResult:
-    """下载 Play 批量报告的全部维度，然后解析成序列。
+def _list_gcs_objects(bucket: str, prefix: str, headers: dict[str, str]) -> list[dict]:
+    objects: list[dict] = []
+    page = None
+    encoded_bucket = urllib.parse.quote(bucket, safe="")
+    encoded_prefix = urllib.parse.quote(prefix, safe="")
+    while True:
+        url = (
+            f"https://storage.googleapis.com/storage/v1/b/{encoded_bucket}/o"
+            f"?prefix={encoded_prefix}&maxResults=1000"
+            f"&fields=items(name,updated),nextPageToken"
+        )
+        if page:
+            url += f"&pageToken={urllib.parse.quote(page)}"
+        body = json.loads(http_get(url, headers))
+        objects += body.get("items", [])
+        page = body.get("nextPageToken")
+        if not page:
+            break
+    return objects
 
-    对象路径形如 stats/installs/installs_<package>_202607_country.csv，
-    内容是 UTF-16 编码的 CSV（Google 的老习惯）。
+
+def _is_gcs_up_to_date(ctx: CollectContext, key: str, remote_updated: str) -> bool:
+    mtime = ctx.raw.mtime(key)
+    if mtime is not None and remote_updated:
+        local = datetime.fromtimestamp(mtime, timezone.utc)
+        if remote_updated <= local.isoformat().replace("+00:00", "Z"):
+            return True
+    return False
+
+
+def collect_gcs_reports(ctx: CollectContext) -> RunResult:
+    """下载 Play 批量报告的全部维度（stats/、sales/、earnings/），然后解析成序列。
+
+    对象路径形如 stats/installs/installs_<package>_202607_country.csv（UTF-16 CSV）、
+    stats/subscriptions/subscriptions_<package>_202607_overview.csv、
+    sales/salesreport_202607.zip 与 earnings/earnings_202607_<id>.zip。
 
     先列桶再按需下载，而不是照月份表逐个盲试：
       · **月度文件是每天追加的**。按「本地存在就跳过」的老做法，一个月的文件只会在
@@ -112,6 +149,8 @@ def collect_gcs_reports(ctx: CollectContext) -> RunResult:
         「文件还在但内容变了」。
       · 顺带把 20 维 × 18 月 = 360 次盲试 GET（绝大多数 404）压成 1 次列举。
       · 不需要写死的维度清单——Google 新增维度会被自动带进来。
+      · sales/ 与 earnings/ 需要「查看财务数据（View financial data）」权限，缺权限时
+        在 commerce 状态中记录 permission_denied=True，不拖垮其余批量报告。
 
     months 只用来限制回溯范围，避免把几年前的历史每天重新比对一遍。
     """
@@ -122,6 +161,7 @@ def collect_gcs_reports(ctx: CollectContext) -> RunResult:
     package = _package(ctx)
     token = google_token(ctx, "https://www.googleapis.com/auth/devstorage.read_only")
     headers = {"Authorization": f"Bearer {token}"}
+    encoded_bucket = urllib.parse.quote(bucket, safe="")
 
     # 回溯窗口下界：从本月往前数 months 个月
     today = today_utc()
@@ -132,22 +172,11 @@ def collect_gcs_reports(ctx: CollectContext) -> RunResult:
             y, m = y - 1, 12
     oldest = f"{y:04d}{m:02d}"
 
-    # ── 列举整个 stats/ 前缀 ──
-    objects: list[dict] = []
-    page = None
-    while True:
-        url = (f"https://storage.googleapis.com/storage/v1/b/{bucket}/o"
-               f"?prefix=stats&maxResults=1000&fields=items(name,updated),nextPageToken")
-        if page:
-            url += f"&pageToken={urllib.parse.quote(page)}"
-        try:
-            body = json.loads(http_get(url, headers))
-        except PermissionDenied as exc:
-            raise PermissionDenied(explain_denied(exc)) from exc
-        objects += body.get("items", [])
-        page = body.get("nextPageToken")
-        if not page:
-            break
+    # ── 1) 列举并下载整个 stats/ 前缀（含 stats/subscriptions/） ──
+    try:
+        objects = _list_gcs_objects(bucket, "stats", headers)
+    except PermissionDenied as exc:
+        raise PermissionDenied(explain_denied(exc)) from exc
 
     pattern = re.compile(rf"^stats/([^/]+)/.*_{re.escape(package)}_(\d{{6}})_(.+)\.csv$")
     fetched = skipped = 0
@@ -163,15 +192,11 @@ def collect_gcs_reports(ctx: CollectContext) -> RunResult:
         index.setdefault(kind, {}).setdefault(dim, []).append(month)
 
         key = f"{kind}/{month}_{dim}.csv"
-        remote = obj.get("updated", "")
-        mtime = ctx.raw.mtime(key)
-        if mtime is not None and remote:
-            local = datetime.fromtimestamp(mtime, timezone.utc)
-            if remote <= local.isoformat().replace("+00:00", "Z"):
-                skipped += 1
-                continue
+        if _is_gcs_up_to_date(ctx, key, obj.get("updated", "")):
+            skipped += 1
+            continue
 
-        url = (f"https://storage.googleapis.com/storage/v1/b/{bucket}/o/"
+        url = (f"https://storage.googleapis.com/storage/v1/b/{encoded_bucket}/o/"
                f"{urllib.parse.quote(obj['name'], safe='')}?alt=media")
         try:
             raw = http_get(url, headers)
@@ -186,15 +211,80 @@ def collect_gcs_reports(ctx: CollectContext) -> RunResult:
         ctx.raw.write(key, text)
         fetched += 1
 
+    # ── 2) 列举并下载财务报告：sales/ 与 earnings/ ──
+    commerce_denied = False
+    sales_pattern = re.compile(r"^sales/salesreport_(\d{6})\.zip$")
+    earnings_pattern = re.compile(r"^earnings/earnings_(\d{6})_(.*\.zip)$")
+
+    for prefix, fin_pattern, fin_kind in (
+        ("sales/", sales_pattern, "sales"),
+        ("earnings/", earnings_pattern, "earnings"),
+    ):
+        try:
+            fin_objects = _list_gcs_objects(bucket, prefix, headers)
+        except PermissionDenied:
+            if not commerce_denied:
+                log("⚠️  Play 财务报告（sales/earnings）权限不足：请在 Play Console →「用户和权限」"
+                    "授予「查看财务数据（View financial data）」权限；其余批量报告已正常采集")
+            commerce_denied = True
+            continue
+        except RuntimeError as exc:
+            log(f"⚠️  Play {prefix} 列举失败：{str(exc)[:120]}")
+            continue
+
+        for obj in fin_objects:
+            match = fin_pattern.match(obj["name"])
+            if not match:
+                continue
+            month = match.group(1)
+            if month < oldest:
+                continue
+            if fin_kind == "sales":
+                key = f"sales/{month}.zip"
+                index.setdefault("sales", {}).setdefault("salesreport", []).append(month)
+            else:
+                filename = match.group(2).replace("/", "_")
+                key = f"earnings/{month}_{filename}"
+                index.setdefault("earnings", {}).setdefault("earnings", []).append(month)
+
+            if _is_gcs_up_to_date(ctx, key, obj.get("updated", "")):
+                skipped += 1
+                continue
+
+            url = (f"https://storage.googleapis.com/storage/v1/b/{encoded_bucket}/o/"
+                   f"{urllib.parse.quote(obj['name'], safe='')}?alt=media")
+            try:
+                raw = http_get(url, headers)
+            except PermissionDenied:
+                if not commerce_denied:
+                    log("⚠️  Play 财务报告（sales/earnings）下载权限不足：请在 Play Console →「用户和权限」"
+                        "授予「查看财务数据（View financial data）」权限；其余批量报告已正常采集")
+                commerce_denied = True
+                break
+            except RuntimeError as exc:
+                log(f"⚠️  {obj['name']} 下载失败：{str(exc)[:120]}")
+                continue
+            ctx.raw.write(key, raw)
+            fetched += 1
+
     ctx.state.save("gcs_index", {"_updated_at": now_iso(), "files": index})
     total = sum(len(v) for d in index.values() for v in d.values())
     log(f"Play 批量报告：更新 {fetched} 个，未变 {skipped} 个（桶内 {total} 个在回溯窗口内）")
 
     series = _parse(ctx)
-    return RunResult(fetched=fetched, skipped=skipped,
-                     stats={"bucket_files": total,
-                            "installs_days": len(series.get("installs_daily") or []),
-                            "crash_days": len(series.get("crashes_daily") or [])})
+    commerce = _parse_commerce(ctx, package, permission_denied=commerce_denied)
+    return RunResult(
+        fetched=fetched,
+        skipped=skipped,
+        stats={
+            "bucket_files": total,
+            "installs_days": len(series.get("installs_daily") or []),
+            "crash_days": len(series.get("crashes_daily") or []),
+            "commerce_days": len(commerce.get("daily") or []),
+            "subscriptions_days": len(commerce.get("subscriptions_daily") or []),
+            "commerce_permission_denied": commerce_denied,
+        },
+    )
 
 
 def _parse(ctx: CollectContext) -> dict:
@@ -218,6 +308,44 @@ def _parse(ctx: CollectContext) -> dict:
     return out
 
 
+def _parse_commerce(ctx: CollectContext, package: str, *, permission_denied: bool) -> dict:
+    keys = ctx.raw.list("")
+
+    def read_sales_csvs() -> list[tuple[str, bytes]]:
+        return [
+            (k, ctx.raw.read(k))
+            for k in sorted(k for k in keys if k.startswith("sales/") and k.endswith(".zip"))
+        ]
+
+    def read_earnings_csvs() -> list[tuple[str, bytes]]:
+        return [
+            (k, ctx.raw.read(k))
+            for k in sorted(k for k in keys if k.startswith("earnings/") and k.endswith(".zip"))
+        ]
+
+    def read_sub_rows() -> list[dict]:
+        rows: list[dict] = []
+        for k in sorted(k for k in keys if k.startswith("subscriptions/") and k.endswith("_overview.csv")):
+            rows += rows_from_csv_text(ctx.raw.read(k).decode("utf-8", "replace"))
+        return rows
+
+    out = parse_play_commerce(
+        read_sales_csvs,
+        read_earnings_csvs,
+        read_sub_rows,
+        package,
+        permission_denied=permission_denied,
+    )
+    ctx.state.save("commerce", out)
+    note = "（财务目录无权限）" if permission_denied else ""
+    log(
+        f"Play 收入解析：{len(out['daily'])} 天订单 · {len(out['products'])} 个商品 · "
+        f"{len(out['earnings_monthly'])} 条月度结算 · "
+        f"{len(out['subscriptions_daily'])} 天订阅{note}"
+    )
+    return out
+
+
 # ── 3. 崩溃率与评论 ─────────────────────────────────────────────────────
 
 
@@ -228,7 +356,8 @@ def _vitals_freshness(metric_set: str, package: str, headers: dict) -> date | No
     （`end_date field should be at most the current freshness ...`）。延迟天数会变，
     写死偏移量迟早再撞，所以每次都按接口给的值来。
     """
-    url = f"https://playdeveloperreporting.googleapis.com/v1beta1/apps/{package}/{metric_set}"
+    encoded_pkg = urllib.parse.quote(package, safe="")
+    url = f"https://playdeveloperreporting.googleapis.com/v1beta1/apps/{encoded_pkg}/{metric_set}"
     try:
         meta = json.loads(http_get(url, headers))
     except RuntimeError:
@@ -242,24 +371,33 @@ def _vitals_freshness(metric_set: str, package: str, headers: dict) -> date | No
 
 
 def collect_vitals(ctx: CollectContext) -> RunResult:
-    """Android vitals：崩溃率 / ANR 率（日粒度）。
+    """Android vitals：崩溃率 / ANR / 慢启动 / 慢渲染（日粒度）+ 异常问题清单。
 
-    数据量较小时此接口可能返回空值。崩溃次数可从批量报告获取。
+    每个 metricSet 与 errorIssues 独立容错，某一项返回 400/403/404/空不影响其余项。
+    数据量较小时接口可能返回空值；崩溃次数仍可从批量报告获取。
     """
     package = _package(ctx)
+    encoded_pkg = urllib.parse.quote(package, safe="")
     token = google_token(ctx, "https://www.googleapis.com/auth/playdeveloperreporting")
     headers = {"Authorization": f"Bearer {token}"}
     out: dict[str, object] = {}
     rows_total = 0
-    for metric_set, metrics in (
-        ("crashRateMetricSet", ["crashRate", "distinctUsers"]),
-        ("anrRateMetricSet", ["anrRate", "distinctUsers"]),
-    ):
+    metric_sets_ok = 0
+
+    queries: tuple[tuple[str, list[str], list[str] | None], ...] = (
+        ("crashRateMetricSet", ["crashRate", "userPerceivedCrashRate", "distinctUsers"],
+         ["crashRate", "distinctUsers"]),
+        ("anrRateMetricSet", ["anrRate", "distinctUsers"], None),
+        ("slowStartRateMetricSet", ["slowStartRate", "distinctUsers"], None),
+        ("slowRenderingRateMetricSet", ["slowRenderingRate", "distinctUsers"], None),
+    )
+
+    for metric_set, metrics, fallback_metrics in queries:
         end = _vitals_freshness(metric_set, package, headers) or (today_utc() - timedelta(days=4))
         start = end - timedelta(days=60)
         url = (
             f"https://playdeveloperreporting.googleapis.com/v1beta1/"
-            f"apps/{package}/{metric_set}:query"
+            f"apps/{encoded_pkg}/{metric_set}:query"
         )
         payload = {
             "timelineSpec": {
@@ -270,15 +408,47 @@ def collect_vitals(ctx: CollectContext) -> RunResult:
             "metrics": metrics,
         }
         try:
-            out[metric_set] = http_post_json(url, payload, headers)
-            rows = len((out[metric_set] or {}).get("rows") or [])
+            try:
+                resp = http_post_json(url, payload, headers)
+            except PermissionDenied:
+                raise
+            except RuntimeError as exc:
+                if not fallback_metrics:
+                    raise
+                log(f"Play vitals（{metric_set}）降级指标重试：{str(exc)[:120]}")
+                resp = http_post_json(url, {**payload, "metrics": fallback_metrics}, headers)
+            out[metric_set] = resp
+            metric_sets_ok += 1
+            rows = len((resp or {}).get("rows") or [])
             rows_total += rows
             log(f"Play vitals：{metric_set} 已拉取 {rows} 天（数据最新到 {end}）")
         except (RuntimeError, PermissionDenied) as exc:
             log(f"⚠️  Play vitals（{metric_set}）跳过：{explain_denied(exc)}")
-            break  # 同一个 API，第一个失败后面必然一样
-    ctx.state.save("vitals", {"_updated_at": now_iso(), **out})
-    return RunResult(fetched=rows_total, stats={"metric_sets": len(out)})
+            continue
+
+    # ── 异常问题清单（errorIssues:search），独立容错 ──
+    issues_url = (
+        f"https://playdeveloperreporting.googleapis.com/v1beta1/"
+        f"apps/{encoded_pkg}/errorIssues:search?pageSize=20"
+    )
+    try:
+        issues_resp = json.loads(http_get(issues_url, headers))
+        out["errorIssues"] = issues_resp
+        issues_count = len((issues_resp or {}).get("errorIssues") or [])
+        log(f"Play vitals：errorIssues 已拉取 {issues_count} 条")
+    except (RuntimeError, PermissionDenied) as exc:
+        log(f"⚠️  Play vitals（errorIssues）跳过：{explain_denied(exc)}")
+
+    parsed = parse_vitals(out)
+    ctx.state.save("vitals", {"_updated_at": now_iso(), **out, **parsed})
+    return RunResult(
+        fetched=rows_total,
+        stats={
+            "metric_sets": metric_sets_ok,
+            "vitals_days": len(parsed["vitals_daily"]),
+            "error_issues": len(parsed["error_issues"]),
+        },
+    )
 
 
 def collect_reviews(ctx: CollectContext) -> RunResult:

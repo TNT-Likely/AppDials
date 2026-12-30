@@ -64,6 +64,11 @@ WEEKS = (
     ("crashes", "play", LAGS["play", "crashes_daily"], "Play crashes", "Play 崩溃", "/play-stability"),
 )
 REVIEW_BOARDS = {"ios": "/reputation", "play": "/play-ratings"}
+RATING_WEEKS = (
+    ("ios_rating_week", "ios", LAGS["apple", "ratings"], "/reputation"),
+    ("play_rating_week", "play", LAGS["play", "ratings_daily"], "/play-ratings"),
+)
+GLOBAL_APP_KEY = "_global"
 # A release is recent while a 14-day observation window can still include today.
 RELEASE_DAYS = 14
 # One push stays readable on a phone lock screen; the page lists everything.
@@ -72,6 +77,97 @@ MAX_LINES = 8
 
 def _store(source: str) -> str:
     return "App Store" if source == "ios" else "Google Play"
+
+
+def is_ack_active(entry, now: datetime | None = None) -> bool:
+    """True when an acknowledgment entry is permanent or has not yet expired."""
+    if not entry:
+        return False
+    if isinstance(entry, str):
+        return True
+    if not isinstance(entry, dict):
+        return False
+    until = entry.get("mute_until")
+    if not until:
+        return True
+    try:
+        expires = datetime.fromisoformat(until)
+    except (TypeError, ValueError):
+        return False
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    return current < expires
+
+
+def _load_setting_json(db, key: str, default):
+    row = db.get(Setting, key)
+    if not row or not row.value:
+        return default
+    try:
+        return json.loads(row.value)
+    except ValueError:
+        return default
+
+
+_RULE_FIELDS = {
+    "enabled", "channel_id", "low_rating_max", "instant_low_rating",
+    "crash_rate_pct", "crash_min_count", "crash_multiplier",
+    "download_drop_pct", "growth_min_base", "review_rating_drop",
+    "late_report_alert",
+}
+
+
+def _to_rule_dict(value) -> dict:
+    if value is None:
+        return {}
+    if hasattr(value, "model_dump"):
+        return value.model_dump()
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _extract_app_rules(raw) -> tuple[dict, dict[str, dict]]:
+    """Normalize AlertRules, {apps: ...}, {app_key: rule}, or flat threshold dict."""
+    if raw is None:
+        return {}, {}
+    data = _to_rule_dict(raw)
+    if "apps" in data and isinstance(data["apps"], dict):
+        default_rule = _to_rule_dict(data.get("defaults"))
+        per_app = {k: _to_rule_dict(v) for k, v in data["apps"].items()}
+        return default_rule, per_app
+    if any(k in _RULE_FIELDS for k in data):
+        return {k: v for k, v in data.items() if k in _RULE_FIELDS}, {}
+    return {}, {k: _to_rule_dict(v) for k, v in data.items() if isinstance(v, dict) or hasattr(v, "model_dump")}
+
+
+def _rule_for_app(app_key: str, default_rule: dict, per_app: dict[str, dict],
+                  extra_default: dict, extra_per_app: dict[str, dict]) -> dict:
+    merged = dict(default_rule)
+    if app_key in per_app:
+        merged.update(per_app[app_key])
+    if extra_default:
+        merged.update(extra_default)
+    if app_key in extra_per_app:
+        merged.update(extra_per_app[app_key])
+    return merged
+
+
+def _signal_acked(signal: dict, acks: dict[str, dict]) -> bool:
+    if not acks:
+        return False
+    candidates = {signal["alert_key"]}
+    if signal.get("category") == DELAY and signal.get("apps"):
+        candidates.add(f"delays:{signal['apps'][0]}")
+    elif signal.get("category") == COLLECTION and signal.get("connection") is not None:
+        candidates.add(f"collectors:{signal['connection']}:{signal.get('kind', 'failed')}")
+    if any(f"{GLOBAL_APP_KEY}:{ck}" in acks for ck in candidates):
+        return True
+    apps = signal.get("apps") or []
+    if not apps:
+        return False
+    return all(any(f"{app_key}:{ck}" in acks for ck in candidates) for app_key in apps)
 
 
 def utc_today() -> date:
@@ -87,8 +183,8 @@ def utc_today() -> date:
 
 def _signal(key, category, text_zh, text_en, href, *, apps=(), order=-1, source=None,
             level="alert", size=1.0, **details) -> dict:
-    return {"key": key, "category": category, "level": level, "apps": list(apps), "order": order,
-            "source": source, "href": href, "text_zh": text_zh, "text_en": text_en,
+    return {"key": key, "alert_key": key, "category": category, "level": level, "apps": list(apps),
+            "order": order, "source": source, "href": href, "text_zh": text_zh, "text_en": text_en,
             "size": size, **details}
 
 
@@ -149,8 +245,10 @@ def load_slices(db, keys=("meta", "health", "overview")) -> dict[int, dict[str, 
     return out
 
 
-def _delay_signals(app, health, today, order) -> list[dict]:
+def _delay_signals(app, health, today, order, rule: dict | None = None) -> list[dict]:
     """Reports later than their platform usually needs to publish them."""
+    if rule and not rule.get("late_report_alert", True):
+        return []
     out = []
     for row in (health or {}).get("freshness") or []:
         if not row.get("latest") or "expected" not in row:
@@ -169,9 +267,14 @@ def _delay_signals(app, health, today, order) -> list[dict]:
     return out
 
 
-def _growth_signals(app, meta, today, order) -> list[dict]:
+def _growth_signals(app, meta, today, order, rule: dict | None = None) -> list[dict]:
     out = []
     summary = (meta or {}).get("summary") or {}
+    rule = rule or {}
+    crash_min = int(rule.get("crash_min_count", 3))
+    crash_mult = float(rule.get("crash_multiplier", 2.0))
+    min_base = int(rule.get("growth_min_base", 10))
+    drop_pct = rule.get("download_drop_pct")
     for metric, source, lag, label_en, label_zh, board in WEEKS:
         week = summary.get(metric)
         if not week or week["current"] is None or week["previous"] is None:
@@ -179,10 +282,13 @@ def _growth_signals(app, meta, today, order) -> list[dict]:
         if (today - date.fromisoformat(week["end"])).days > lag:
             continue  # the change belongs to a week nobody can act on any more
         now, prev = week["current"], week["previous"]
+        delta = week.get("delta")
         if metric == "crashes":
-            unusual = now >= max(3, prev * 2)
+            unusual = now >= max(crash_min, prev * crash_mult)
+        elif drop_pct is not None:
+            unusual = prev >= min_base and delta is not None and delta <= -float(drop_pct)
         else:
-            unusual = prev >= 10 and abs(week["delta"] or 0) >= 30
+            unusual = prev >= min_base and abs(delta or 0) >= 30
         if not unusual:
             continue
         out.append(_signal(
@@ -191,8 +297,88 @@ def _growth_signals(app, meta, today, order) -> list[dict]:
             f"{app.name} · {label_en} {prev} → {now} (7 days ending {week['end']})",
             f"{board}?{urlencode({'app': app.key})}", apps=[app.key], order=order, source=source,
             level="alert" if metric == "crashes" else "notice",
-            size=now / prev if metric == "crashes" and prev else abs(week["delta"] or 0),
-            metric=metric, current=now, previous=prev, delta=week["delta"], end=week["end"]))
+            size=now / prev if metric == "crashes" and prev else abs(delta or 0),
+            metric=metric, current=now, previous=prev, delta=delta, end=week["end"]))
+    return out
+
+
+def _crash_rate_signal(app, reader: StateReader, meta, today, order,
+                       rule: dict | None = None) -> dict | None:
+    threshold = (rule or {}).get("crash_rate_pct")
+    if threshold is None:
+        return None
+    threshold = float(threshold)
+    lag = LAGS["play", "crashes_daily"]
+    play_series = reader.target("play", "series", {})
+    rows = [r for r in (play_series.get("crashes_daily") or [])
+            if r.get("date") and r.get("rate_pct") is not None]
+    rate = None
+    end = None
+    if rows:
+        end = max(r["date"] for r in rows)
+        try:
+            end_date = date.fromisoformat(end)
+        except ValueError:
+            return None
+        if (today - end_date).days > lag:
+            return None
+        start = (end_date - timedelta(days=6)).isoformat()
+        recent = [float(r["rate_pct"]) for r in rows if start <= r["date"] <= end]
+        if recent:
+            rate = max(recent)
+    else:
+        summary = (meta or {}).get("summary") or {}
+        crashes = summary.get("crashes") or {}
+        active = summary.get("play_active") or {}
+        if (crashes.get("current") is not None and crashes.get("end")
+                and active.get("current")):
+            try:
+                end_date = date.fromisoformat(crashes["end"])
+            except ValueError:
+                return None
+            if (today - end_date).days <= lag:
+                rate = round((crashes["current"] / 7.0) / active["current"] * 100, 3)
+                end = crashes["end"]
+    if rate is None or rate < threshold:
+        return None
+    return _signal(
+        f"{app.id}:crash_rate", CRASH,
+        f"{app.name} · Play 崩溃率 {rate:.2f}%（阈值 {threshold:g}%，截至 {end}）",
+        f"{app.name} · Play crash rate {rate:.2f}% (threshold {threshold:g}%, ending {end})",
+        f"/play-stability?{urlencode({'app': app.key})}", apps=[app.key], order=order,
+        source="play", level="alert", size=rate / threshold if threshold > 0 else rate or 1.0,
+        metric="crash_rate", rate_pct=round(rate, 3), threshold=threshold, end=end)
+
+
+def _rating_drop_signals(app, meta, today, order, rule: dict | None = None) -> list[dict]:
+    threshold = (rule or {}).get("review_rating_drop")
+    if threshold is None:
+        return []
+    threshold = float(threshold)
+    summary = (meta or {}).get("summary") or {}
+    out = []
+    for field, source, lag, board in RATING_WEEKS:
+        week = summary.get(field)
+        if (not week or week.get("current") is None or week.get("previous") is None
+                or not week.get("end")):
+            continue
+        try:
+            if (today - date.fromisoformat(week["end"])).days > lag:
+                continue
+        except ValueError:
+            continue
+        now_val, prev_val = float(week["current"]), float(week["previous"])
+        drop = round(prev_val - now_val, 4)
+        if drop < threshold:
+            continue
+        out.append(_signal(
+            f"{app.id}:rating_drop:{source}", REVIEW,
+            f"{app.name} · {_store(source)} 评分下降 {prev_val:.2f} → {now_val:.2f}（7 天对比，截至 {week['end']}）",
+            f"{app.name} · {_store(source)} rating dropped {prev_val:.2f} → {now_val:.2f} (7 days ending {week['end']})",
+            f"{board}?{urlencode({'app': app.key})}", apps=[app.key], order=order,
+            source=source, level="alert", size=drop,
+            metric=field, current=now_val, previous=prev_val, drop=round(drop, 2),
+            threshold=threshold, end=week["end"]))
     return out
 
 
@@ -244,9 +430,28 @@ def review_group(app, source, items, releases, today, order) -> dict | None:
                   "matched": len(matched)} if release else None))
 
 
-def _review_groups(db, app, overview, today, order) -> list[dict]:
-    reader = StateReader(db, app)
-    reviews = review_items(reader.target("apple", "reviews", {}), reader.target("play", "reviews", {}))
+def _app_review_items(apple: dict, play: dict, max_rating: int = 2) -> list[dict]:
+    if max_rating == 2:
+        return review_items(apple, play)
+    out = []
+    for source, data in (("ios", apple), ("play", play)):
+        for key, r in (data.get("reviews") or {}).items():
+            day = (r.get("created") or r.get("submitted") or "")[:10]
+            if day and 0 < (r.get("rating") or 0) <= max_rating:
+                out.append({"source": source, "id": key, "date": day, "rating": r["rating"],
+                            "title": r.get("title"), "text": r.get("body") or r.get("text"),
+                            "version": r.get("app_version"), "code": r.get("version_code"),
+                            "device": r.get("device")})
+    return sorted(out, key=lambda r: r["date"], reverse=True)
+
+
+def _review_groups(db, app, overview, today, order, rule: dict | None = None,
+                   *, reader: StateReader | None = None) -> list[dict]:
+    max_rating = max(1, min(5, int((rule or {}).get("low_rating_max", 2))))
+    reader = reader or StateReader(db, app)
+    reviews = _app_review_items(reader.target("apple", "reviews", {}),
+                                reader.target("play", "reviews", {}),
+                                max_rating=max_rating)
     start, end = (today - timedelta(days=6)).isoformat(), today.isoformat()
     recent: dict[str, list[dict]] = {"ios": [], "play": []}
     for review in reviews:
@@ -275,30 +480,48 @@ def ordered_apps(db) -> list[App]:
     return db.query(App).filter(App.enabled.is_(True)).order_by(App.sort, App.id).all()
 
 
-def delay_signals(db, today: date | None = None) -> list[dict]:
+def delay_signals(db, today: date | None = None, *, rules=None) -> list[dict]:
     """Only the delayed reports; the doctor and the monitor ask for these alone."""
     today = today or utc_today()
     slices = load_slices(db, ("health",))
+    default_rule, per_app = _extract_app_rules(rules) if rules is not None else ({}, {})
     return [signal for index, app in enumerate(ordered_apps(db))
-            for signal in _delay_signals(app, slices.get(app.id, {}).get("health"), today, index)]
+            for signal in _delay_signals(
+                app, slices.get(app.id, {}).get("health"), today, index,
+                _rule_for_app(app.key, default_rule, per_app, {}, {}))]
 
 
-def collect(db, today: date | None = None, *, apps=None, slices=None) -> list[dict]:
+def collect(db, today: date | None = None, *, apps=None, slices=None,
+            rules=None, thresholds=None, now: datetime | None = None) -> list[dict]:
     """Every signal that is true right now, in brief reading order."""
     today = today or utc_today()
     apps = apps if apps is not None else ordered_apps(db)
     order = {app.id: index for index, app in enumerate(apps)}
     slices = slices if slices is not None else load_slices(db)
+    raw_rules = rules if rules is not None else _load_setting_json(db, "alert_rules", {})
+    default_rule, per_app = _extract_app_rules(raw_rules)
+    extra_default, extra_per_app = _extract_app_rules(thresholds)
+    raw_acks = _load_setting_json(db, "alert_acks", {})
+    check_now = now or datetime.now(timezone.utc)
+    active_acks = {k: v for k, v in raw_acks.items() if is_ack_active(v, check_now)} if isinstance(raw_acks, dict) else {}
+
     signals = _collector_signals(db, order)
-    signals += [signal for index, app in enumerate(apps)
-                for signal in _delay_signals(app, (slices.get(app.id, {}).get("health")), today, index)]
     for index, app in enumerate(apps):
+        app_rule = _rule_for_app(app.key, default_rule, per_app, extra_default, extra_per_app)
         boards = slices.get(app.id, {})
-        signals += _growth_signals(app, boards.get("meta"), today, index)
-        signals += _review_groups(db, app, boards.get("overview"), today, index)
+        reader = StateReader(db, app)
+        signals += _delay_signals(app, boards.get("health"), today, index, app_rule)
+        signals += _growth_signals(app, boards.get("meta"), today, index, app_rule)
+        crash_rate = _crash_rate_signal(app, reader, boards.get("meta"), today, index, app_rule)
+        if crash_rate:
+            signals.append(crash_rate)
+        signals += _rating_drop_signals(app, boards.get("meta"), today, index, app_rule)
+        signals += _review_groups(db, app, boards.get("overview"), today, index, app_rule, reader=reader)
     backup = _backup_signal(db)
     if backup:
         signals.append(backup)
+    for signal in signals:
+        signal["acked"] = _signal_acked(signal, active_acks)
     return sorted(signals, key=reading_order)
 
 
@@ -313,11 +536,14 @@ def to_incidents(signals: list[dict]) -> dict[str, str]:
     Review groups become one incident per review so that each stays visible in
     the saved alert state and resolves on its own.
     """
-    out = {signal["key"]: signal["text_zh"] for signal in signals if signal["category"] != REVIEW}
-    for group in (signal for signal in signals if signal["category"] == REVIEW):
-        for item in group["items"]:
-            # The monitor groups new alerts by app and store using this sentence.
-            out[f"review:{group['app_id']}:{group['source']}:{item['id']}"] = group["app_name"]
+    out = {}
+    for signal in signals:
+        if signal["category"] == REVIEW and "items" in signal:
+            for item in signal["items"]:
+                # The monitor groups new alerts by app and store using this sentence.
+                out[f"review:{signal['app_id']}:{signal['source']}:{item['id']}"] = signal["app_name"]
+        else:
+            out[signal["key"]] = signal["text_zh"]
     return out
 
 
@@ -348,7 +574,7 @@ def _merge(signals: list[dict]) -> list[dict]:
         key = (f"collectors:{owner}:{first['kind']}" if name == "collectors"
                else f"delays:{owner}")
         if len(group) == 1:
-            out.append({**first, "key": key})
+            out.append({**first, "key": key, "alert_key": key})
         elif name == "collectors":
             keys = "、".join(signal["collector"] for signal in group)
             names = ", ".join(signal["collector"] for signal in group)
@@ -360,13 +586,15 @@ def _merge(signals: list[dict]) -> list[dict]:
                 text_zh = f"{first['connection_name']} · {count} 个采集器的看板重建失败：{keys}"
                 text_en = (f"{first['connection_name']} · {count} collectors with a failed "
                            f"dashboard rebuild: {names}")
-            out.append({**first, "key": key, "children": group,
+            out.append({**first, "key": key, "alert_key": key, "children": group,
+                        "acked": all(child.get("acked", False) for child in group),
                         "size": sum(signal["size"] for signal in group),
                         "text_zh": text_zh, "text_en": text_en})
         else:
             # Name the feed that is the most overdue beyond what its platform promises.
             worst = max(group, key=lambda signal: (signal["size"], signal["lag_days"]))
-            out.append({**worst, "key": key, "children": group,
+            out.append({**worst, "key": key, "alert_key": key, "children": group,
+                        "acked": all(child.get("acked", False) for child in group),
                         "size": sum(signal["size"] for signal in group),
                         "text_zh": (f"{first['app_name']} · {len(group)} 项数据延迟 · {worst['metric_name']} "
                                     f"滞后 {worst['lag_days']} 天（预期 {worst['expected']} 天）"),

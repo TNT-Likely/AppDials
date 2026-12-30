@@ -82,14 +82,14 @@ export default function Reputation() {
             ),
           },
           {
-            label: primaryCode ? t(`Rating · ${primaryCode}`, `评分 · ${primaryCode}`) : t("Baseline rating", "基线评分"),
+            label: primaryCode ? t(`Rating · ${primaryCode}`, `评分 · ${primaryCode}`) : t("Storefront rating", "主商店评分"),
             platform: "iOS",
-            value: primary ? round(primary.avg) : d.ratings?.baseline?.avg ?? null,
+            value: round(primary?.avg ?? null),
             unit: "★",
-            note: ratingCount(primary?.count ?? d.ratings?.baseline?.count),
+            note: ratingCount(primary?.count),
           },
           {
-            label: t(`Current version · ${primaryCode}`, `当前版本评分 · ${primaryCode}`),
+            label: primaryCode ? t(`Current version · ${primaryCode}`, `当前版本评分 · ${primaryCode}`) : t("Current version", "当前版本评分"),
             platform: "iOS",
             value: round(primary?.avg_current_version),
             unit: "★",

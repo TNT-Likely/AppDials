@@ -28,6 +28,13 @@ export default function Devices() {
   const q = d.app.key ? `?app=${encodeURIComponent(d.app.key)}` : "";
   const dims = d.download_dimensions ?? {};
   const byType = d.download_type_daily ?? [];
+  const perfAll = d.install_perf_daily ?? [];
+  const installPerf = perfAll.slice(-120);
+  const perfSuccess = perfAll.reduce((sum, row) => sum + row.success, 0);
+  const perfFailure = perfAll.reduce((sum, row) => sum + row.failure, 0);
+  const perfTotal = perfSuccess + perfFailure;
+  const perfRate = perfTotal > 0 ? ((perfSuccess / perfTotal) * 100).toFixed(2) : null;
+  const installChannels = (d.install_channels ?? []).map((row) => ({ ...row, name: displayText(row.name) }));
   const total = (arr?: { value: number }[]) => (arr ?? []).reduce((s, x) => s + x.value, 0);
 
   const devices = (dims.device ?? []).map((x) => ({ ...x, name: displayText(x.name) }));
@@ -168,6 +175,7 @@ export default function Devices() {
             </span>
           </div>
           <AreaChart
+            label={t("First-time downloads", "首次下载")}
             points={byType.slice(-120).map((x) => ({
               x: x.date.slice(5),
               y: Number(x["First-time download"] ?? 0),
@@ -185,6 +193,93 @@ export default function Devices() {
           />
         </Card>
       )}
+
+      <div className="w-grid">
+        <Card
+          className="span-7"
+          title={t("Install performance", "安装成功率与性能")}
+          source="ios"
+          hint={perfRate != null
+            ? t(
+                `Overall success rate: ${perfRate}% (${fmt(perfSuccess)} succeeded · ${fmt(perfFailure)} failed).`,
+                `累计安装成功率：${perfRate}%（成功 ${fmt(perfSuccess)} 次 · 失败 ${fmt(perfFailure)} 次）。`,
+              )
+            : undefined}
+          info={t(
+            "Daily app installation successes vs failures from App Store Connect Analytics.",
+            "来自 App Install Performance 报表的每日安装成功与失败次数。",
+          )}
+        >
+          {installPerf.length > 0 && (
+            <div className="legend">
+              <span className="item">
+                <span className="swatch" style={{ background: "var(--series-1)" }} />
+                {t("Success", "安装成功")}
+              </span>
+              <span className="item">
+                <span className="swatch" style={{ background: "var(--series-2)" }} />
+                {t("Failure", "安装失败")}
+              </span>
+            </div>
+          )}
+          <AreaChart
+            label={t("Success", "安装成功")}
+            points={installPerf.map((row) => ({
+              x: row.date.slice(5),
+              y: row.success,
+              label: row.date,
+            }))}
+            height={210}
+            overlay={{
+              label: t("Failure", "安装失败"),
+              color: "var(--series-2)",
+              points: installPerf.map((row) => ({
+                x: row.date.slice(5),
+                y: row.failure,
+                label: row.date,
+              })),
+            }}
+            emptyText={t("Waiting for App Install Performance reports.", "等待 App Install Performance 报表数据。")}
+          />
+          <DataTable
+            columns={[t("Date", "日期"), t("Success", "成功"), t("Failure", "失败"), t("Success rate", "成功率")]}
+            rows={installPerf
+              .slice()
+              .reverse()
+              .map((row) => {
+                const sum = row.success + row.failure;
+                return [
+                  row.date,
+                  fmt(row.success),
+                  fmt(row.failure),
+                  sum > 0 ? `${((row.success / sum) * 100).toFixed(1)}%` : "—",
+                ];
+              })}
+          />
+        </Card>
+
+        <Card
+          className="span-5"
+          title={t("Install channels", "安装渠道分布")}
+          source="ios"
+          info={t(
+            "App Store, TestFlight, and other installation channels from Platform App Installs.",
+            "来自 Platform App Installs 报表的安装渠道分布（含 App Store、TestFlight 等）。",
+          )}
+        >
+          {installChannels.length > 0 ? (
+            <>
+              <BarsH items={installChannels} color="var(--series-3)" suffix={t("", " 次")} />
+              <DataTable
+                columns={[t("Channel", "安装渠道"), t("Installs", "安装次数")]}
+                rows={installChannels.map((row) => [row.name, fmt(row.value)])}
+              />
+            </>
+          ) : (
+            <p className="empty">{t("Waiting for Platform App Installs reports.", "等待 Platform App Installs 报表数据。")}</p>
+          )}
+        </Card>
+      </div>
     </>
   );
 }

@@ -38,20 +38,20 @@ export const chapters = [
   {
     id: "new", title: t(`New in ${__APP_VERSION__}`, `${__APP_VERSION__} 新功能`),
     content: <>
-      <h2>{t("Widescreen layout and unified workspace", "宽屏布局与统一工作区")}</h2>
-      <p>{t("Dashboards now expand up to 1920px on a 12-column responsive grid, with aspect-ratio-aware charts sized for larger monitors. Dashboards and admin settings share the same unified sidebar workspace.",
-        "看板工作区现已扩展至最大 1920px，采用 12 列响应式网格，图表随屏幕宽高比自适应。数据看板与管理设置统一使用同一套侧栏工作区。")}</p>
+      <h2>{t("100% live metrics — no more frozen baselines", "100% 实测数据，全面告别静态基线")}</h2>
+      <p>{t("Legacy static baseline snapshots, unmaintainable MAU guesses and frozen peer benchmarks are retired and auto-cleaned on startup. Engagement now shows live Apple WAU/MAU, same-month DAU/MAU stickiness, 90-day active devices by territory, live daily/version crashes, real Cohort D1–D28 retention curves, install success rates, and web preview engagement.",
+        "彻底清理历史静态基线、不可更新的月活推算与同类对比，启动自动清除残留脏数据。活跃留存全面接入 Apple 实测 WAU/MAU、严格同月口径 DAU/MAU 粘性、近 90 天分地区活跃设备、每日/分版本崩溃、Cohort 加权留存曲线、安装成功率和网页预览互动。")}</p>
       <p><a href={t("./images/overview.png", "./images/overview-zh.png")}>
         <img width="2048" height="1168" loading="lazy" src={t("./images/overview.png", "./images/overview-zh.png")}
           alt={t("See a full-size overview dashboard with sample data", "查看用样例数据展示的总览看板原图")} />
       </a></p>
-      <h2>{t("Flicker-free loading and navigation", "无闪烁加载与平滑切换")}</h2>
-      <p>{t("Route changes stay inside the workspace shell with structured skeleton loading and a top progress indicator. Hovering sidebar items prefetches data before you click. Switching apps, periods or filters uses stale-while-revalidate transitions so the current view remains in place while fresh data loads.",
-        "页面切换保持在工作区内部，配合结构化骨架屏与顶部进度条。悬停侧栏项时会提前预取数据。切换应用、周期或筛选条件时保留当前视图并在后台刷新数据，避免页面闪白。")}</p>
-      <h2>{t("Streamlined navigation and focused pages", "精简导航与聚焦页面")}</h2>
-      <p>{t("Related platform views are grouped under page-level sub-tabs to keep the sidebar compact while preserving all previous URLs. Overview is simplified for clearer scanning. Releases organizes evidence into tabs and moves rollout settings and timeline events into drawers. Data health and Subscriptions are also split into dedicated tabs.",
-        "同一平台的相关子看板归并到页内子标签，侧栏更简洁，同时完整保留所有旧链接。数据总览排版更精简。版本复盘将证据区拆分为标签页，放量设置与时间轴事件改用抽屉编辑。数据健康与订阅推送同样按功能拆分为标签页。")}</p>
-      <p><Link to="/demo/overview">{t("Open live demo", "打开在线演示")} →</Link> · <Link to="/demo/releases">{t("Explore releases", "体验版本复盘")} →</Link></p>
+      <h2>{t("Direct store replies, anonymized GitHub Issues & Phased Release controls", "商店评论直回、脱敏 GitHub Issue 与分阶段放量控制")}</h2>
+      <p>{t("Reply directly to App Store and Google Play reviews from the Inbox with reusable templates, or turn bug reviews into redacted GitHub issues in one click. Release reviews now calibrate on iOS phased release start dates, surface Xcode diagnostics and Play error clusters, and let you Pause, Resume or Release to all right from the board.",
+        "在收件箱内直接回复 App Store 与 Google Play 评论并管理回复模板，或一键将反馈转为自动脱敏的 GitHub Issue。版本复盘支持以 iOS 分阶段放量首日校准基准，同屏呈现 Xcode 性能诊断与 Play 错误聚类，并可直接暂停、恢复或全量放量。")}</p>
+      <h2>{t("Play Revenue, Apple Subscriptions/Finance, Android Vitals & GitHub Traffic Archive", "Play 收入、Apple 订阅/财务、Android Vitals 与 GitHub 流量归档")}</h2>
+      <p>{t("Explore a dedicated Google Play Revenue board (original currencies preserved without synthetic FX), official Android Vitals curves, Apple Subscriptions & Finance settlements, permanent GitHub views/clones/referrers archiving beyond GitHub's 14-day window, and per-app alert rules with quiet hours and snooze.",
+        "新增 Google Play 收入看板（按原币种保留明细，不臆造汇率）、官方 Android Vitals 指标曲线、Apple 订阅与月度财务结算、突破官方 14 天限制的 GitHub 流量永久归档，以及支持单应用阈值、免打扰时段和静默确认的实时告警策略。")}</p>
+      <p><Link to="/demo/overview">{t("Open live demo", "打开在线演示")} →</Link> · <Link to="/demo/play-revenue">{t("Explore Play revenue", "查看 Play 收入")} →</Link> · <Link to="/demo/releases">{t("Explore releases", "体验版本复盘")} →</Link></p>
       <h2>{t("Browser-only yearly recaps", "免部署生成年度成绩单")}</h2>
       <p>{t("You can also turn an Apple daily sales report, a Google Play installs overview or a sample into a shareable PNG straight in your browser, with no account or server required.",
         "你也可以直接在浏览器中将 Apple 销售日报、Google Play 安装概览或内置样例生成可分享的 PNG 成绩单，无需注册或部署服务器。")}</p>

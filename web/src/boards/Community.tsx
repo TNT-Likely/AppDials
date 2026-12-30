@@ -1,5 +1,5 @@
 import { AreaChart, BarsH } from "../components/charts";
-import { Card, DataTable, InfoTip, KpiRow } from "../components/ui";
+import { Card, DataTable, InfoTip, KpiRow, SectionHeading } from "../components/ui";
 import { fmt, useMetrics } from "../data";
 import { t } from "../i18n";
 
@@ -17,6 +17,14 @@ export default function Community() {
     .map(([name, value]) => ({ name, value }))
     .sort((a, b) => b.value - a.value)
     .slice(0, 12);
+
+  const traffic = d.github_traffic;
+  const trafficDaily = traffic?.daily ?? [];
+  const referrers = traffic?.referrers ?? [];
+  const paths = traffic?.paths ?? [];
+  const hasTrafficData =
+    trafficDaily.length > 0 || traffic?.views_14d != null || traffic?.clones_14d != null;
+  const trafficRestricted = traffic?.status === "anonymous" || traffic?.status === "denied";
 
   return (
     <>
@@ -117,6 +125,240 @@ export default function Community() {
             rows={byTag.map((tag) => [tag.name, fmt(tag.value)])}
           />
         </Card>
+      )}
+
+      <SectionHeading
+        src="github"
+        title={t("Traffic & clones archive", "访问与克隆归档（突破 14 天限制）")}
+        note={traffic?.repo
+          ? `${traffic.repo}${traffic.updated_at ? ` · ${traffic.updated_at.slice(0, 10)}` : ""}`
+          : t("GitHub Traffic API archive", "GitHub Traffic API 永久归档")}
+      />
+
+      {trafficRestricted && (
+        <div className="alerts">
+          <div className="alert info">
+            <span className="ico">🔑</span>
+            <span className="txt">
+              <b>{t("GitHub token with traffic permission required", "需要具备仓库流量权限的 GITHUB_TOKEN")}</b>
+              {" · "}
+              {t(
+                "GitHub’s Traffic API requires a GITHUB_TOKEN with repository Push or Administration/Traffic access. Configuring one also raises the 60/hr anonymous rate limit so full stargazer history works for repositories with >500 stars.",
+                "GitHub Traffic API 需要具备仓库 Push / Administration / Traffic 权限的 GITHUB_TOKEN。配置后还可解除 60 次/小时的匿名限速，支持为超过 500 Star 的仓库完整回填 Star 历史。",
+              )}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {traffic?.status === "error" && (
+        <div className="alerts">
+          <div className="alert">
+            <span className="ico">⚠️</span>
+            <span className="txt">
+              <b>{t("Latest GitHub traffic sync failed", "最近一次 GitHub 流量同步失败")}</b>
+              {" · "}
+              {t("Check run logs under Settings → Run history.", "请在「管理 → 执行记录」查看错误详情。")}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {hasTrafficData ? (
+        <>
+          <KpiRow
+            dense
+            tiles={[
+              {
+                label: t("14d views", "近 14 天访问"),
+                platform: "GitHub",
+                value: traffic?.views_14d ?? null,
+                note: traffic?.views_14d_uniques != null
+                  ? t(`${fmt(traffic.views_14d_uniques)} unique`, `${fmt(traffic.views_14d_uniques)} 独立访客`)
+                  : undefined,
+              },
+              {
+                label: t("14d clones", "近 14 天克隆"),
+                platform: "GitHub",
+                value: traffic?.clones_14d ?? null,
+                note: traffic?.clones_14d_uniques != null
+                  ? t(`${fmt(traffic.clones_14d_uniques)} unique`, `${fmt(traffic.clones_14d_uniques)} 独立克隆者`)
+                  : undefined,
+              },
+              {
+                label: t("Archived days", "已永久归档天数"),
+                platform: "GitHub",
+                value: trafficDaily.length > 0 ? trafficDaily.length : null,
+                unit: t(" days", " 天"),
+                note: trafficDaily.length > 0
+                  ? `${trafficDaily[0].date} – ${trafficDaily.at(-1)!.date}`
+                  : undefined,
+              },
+            ]}
+          />
+
+          {trafficDaily.length > 0 && (
+            <div className="w-grid">
+              <Card
+                className="span-6"
+                title={t("Daily views", "每日访问趋势")}
+                source="github"
+                info={t(
+                  "GitHub retains only 14 days of traffic. AppDials appends each sync into a permanent local archive.",
+                  "GitHub 官方仅保留 14 天流量数据，AppDials 每次采集自动增量归档到本地。",
+                )}
+              >
+                <div className="legend">
+                  <span className="item">
+                    <span className="swatch" style={{ background: "var(--series-1)" }} />
+                    {t("Views", "访问次数")}
+                  </span>
+                  <span className="item">
+                    <span className="swatch" style={{ background: "var(--series-3)" }} />
+                    {t("Unique visitors", "独立访客")}
+                  </span>
+                </div>
+                <AreaChart
+                  label={t("Views", "访问次数")}
+                  points={trafficDaily.map((row) => ({ x: row.date.slice(5), y: row.views, label: row.date }))}
+                  color="var(--series-1)"
+                  height={220}
+                  overlay={{
+                    label: t("Unique visitors", "独立访客"),
+                    color: "var(--series-3)",
+                    points: trafficDaily.map((row) => ({
+                      x: row.date.slice(5),
+                      y: row.views_uniques,
+                      label: row.date,
+                    })),
+                  }}
+                />
+                <DataTable
+                  columns={[t("Date", "日期"), t("Views", "访问次数"), t("Unique", "独立访客")]}
+                  rows={trafficDaily
+                    .slice()
+                    .reverse()
+                    .slice(0, 120)
+                    .map((row) => [row.date, fmt(row.views), fmt(row.views_uniques)])}
+                />
+              </Card>
+
+              <Card
+                className="span-6"
+                title={t("Daily clones", "每日克隆趋势")}
+                source="github"
+                info={t(
+                  "Daily git clone count and unique cloners archived over time.",
+                  "永久归档的每日 git clone 次数与独立克隆者数。",
+                )}
+              >
+                <div className="legend">
+                  <span className="item">
+                    <span className="swatch" style={{ background: "var(--series-2)" }} />
+                    {t("Clones", "克隆次数")}
+                  </span>
+                  <span className="item">
+                    <span className="swatch" style={{ background: "var(--src-github)" }} />
+                    {t("Unique cloners", "独立克隆者")}
+                  </span>
+                </div>
+                <AreaChart
+                  label={t("Clones", "克隆次数")}
+                  points={trafficDaily.map((row) => ({ x: row.date.slice(5), y: row.clones, label: row.date }))}
+                  color="var(--series-2)"
+                  height={220}
+                  overlay={{
+                    label: t("Unique cloners", "独立克隆者"),
+                    color: "var(--src-github)",
+                    points: trafficDaily.map((row) => ({
+                      x: row.date.slice(5),
+                      y: row.clones_uniques,
+                      label: row.date,
+                    })),
+                  }}
+                />
+                <DataTable
+                  columns={[t("Date", "日期"), t("Clones", "克隆次数"), t("Unique", "独立克隆者")]}
+                  rows={trafficDaily
+                    .slice()
+                    .reverse()
+                    .slice(0, 120)
+                    .map((row) => [row.date, fmt(row.clones), fmt(row.clones_uniques)])}
+                />
+              </Card>
+            </div>
+          )}
+
+          {(referrers.length > 0 || paths.length > 0) && (
+            <div className="w-grid">
+              <Card
+                className="span-6"
+                title={t("Top referrers", "来源排行")}
+                source="github"
+                info={t("Top referring sites over the last 14 days.", "近 14 天引流最多的外部来源站点。")}
+              >
+                {referrers.length > 0 ? (
+                  <DataTable
+                    open
+                    columns={[t("Referrer", "来源"), t("Views", "访问"), t("Unique", "独立访客")]}
+                    rows={referrers.map((item) => [item.referrer, fmt(item.count), fmt(item.uniques)])}
+                  />
+                ) : (
+                  <p className="empty">{t("No referrers recorded in the last 14 days.", "近 14 天暂无来源数据。")}</p>
+                )}
+              </Card>
+
+              <Card
+                className="span-6"
+                title={t("Popular paths", "热门路径")}
+                source="github"
+                info={t("Most visited repository pages over the last 14 days.", "近 14 天访问量最高的仓库页面路径。")}
+              >
+                {paths.length > 0 ? (
+                  <div className="scroll-x">
+                    <table className="data">
+                      <thead>
+                        <tr>
+                          <th>{t("Path", "路径")}</th>
+                          <th style={{ textAlign: "left" }}>{t("Title", "页面标题")}</th>
+                          <th>{t("Views", "访问")}</th>
+                          <th>{t("Unique", "独立访客")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {paths.map((item) => (
+                          <tr key={item.path}>
+                            <td style={{ overflowWrap: "anywhere", fontFamily: "var(--mono)", fontSize: 12 }}>
+                              {item.path}
+                            </td>
+                            <td style={{ textAlign: "left", fontFamily: "inherit", overflowWrap: "anywhere", color: "var(--ink-2)" }}>
+                              {item.title || "—"}
+                            </td>
+                            <td>{fmt(item.count)}</td>
+                            <td>{fmt(item.uniques)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="empty">{t("No popular paths recorded in the last 14 days.", "近 14 天暂无热门路径数据。")}</p>
+                )}
+              </Card>
+            </div>
+          )}
+        </>
+      ) : (
+        !trafficRestricted && traffic?.status !== "error" && (
+          <Card title={t("Traffic archive", "流量归档")} source="github">
+            <p className="empty">
+              {t(
+                "Run the GitHub collector with a GITHUB_TOKEN that has repository Push/Administration permission to start archiving daily views, clones, referrers, and popular paths beyond GitHub’s 14-day window.",
+                "配置具备仓库 Push / Administration 权限的 GITHUB_TOKEN 并运行 GitHub 采集器后，即可持续归档突破 14 天限制的访问量、克隆量、来源与热门路径数据。",
+              )}
+            </p>
+          </Card>
+        )
       )}
     </>
   );

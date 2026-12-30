@@ -64,6 +64,14 @@ export async function sampleRequest(path: string, init?: RequestInit) {
   const q = url.searchParams;
   const index = await fixture<Index>("index");
   if (route === "inbox") return demoInbox(index.inbox, url, init);
+  if (route === "inbox/templates" && (!init?.method || init.method === "GET")) {
+    return {
+      templates: [
+        { id: "thanks", title: t("Thank you", "感谢支持"), body: t("Thanks for the review! We appreciate your support.", "感谢你的评价与支持，我们会继续打磨产品。") },
+        { id: "investigating", title: t("Investigating", "正在排查"), body: t("Sorry for the trouble. We are investigating this issue and will ship a fix soon.", "很抱歉带来不便，我们正在定位该问题，将尽快发布修复版本。") },
+      ],
+    };
+  }
   if (route === "boards/apps") return index.apps;
   if (route === "portfolio") return index.portfolio;
   if (route === "reports/periods") return index.periods[q.get("cadence")!];

@@ -1,5 +1,5 @@
-import { Fragment, useState } from "react";
-import { AreaChart, BarsH, BenchmarkRow, regionLabel } from "../components/charts";
+import { Fragment, useState, type ReactNode } from "react";
+import { AreaChart, BarsH, regionLabel } from "../components/charts";
 import { Coverage, useComparisonPeriod } from "../components/ComparisonPeriod";
 import { Select } from "../components/controls";
 import { Icon } from "../components/Icon";
@@ -160,70 +160,95 @@ export default function Acquisition() {
   const impressions = stageValue("展示次数");
   const pageViews = stageValue("产品页浏览");
   const downloads = stageValue("首次下载");
-  const conversion = (d.benchmarks ?? []).find((b) => b.metric === "转化率");
-  const webRef = (d.sources ?? []).find((s) => s.name.includes("网页"));
-  const main = d.github?.latest?.[d.app?.main_repo ?? ""];
+  const conversionRate = downloads != null && impressions
+    ? Number(((downloads / impressions) * 100).toFixed(1))
+    : null;
+
   const disc = (d.discovery_daily ?? []).slice(-120);
   const territories = (d.territories ?? []).map(row => ({ ...row, name: regionLabel(row.name) }));
-  const sources = (d.sources ?? []).map(row => ({ ...row, name: displayText(row.name) }));
   const appNames: Record<string, string> = {
     微信: "WeChat", 豆包: "Doubao", 酷安: "Coolapk", "Via 浏览器": "Via Browser",
   };
   const referrers = (d.referrers ?? []).map(row => ({
     ...row, name: t(appNames[row.name] ?? row.name, row.name),
   }));
+  const webPreviewDaily = (d.web_preview_daily ?? []).slice(-120);
+  const webPreviewBrowsers = (d.web_preview_dims?.browser ?? []).map(row => ({
+    ...row, name: displayText(row.name),
+  }));
+  const webPreviewDevices = (d.web_preview_dims?.device ?? []).map(row => ({
+    ...row, name: displayText(row.name),
+  }));
+  const hasWebPreview = webPreviewDaily.length > 0 || webPreviewBrowsers.length > 0 || webPreviewDevices.length > 0;
+  const installChannels = (d.install_channels ?? []).map(row => ({
+    ...row, name: displayText(row.name),
+  }));
 
   const rate = (current?: number | null, previous?: number | null) =>
     current != null && previous ? `${((current / previous) * 100).toFixed(1)}%` : "—";
 
-  const hasWebRef = Boolean(webRef && main?.stars != null);
-  const hasBench = Boolean(conversion);
-  const hasReferrers = referrers.length > 0;
-  const benchCard = conversion && (
+  const breakdownCards: ReactNode[] = [
     <Card
-      title={t("Peer benchmarks", "转化率的同类对比")}
-      info={t("Conversion rate against the App Store peer group.", "与 App Store 同类应用的转化率对比。")}
-    >
-      <div className="bench">
-        <BenchmarkRow
-          metric={displayText(conversion.metric)}
-          value={conversion.value}
-          p25={conversion.p25}
-          p50={conversion.p50}
-          p75={conversion.p75}
-          lowerIsBetter={conversion.lower_is_better}
-        />
-      </div>
-    </Card>
-  );
-  const webRefCard = webRef && main?.stars != null && (
-    <Card
-      title={t("Web referrals and GitHub", "网页引荐与 GitHub")}
-      info={t("Web referrals combine all websites. GitHub traffic is not attributed separately.",
-        "网页引荐包含所有站点，无法单独归因到 GitHub。")}
-    >
-      <DataTable open columns={["GitHub Stars", t("Release downloads", "版本下载"), t("Web referrals/day", "日均网页引荐")]}
-        rows={[[fmt(main.stars), fmt(main.release_downloads_total), fmt(webRef.value)]]} />
-    </Card>
-  );
-  const referrersCard = hasReferrers && (
-    <Card
-      title={t("Referring apps", "引荐来源应用")}
+      key="territories"
+      title={t("Downloads by region", "下载地区分布")}
       source="ios"
-      info={t("Apple identifies the referring app only for downloads through app links. Search and browse traffic are excluded.",
-        "仅 App 引荐下载有来源 App 的标识，商店搜索和浏览流量不在此列。")}
+      info={t("First-time downloads across all available sales reports.", "销售报告口径，全部已入库的日期累计。")}
     >
-      <BarsH
-        items={referrers.slice(0, 10)}
-        color="var(--series-2)"
-        suffix={t("", " 次")}
-      />
+      <BarsH items={territories} />
       <DataTable
-        columns={[t("Referring app", "来源 App"), "Bundle ID", t("Downloads", "带来下载")]}
-        rows={referrers.slice(0, 12).map((r) => [r.name, r.bundle, fmt(r.value)])}
+        columns={[t("Region", "地区"), t("First-time downloads", "首次下载")]}
+        rows={territories.map(row => [row.name, fmt(row.value)])}
       />
-    </Card>
-  );
+    </Card>,
+  ];
+
+  if (referrers.length > 0) {
+    breakdownCards.push(
+      <Card
+        key="referrers"
+        title={t("Referring apps", "引荐来源应用")}
+        source="ios"
+        info={t(
+          "Apple identifies the referring app only for downloads through app links. Search and browse traffic are excluded.",
+          "仅 App 引荐下载有来源 App 的标识，商店搜索和浏览流量不在此列。",
+        )}
+      >
+        <BarsH
+          items={referrers.slice(0, 10)}
+          color="var(--series-2)"
+          suffix={t("", " 次")}
+        />
+        <DataTable
+          columns={[t("Referring app", "来源 App"), "Bundle ID", t("Downloads", "带来下载")]}
+          rows={referrers.slice(0, 12).map((row) => [row.name, row.bundle, fmt(row.value)])}
+        />
+      </Card>,
+    );
+  }
+
+  if (installChannels.length > 0) {
+    breakdownCards.push(
+      <Card
+        key="channels"
+        title={t("Install channels", "安装渠道")}
+        source="ios"
+        info={t(
+          "Installs broken down by distribution channel (App Store, TestFlight, and others) from Platform App Installs.",
+          "按分发渠道（App Store、TestFlight 等）拆分的安装量，来自 Platform App Installs 报表。",
+        )}
+      >
+        <BarsH
+          items={installChannels}
+          color="var(--series-3)"
+          suffix={t("", " 次")}
+        />
+        <DataTable
+          columns={[t("Channel", "渠道"), t("Installs", "安装次数")]}
+          rows={installChannels.map((row) => [row.name, fmt(row.value)])}
+        />
+      </Card>,
+    );
+  }
 
   return (
     <>
@@ -251,8 +276,8 @@ export default function Acquisition() {
             note: t(`${rate(pageViews, impressions)} of impressions`, `展示的 ${rate(pageViews, impressions)}`) },
           { label: t("First-time downloads", "首次下载"), value: downloads,
             note: t(`${rate(downloads, pageViews)} of page views`, `浏览的 ${rate(downloads, pageViews)}`) },
-          { label: t("Conversion rate", "转化率"), value: conversion?.value ?? null, unit: "%",
-            note: conversion?.p75 != null ? t(`Peer P75: ${conversion.p75}%`, `同类 P75 为 ${conversion.p75}%`) : undefined },
+          { label: t("Conversion rate", "转化率"), value: conversionRate, unit: "%",
+            note: t("First downloads / impressions · 90d", "首次下载 ÷ 展示 · 近 90 天实测") },
         ]}
       />
 
@@ -297,11 +322,11 @@ export default function Acquisition() {
               </div>
               <AreaChart
                 label={t("Impressions", "展示次数")}
-                points={disc.map((x) => ({ x: x.date.slice(5), y: x.impressions, label: x.date }))}
+                points={disc.map((row) => ({ x: row.date.slice(5), y: row.impressions, label: row.date }))}
                 height={220}
                 overlay={{
                   label: t("Product page views", "产品页浏览"),
-                  points: disc.map((x) => ({ x: x.date.slice(5), y: x.page_views, label: x.date })),
+                  points: disc.map((row) => ({ x: row.date.slice(5), y: row.page_views, label: row.date })),
                 }}
               />
               <DataTable
@@ -309,11 +334,11 @@ export default function Acquisition() {
                 rows={disc
                   .slice()
                   .reverse()
-                  .map((x) => [
-                    x.date,
-                    fmt(x.impressions),
-                    fmt(x.page_views),
-                    x.impressions ? `${((x.page_views / x.impressions) * 100).toFixed(1)}%` : "—",
+                  .map((row) => [
+                    row.date,
+                    fmt(row.impressions),
+                    fmt(row.page_views),
+                    row.impressions ? `${((row.page_views / row.impressions) * 100).toFixed(1)}%` : "—",
                   ])}
               />
             </Card>
@@ -321,49 +346,83 @@ export default function Acquisition() {
         </div>
       )}
 
-      <div className="grid2">
-        <Card
-          title={t("Downloads by region", "下载地区分布")}
-          info={t("First-time downloads across all available sales reports.", "销售报告口径，全部已入库的日期累计。")}
-        >
-          <BarsH items={territories} />
-          <DataTable
-            columns={[t("Region", "地区"), t("First-time downloads", "首次下载")]}
-            rows={territories.map(row => [row.name, fmt(row.value)])}
-          />
-        </Card>
+      {breakdownCards.length === 1 && breakdownCards[0]}
+      {breakdownCards.length === 2 && <div className="grid2">{breakdownCards}</div>}
+      {breakdownCards.length >= 3 && <div className="grid3">{breakdownCards}</div>}
 
+      {hasWebPreview && (
         <Card
-          title={t("Traffic sources", "流量来源")}
-          info={t("Average daily unique devices viewing the product page.", "产品页浏览的日均独立设备数。")}
+          title={t("Web preview engagement", "网页商店预览互动")}
+          source="ios"
+          info={t(
+            "App Store web preview page views and taps from desktop or in-app mobile browsers (not included in native App Store discovery).",
+            "桌面浏览器或微信等内嵌 WebView 访问网页版 App Store 产品页的浏览与点击互动，不含在商店 App 内曝光中。",
+          )}
         >
-          <BarsH items={sources} suffix={t("/day", " /天")} />
-          <DataTable
-            columns={[t("Source", "来源"), t("Devices per day", "日均独立设备")]}
-            rows={sources.map(row => [row.name, fmt(row.value)])}
-          />
-        </Card>
-      </div>
+          {webPreviewDaily.length > 0 && (
+            <>
+              <div className="legend">
+                <span className="item">
+                  <span className="swatch" style={{ background: "var(--series-1)" }} />
+                  {t("Page views", "网页浏览")}
+                </span>
+                <span className="item">
+                  <span className="swatch" style={{ background: "var(--series-2)" }} />
+                  {t("Taps", "点击次数")}
+                </span>
+              </div>
+              <AreaChart
+                label={t("Page views", "网页浏览")}
+                points={webPreviewDaily.map((row) => ({
+                  x: row.date.slice(5),
+                  y: row.page_views,
+                  label: row.date,
+                }))}
+                height={210}
+                overlay={{
+                  label: t("Taps", "点击次数"),
+                  points: webPreviewDaily.map((row) => ({
+                    x: row.date.slice(5),
+                    y: row.taps,
+                    label: row.date,
+                  })),
+                }}
+              />
+              <DataTable
+                columns={[t("Date", "日期"), t("Page views", "网页浏览"), t("Taps", "点击次数"), t("Tap rate", "点击率")]}
+                rows={webPreviewDaily
+                  .slice()
+                  .reverse()
+                  .map((row) => [
+                    row.date,
+                    fmt(row.page_views),
+                    fmt(row.taps),
+                    row.page_views ? `${((row.taps / row.page_views) * 100).toFixed(1)}%` : "—",
+                  ])}
+              />
+            </>
+          )}
 
-      {hasReferrers && (hasBench || hasWebRef) ? (
-        <div className="grid2">
-          <div className="w-stack">
-            {benchCard}
-            {webRefCard}
-          </div>
-          {referrersCard}
-        </div>
-      ) : hasBench && hasWebRef ? (
-        <div className="grid2">
-          {benchCard}
-          {webRefCard}
-        </div>
-      ) : (
-        <>
-          {benchCard}
-          {referrersCard}
-          {webRefCard}
-        </>
+          {(webPreviewBrowsers.length > 0 || webPreviewDevices.length > 0) && (
+            <div
+              className={webPreviewBrowsers.length > 0 && webPreviewDevices.length > 0 ? "grid2" : undefined}
+              style={{ marginTop: webPreviewDaily.length > 0 ? 16 : 0, marginBottom: 0 }}
+            >
+              {webPreviewBrowsers.length > 0 && (
+                <div>
+                  <h4 className="sub">{t("By browser", "按浏览器")}</h4>
+                  <BarsH items={webPreviewBrowsers.slice(0, 10)} suffix={t("", " 次")} />
+                </div>
+              )}
+              {webPreviewDevices.length > 0 && (
+                <div>
+                  <h4 className="sub">{t("By device", "按设备")}</h4>
+                  <BarsH items={webPreviewDevices.slice(0, 10)} color="var(--series-3)" suffix={t("", " 次")} />
+                </div>
+              )}
+            </div>
+          )}
+        </Card>
       )}
     </>
   );

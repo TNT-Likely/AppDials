@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 from datetime import date
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from urllib.parse import unquote
 
 from .crashes import parse_crashes
@@ -250,17 +250,39 @@ def parse_analytics_raw(read_rows) -> dict:
 
     # ① 会话 → 真实 DAU（Unique Devices 按天去重不可加，这里取分组最大值，是下界）
     sessions: dict[str, dict] = {}
+    sessions_territory_daily: dict[str, dict[str, int]] = {}
     for row in read_rows("App_Sessions_Standard"):
         day = row.get("Date")
-        if not day:
+        if not day or day == "Date":
             continue
         e = sessions.setdefault(day, {"sessions": 0, "duration": 0, "max_unique": 0})
         e["sessions"] += num(row, "Sessions")
         e["duration"] += num(row, "Total Session Duration")
-        e["max_unique"] = max(e["max_unique"], num(row, "Unique Devices"))
+        uniq = num(row, "Unique Devices")
+        e["max_unique"] = max(e["max_unique"], uniq)
+        territory = (row.get("Territory") or "").strip()
+        if territory:
+            td = sessions_territory_daily.setdefault(day, {})
+            td[territory] = td.get(territory, 0) + uniq
     out["sessions_daily"] = [
         {"date": d, **v} for d, v in sorted(sessions.items())
     ]
+
+    recent_territory_days = sorted(sessions_territory_daily)[-90:]
+    if recent_territory_days:
+        num_days = len(recent_territory_days)
+        terr_totals: dict[str, int] = {}
+        for d in recent_territory_days:
+            for terr, val in sessions_territory_daily[d].items():
+                terr_totals[terr] = terr_totals.get(terr, 0) + val
+        ranked_territories = [
+            {"name": terr, "value": avg}
+            for terr, total in sorted(terr_totals.items(), key=lambda kv: (-kv[1], kv[0]))
+            if (avg := round(total / num_days, 1)) > 0
+        ]
+        out["active_by_territory_90d"] = ranked_territories[:15]
+    else:
+        out["active_by_territory_90d"] = []
 
     # ② 安装与删除 → 卸载
     # 苹果把手动、自动更新也记成 Install，需按 Download Type 单独计数。
@@ -469,3 +491,250 @@ def parse_analytics_raw(read_rows) -> dict:
     out["install_channels"] = [{"name": k, "value": v}
                                for k, v in sorted(chan.items(), key=lambda kv: -kv[1])]
     return out
+
+
+# ── Subscriptions / Finance / Diagnostics 解析 ──────────────────────────
+
+
+def _safe_int(row: dict, key: str) -> int:
+    raw = (row.get(key) or "").replace(",", "").strip()
+    if not raw:
+        return 0
+    try:
+        return int(raw)
+    except ValueError:
+        try:
+            return int(float(raw))
+        except ValueError:
+            return 0
+
+
+def parse_subscription_tsv(tsv: str) -> dict[str, dict]:
+    """SUBSCRIPTION SUMMARY TSV（version=1_3）→ 按 App Apple ID 汇总活跃订阅与产品明细。"""
+    result: dict[str, dict] = {}
+    products_by_app: dict[str, dict[str, dict]] = {}
+    for row in csv.DictReader(io.StringIO(tsv.lstrip("\ufeff")), delimiter="\t"):
+        app_id = (row.get("App Apple ID") or row.get("Apple Identifier") or "").strip()
+        if not app_id:
+            continue
+        active_paid = (
+            _safe_int(row, "Active Standard Price Subscriptions")
+            + _safe_int(row, "Active Pay Up Front Introductory Offer Subscriptions")
+            + _safe_int(row, "Active Pay As You Go Introductory Offer Subscriptions")
+            + _safe_int(row, "Active Offer Code Subscriptions")
+        )
+        free_trial = _safe_int(row, "Active Free Trial Introductory Offer Subscriptions")
+        billing_retry = _safe_int(row, "Billing Retry")
+        grace_period = (
+            _safe_int(row, "Grace Period")
+            if "Grace Period" in row
+            else (
+                _safe_int(row, "Billing Grace Period")
+                if "Billing Grace Period" in row
+                else _safe_int(row, "Active Billing Grace Period Subscriptions")
+            )
+        )
+
+        entry = result.setdefault(
+            app_id,
+            {
+                "active_paid": 0,
+                "free_trial": 0,
+                "grace_period": 0,
+                "billing_retry": 0,
+                "products": [],
+            },
+        )
+        entry["active_paid"] += active_paid
+        entry["free_trial"] += free_trial
+        entry["grace_period"] += grace_period
+        entry["billing_retry"] += billing_retry
+
+        sub_name = (row.get("Subscription Name") or "").strip()
+        sub_id = (row.get("Subscription Apple ID") or "").strip()
+        prod_key = sub_id or sub_name
+        if prod_key:
+            prod = products_by_app.setdefault(app_id, {}).setdefault(
+                prod_key,
+                {"name": sub_name or sub_id, "active_paid": 0, "free_trial": 0},
+            )
+            if sub_name and prod["name"] == sub_id:
+                prod["name"] = sub_name
+            prod["active_paid"] += active_paid
+            prod["free_trial"] += free_trial
+
+    for app_id, entry in result.items():
+        entry["products"] = sorted(
+            products_by_app.get(app_id, {}).values(),
+            key=lambda p: (-(p["active_paid"] + p["free_trial"]), -p["active_paid"], p["name"]),
+        )
+    return result
+
+
+_SUBSCRIPTION_EVENT_MAP = {
+    "subscribe": "subscribe",
+    "reactivate": "subscribe",
+    "resubscribe": "subscribe",
+    "start introductory offer": "trial_start",
+    "start free trial": "trial_start",
+    "free trial": "trial_start",
+    "paid subscription from introductory offer": "trial_convert",
+    "paid subscription from free trial": "trial_convert",
+    "renew": "renew",
+    "renewal": "renew",
+    "cancel": "cancel",
+    "cancel introductory offer": "cancel",
+    "cancel free trial": "cancel",
+    "refund": "refund",
+}
+
+
+def parse_subscription_event_tsv(tsv: str) -> dict[str, dict]:
+    """SUBSCRIPTION_EVENT SUMMARY TSV（version=1_3）→ 按 App Apple ID 统计订阅事件。"""
+    result: dict[str, dict] = {}
+    for row in csv.DictReader(io.StringIO(tsv.lstrip("\ufeff")), delimiter="\t"):
+        app_id = (row.get("App Apple ID") or row.get("Apple Identifier") or "").strip()
+        if not app_id:
+            continue
+        raw_qty = (row.get("Quantity") or row.get("Units") or "").replace(",", "").strip()
+        if raw_qty:
+            try:
+                qty = int(raw_qty)
+            except ValueError:
+                try:
+                    qty = int(float(raw_qty))
+                except ValueError:
+                    continue
+        else:
+            qty = 1
+
+        entry = result.setdefault(
+            app_id,
+            {
+                "subscribe": 0,
+                "trial_start": 0,
+                "trial_convert": 0,
+                "renew": 0,
+                "cancel": 0,
+                "refund": 0,
+            },
+        )
+        event = (row.get("Event") or "").strip().lower()
+        bucket = _SUBSCRIPTION_EVENT_MAP.get(event)
+        if bucket:
+            entry[bucket] += qty
+    return result
+
+
+def parse_finance_tsv(tsv: str) -> dict[str, list[dict]]:
+    """FINANCIAL TSV → 按 (App Key, Currency) 聚合月度销量与分成（proceeds）。"""
+    by_app: dict[str, dict[str, dict]] = {}
+    for row in csv.DictReader(io.StringIO(tsv.lstrip("\ufeff")), delimiter="\t"):
+        start_date = (row.get("Start Date") or "").strip()
+        if start_date.startswith("Total_"):
+            continue
+        app_key = (
+            (row.get("Apple Identifier") or "").strip()
+            or (row.get("SKU") or "").strip()
+            or (row.get("Vendor Identifier") or "").strip()
+            or (row.get("Title") or "").strip()
+        )
+        if not app_key:
+            continue
+
+        raw_qty = (row.get("Quantity") or row.get("Units") or "").replace(",", "").strip()
+        raw_ext = (row.get("Extended Partner Share") or "").replace(",", "").strip()
+        try:
+            units = int(raw_qty) if raw_qty else 0
+        except ValueError:
+            try:
+                units = int(Decimal(raw_qty))
+            except (InvalidOperation, ValueError):
+                continue
+        try:
+            proceeds = Decimal(raw_ext) if raw_ext else Decimal("0")
+        except InvalidOperation:
+            continue
+        if not proceeds.is_finite():
+            continue
+
+        currency = (row.get("Partner Share Currency") or "").strip().upper() or "UNKNOWN"
+        cur_entry = by_app.setdefault(app_key, {}).setdefault(
+            currency, {"units": 0, "proceeds": Decimal("0")}
+        )
+        cur_entry["units"] += units
+        cur_entry["proceeds"] += proceeds
+
+    out: dict[str, list[dict]] = {}
+    for app_key, cur_map in by_app.items():
+        items = [
+            {
+                "currency": cur,
+                "units": vals["units"],
+                "proceeds": float(vals["proceeds"].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+            }
+            for cur, vals in cur_map.items()
+        ]
+        items.sort(key=lambda item: (-item["proceeds"], item["currency"]))
+        out[app_key] = items
+    return out
+
+
+DIAGNOSTIC_METRIC_CATEGORIES = {
+    "LAUNCH", "HANG", "MEMORY", "DISK", "BATTERY", "TERMINATION",
+}
+
+
+def parse_perf_power_metrics(payload: dict) -> list[dict]:
+    """解析 Apple perfPowerMetrics JSON → 按类别提取摘要性能指标。"""
+    metrics_out: list[dict] = []
+    if not isinstance(payload, dict):
+        return metrics_out
+
+    for product in payload.get("productData") or []:
+        if not isinstance(product, dict):
+            continue
+        platform = product.get("platform")
+        for category in product.get("metricCategories") or []:
+            if not isinstance(category, dict):
+                continue
+            cat_id = (category.get("identifier") or "").strip().upper()
+            if cat_id not in DIAGNOSTIC_METRIC_CATEGORIES:
+                continue
+            for metric in category.get("metrics") or []:
+                if not isinstance(metric, dict):
+                    continue
+                metric_id = (metric.get("identifier") or "").strip()
+                raw_unit = metric.get("unit")
+                if isinstance(raw_unit, dict):
+                    unit = raw_unit.get("displayName") or raw_unit.get("identifier") or ""
+                else:
+                    unit = str(raw_unit or "")
+                datasets = [ds for ds in (metric.get("datasets") or []) if isinstance(ds, dict)]
+                agg = [
+                    ds for ds in datasets
+                    if not (ds.get("filterCriteria") or {}).get("device")
+                    or str((ds.get("filterCriteria") or {}).get("device", "")).startswith("all_")
+                ]
+                chosen = agg if agg else datasets[:1]
+                for ds in chosen:
+                    fc = ds.get("filterCriteria") or {}
+                    percentile = fc.get("percentile")
+                    device = fc.get("device")
+                    for point in ds.get("points") or []:
+                        if not isinstance(point, dict):
+                            continue
+                        value = point.get("value")
+                        if value is None:
+                            continue
+                        metrics_out.append({
+                            "category": cat_id,
+                            "platform": platform,
+                            "metric": metric_id,
+                            "version": point.get("version"),
+                            "value": value,
+                            "unit": unit,
+                            "percentile": percentile,
+                            "device": device,
+                        })
+    return metrics_out

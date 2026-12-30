@@ -82,8 +82,9 @@ class StateReader:
         latest, history = {}, {}
         for key, repos in self.github_repos.items():
             data = self._load(f"github:{key}:{state}", {})
-            if state == "star_history":
-                latest.update({r: data[r] for r in repos if r in data})
+            if state in ("star_history", "traffic"):
+                if isinstance(data, dict):
+                    latest.update({r: data[r] for r in repos if r in data})
                 continue
             snapshot = data.get("latest") or {}
             latest.update({r: snapshot[r] for r in repos if r in snapshot})
@@ -91,7 +92,7 @@ class StateReader:
                 selected = {r: entries[r] for r in repos if r in entries}
                 if selected:
                     history.setdefault(day, {}).update(selected)
-        if state == "star_history":
+        if state in ("star_history", "traffic"):
             return latest
         return {"latest": latest, "history": history}
 

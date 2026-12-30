@@ -119,12 +119,72 @@ def ios_app(key: str, downloads: dict[str, int], through: int, releases: list[tu
         return downloads.get(day(offset), 40)
 
     last = sorted(downloads)[-1]
+    latest_version = releases[-1][1] if releases else "1.0.0"
+    dau_est = round(sum(units(o) * 9.9 for o in range(max(START, through - 89), through + 1)) / max(1, min(90, through - START + 1)), 1)
+    # Monthly & weekly sessions periods (complete past calendar months so same-month stickiness resolves)
+    monthly_periods = []
+    cur_first = TODAY.replace(day=1)
+    for m_idx in range(5, 0, -1):
+        # Step back m_idx months safely
+        y, m = cur_first.year, cur_first.month - m_idx
+        while m <= 0:
+            m += 12
+            y -= 1
+        p_start = date(y, m, 1).isoformat()
+        factor = 0.84 + 0.04 * (5 - m_idx)
+        monthly_periods.append({
+            "period_start": p_start,
+            "unique_devices": max(50, round(dau_est * 3.8 * factor)),
+            "sessions": max(200, round(dau_est * 24 * factor)),
+        })
+    weekly_periods = []
+    last_monday = TODAY - timedelta(days=TODAY.weekday() + 7)
+    for w_idx in range(11, -1, -1):
+        w_start = (last_monday - timedelta(days=7 * w_idx)).isoformat()
+        factor = 0.88 + 0.012 * (11 - w_idx)
+        weekly_periods.append({
+            "period_start": w_start,
+            "unique_devices": max(30, round(dau_est * 2.1 * factor)),
+            "sessions": max(100, round(dau_est * 6.4 * factor)),
+        })
+    # Live cohorts over the last 30 days so D1..D28 retention curve populates organically
+    cohorts = []
+    for c_off in range(max(START, through - 29), through - 1):
+        d0_dev = max(12, round(units(c_off) * 0.65))
+        c_days = []
+        for k in range(0, min(29, through - c_off + 1)):
+            if k == 0:
+                kept = d0_dev
+            else:
+                rate = 0.14 + 0.34 * math.exp(-k / 4.2)
+                kept = max(1, round(d0_dev * rate))
+            c_days.append({
+                "date": day(c_off + k),
+                "devices_sum": kept,
+                "devices_max": max(1, round(kept * 0.88)),
+                "sessions": max(kept, round(kept * 1.9)),
+            })
+        cohorts.append({"download_date": day(c_off), "days": c_days})
+    total_units_90d = sum(units(o) for o in range(max(START, through - 89), through + 1))
+
     return {
         "versions": {"apps": {"App": [
-            {"version": version, "state": "READY_FOR_SALE", "platform": "IOS", "id": f"v{index}",
-             "created": f"{day(offset)}T10:00:00Z"}
+            {
+                "version": version, "state": "READY_FOR_SALE", "platform": "IOS", "id": f"v{index}",
+                "created": f"{day(offset)}T10:00:00Z",
+                **(
+                    {"phased_release": {
+                        "id": f"pr-{key}-{index}",
+                        "state": "ACTIVE",
+                        "start_date": f"{day(offset)}T10:00:00Z",
+                        "current_day": max(1, min(7, -offset + 1)),
+                        "pause_duration": 0,
+                    }}
+                    if index == len(releases) - 1 and offset >= -7 else {}
+                ),
+            }
             for index, (offset, version) in enumerate(releases)]}},
-        "reviews": {"reviews": {
+        "reviews": {"_updated_at": f"{last}T12:00:00Z", "reviews": {
             f"review-{index}": {"rating": rating, "title": title, "body": body, "territory": "USA",
                                 "nickname": "Reader", "responded": False,
                                 "created": f"{day(offset)}T{8 + index % 9:02d}:00:00Z",
@@ -136,6 +196,26 @@ def ios_app(key: str, downloads: dict[str, int], through: int, releases: list[tu
                                                         for offset in range(-28, 1, 7)}})(
             {code: {"avg": round(average + RNG.uniform(-.3, .2), 2), "count": round(ratings * share)}
              for code, share in SHARES.items()}),
+        "sessions_period": {
+            "weekly": weekly_periods,
+            "monthly": monthly_periods,
+            "_updated_at": f"{last}T12:00:00Z",
+        },
+        "diagnostics": {
+            "permission_denied": False,
+            "metrics": [
+                {"category": "LAUNCH", "platform": "IOS", "metric": "Time to First Draw", "version": latest_version, "value": 412, "unit": "ms", "percentile": "p50", "device": "iPhone16,1"},
+                {"category": "HANG", "platform": "IOS", "metric": "Hang Rate", "version": latest_version, "value": 1.2, "unit": "ms/hr", "percentile": "p90", "device": "iPhone15,2"},
+                {"category": "MEMORY", "platform": "IOS", "metric": "Peak Memory", "version": latest_version, "value": 138, "unit": "MB", "percentile": "p90", "device": "iPhone16,1"},
+                {"category": "DISK", "platform": "IOS", "metric": "Disk Writes", "version": latest_version, "value": 19.4, "unit": "MB/day", "percentile": "p50", "device": "iPhone16,1"},
+            ],
+            "signatures": [
+                {"id": f"sig-{key}-1", "version": latest_version, "type": "HANGS", "signature": "MainThread :: SyncEngine.flushPendingBatch()", "weight": 0.44, "insight": "Regression"},
+                {"id": f"sig-{key}-2", "version": latest_version, "type": "CRASHES", "signature": "WidgetTimelineProvider.loadSnapshot() EXC_BAD_ACCESS", "weight": 0.31, "insight": "New"},
+                {"id": f"sig-{key}-3", "version": releases[-2][1] if len(releases) > 1 else latest_version, "type": "DISK_WRITES", "signature": "SQLiteCache.compactIndex()", "weight": 0.16, "insight": None},
+            ],
+            "_updated_at": f"{last}T12:00:00Z",
+        },
         "analytics_series": {
             "sessions_daily": daily(START, through, lambda o: {
                 "sessions": round(units(o) * 11 + 900 + RNG.randint(-120, 120)),
@@ -144,12 +224,31 @@ def ios_app(key: str, downloads: dict[str, int], through: int, releases: list[tu
                 "1-3 days": round(units(o) * .5), "4-7 days": round(units(o) * .4),
                 "8-14 days": round(units(o) * .9), "15-30 days": round(units(o) * 1.6),
                 "31+ days": round(units(o) * 6.5)}),
+            "active_by_territory_90d": [
+                {"name": code, "value": round(dau_est * share, 1)}
+                for code, share in SHARES.items()
+            ],
+            "cohorts": cohorts,
             "discovery_daily": daily(START, through, lambda o: {
                 "impressions": round(units(o) * 7.5), "page_views": round(units(o) * 1.5)}),
             "install_delete_daily": daily(START, through, lambda o: {
                 "install": units(o), "delete": round(units(o) * .11), "reinstall": round(units(o) * .02)}),
+            "install_perf_daily": daily(max(START, through - 89), through, lambda o: {
+                "success": max(1, round(units(o) * 1.15)),
+                "failure": max(0, round(units(o) * .018) + RNG.randint(0, 1))}),
+            "web_preview_daily": daily(max(START, through - 89), through, lambda o: {
+                "page_views": max(1, round(units(o) * .85)),
+                "taps": max(0, round(units(o) * .22))}),
+            "web_preview_dims": {
+                "device": [{"name": "iPhone", "value": round(total_units_90d * .74)}, {"name": "iPad", "value": round(total_units_90d * .11)}],
+                "browser": [{"name": "Safari", "value": round(total_units_90d * .52)}, {"name": "Chrome", "value": round(total_units_90d * .21)}, {"name": "WeChat", "value": round(total_units_90d * .12)}],
+            },
+            "install_channels": [
+                {"name": "App Store", "value": total_units_90d},
+                {"name": "TestFlight", "value": max(12, round(total_units_90d * .045))},
+            ],
             "crashes_daily": daily(START, through, lambda o: {"crashes": RNG.randint(3, 9)}),
-            "crash_days_by_version": {day(offset): {"latest": RNG.randint(1, 4), "older": RNG.randint(0, 3)}
+            "crash_days_by_version": {day(offset): {latest_version: RNG.randint(1, 4), (releases[-2][1] if len(releases) > 1 else "1.0.0"): RNG.randint(0, 3)}
                                       for offset in range(START, through + 1)},
             "opt_in_daily": daily(START, through, lambda o: {
                 "downloading": units(o), "opting_in": round(units(o) * .27)}),
@@ -210,6 +309,59 @@ def play_app(package: str, installs: dict[str, int], through: int, rating: float
                 "reviewer_language": "zh-CN", "responded": True, "reply_text": "谢谢反馈，已记录这个需求。",
             },
         }},
+        "vitals": {
+            "_updated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+            "vitals_daily": daily(max(START, through - 59), through, lambda o: {
+                "crash_rate_pct": round(0.32 + RNG.uniform(-0.08, 0.14), 2),
+                "anr_rate_pct": round(0.11 + RNG.uniform(-0.04, 0.06), 2),
+                "slow_start_pct": round(3.2 + RNG.uniform(-0.5, 0.6), 2),
+                "slow_rendering_pct": round(4.8 + RNG.uniform(-0.7, 0.8), 2),
+                "distinct_users": round(devices[day(o)] * 0.62),
+            }),
+            "error_issues": [
+                {
+                    "id": f"err-{package}-1", "type": "CRASH",
+                    "cause": "java.lang.IllegalStateException: Fragment not attached to a context",
+                    "location": "SyncWorker.kt:142", "distinct_users": 34, "error_reports": 61,
+                    "first_version": "520", "last_version": "520",
+                },
+                {
+                    "id": f"err-{package}-2", "type": "ANR",
+                    "cause": "Input dispatching timed out (MainActivity)",
+                    "location": "NoteEditorView.kt:88", "distinct_users": 14, "error_reports": 19,
+                    "first_version": "518", "last_version": "520",
+                },
+            ],
+        },
+        "commerce": {
+            "_updated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+            "permission_denied": False,
+            "daily": daily(max(START, through - 89), through, lambda o: (
+                lambda orders, refunds: {
+                    "orders": orders,
+                    "refunds": refunds,
+                    "sales_by_currency": {"USD": round(orders * 2.99, 2), "EUR": round(max(1, orders // 3) * 2.49, 2)},
+                    "proceeds_by_currency": {"USD": round(orders * 2.54, 2), "EUR": round(max(1, orders // 3) * 2.12, 2)},
+                    "sales_usd": round(orders * 2.99, 2),
+                    "proceeds_usd": round(orders * 2.54, 2),
+                }
+            )(max(1, round(units(o) / 14) + RNG.randint(0, 2)), 1 if o % 13 == 0 else 0)),
+            "products": [
+                {"product_id": "plus_monthly", "name": "Plus monthly", "orders": 248, "refunds": 5, "proceeds_by_currency": {"USD": 629.92, "EUR": 172.80}, "proceeds_usd": 629.92},
+                {"product_id": "plus_yearly", "name": "Plus yearly", "orders": 64, "refunds": 1, "proceeds_by_currency": {"USD": 1359.36, "EUR": 284.50}, "proceeds_usd": 1359.36},
+                {"product_id": "theme_pack", "name": "Theme pack", "orders": 92, "refunds": 2, "proceeds_by_currency": {"USD": 156.40}, "proceeds_usd": 156.40},
+            ],
+            "earnings_monthly": [
+                {"month": date(TODAY.year - (1 if TODAY.month - m <= 0 else 0), ((TODAY.month - m - 1) % 12) + 1, 1).isoformat()[:7],
+                 "currency": cur, "amount": round((620 + m * 24) if cur == "USD" else (145 + m * 8), 2)}
+                for m in range(6, 0, -1) for cur in ("USD", "EUR")
+            ],
+            "subscriptions_daily": daily(max(START, through - 89), through, lambda o: {
+                "active": 210 + (o - (through - 89)) * 2 + RNG.randint(-3, 4),
+                "new": max(1, round(units(o) / 18)),
+                "cancelled": max(0, round(units(o) / 38)),
+            }),
+        },
     }
 
 
@@ -223,6 +375,101 @@ def github_account(repos: dict[str, int]) -> dict:
                      "release_downloads_total": stars * 7, "collected_at": now}
               for repo, stars in repos.items()}
     return {"latest": latest, "history": history}
+
+
+def github_traffic(repos: dict[str, int]) -> dict:
+    """Archived 45-day GitHub traffic history showing persistence beyond GitHub's 14-day window."""
+    now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    out = {}
+    for repo, stars in repos.items():
+        scale = max(0.3, stars / 2000)
+        days = {}
+        for offset in range(-44, 1):
+            views = max(12, round((145 + (offset + 44) * 1.4 + (48 if offset in (-12, -3, -2) else 0)) * scale) + RNG.randint(-12, 14))
+            clones = max(4, round(views * 0.24) + RNG.randint(-3, 5))
+            days[day(offset)] = {
+                "views": views,
+                "views_uniques": max(6, round(views * 0.42)),
+                "clones": clones,
+                "clones_uniques": max(2, round(clones * 0.55)),
+            }
+        recent14 = [days[day(o)] for o in range(-13, 1)]
+        out[repo] = {
+            "status": "ok",
+            "updated_at": now,
+            "daily": days,
+            "views_14d": sum(r["views"] for r in recent14),
+            "views_14d_uniques": sum(r["views_uniques"] for r in recent14),
+            "clones_14d": sum(r["clones"] for r in recent14),
+            "clones_14d_uniques": sum(r["clones_uniques"] for r in recent14),
+            "referrers": [
+                {"referrer": "github.com", "count": round(820 * scale), "uniques": round(310 * scale)},
+                {"referrer": "news.ycombinator.com", "count": round(540 * scale), "uniques": round(380 * scale)},
+                {"referrer": "v2ex.com", "count": round(410 * scale), "uniques": round(290 * scale)},
+                {"referrer": "t.co", "count": round(295 * scale), "uniques": round(210 * scale)},
+                {"referrer": "Google", "count": round(220 * scale), "uniques": round(165 * scale)},
+            ],
+            "paths": [
+                {"path": f"/{repo}", "title": f"{repo}: README", "count": round(1240 * scale), "uniques": round(680 * scale)},
+                {"path": f"/{repo}/releases", "title": "Releases", "count": round(410 * scale), "uniques": round(250 * scale)},
+                {"path": f"/{repo}/issues", "title": "Issues", "count": round(185 * scale), "uniques": round(112 * scale)},
+            ],
+        }
+    return out
+
+
+def apple_subscriptions_state(app_id: str, through: int) -> dict:
+    """Synthetic Apple SUBSCRIPTION + SUBSCRIPTION_EVENT connection state."""
+    now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    days = {}
+    events = {}
+    active = 260
+    for offset in range(max(START, through - 89), through + 1):
+        active += RNG.randint(0, 3)
+        trial = 24 + RNG.randint(-4, 6)
+        days[day(offset)] = {
+            app_id: {
+                "active_paid": active,
+                "free_trial": trial,
+                "grace_period": RNG.randint(1, 4),
+                "billing_retry": RNG.randint(2, 6),
+                "products": [
+                    {"name": "Plus monthly", "active_paid": round(active * 0.62), "free_trial": round(trial * 0.7)},
+                    {"name": "Plus yearly", "active_paid": active - round(active * 0.62), "free_trial": trial - round(trial * 0.7)},
+                ],
+            }
+        }
+        events[day(offset)] = {
+            app_id: {
+                "subscribe": RNG.randint(2, 6),
+                "trial_start": RNG.randint(3, 8),
+                "trial_convert": RNG.randint(1, 5),
+                "renew": RNG.randint(6, 14),
+                "cancel": RNG.randint(0, 3),
+                "refund": 1 if offset % 11 == 0 else 0,
+            }
+        }
+    return {"permission_denied": False, "days": days, "events": events, "_updated_at": now}
+
+
+def apple_finance_state(app_id: str) -> dict:
+    """Synthetic Apple monthly finance settlements state."""
+    now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    months = {}
+    for m_idx in range(6, 0, -1):
+        y, m = TODAY.year, TODAY.month - m_idx
+        while m <= 0:
+            m += 12
+            y -= 1
+        ym = f"{y:04d}-{m:02d}"
+        months[ym] = {
+            app_id: [
+                {"currency": "USD", "units": 180 + (6 - m_idx) * 14, "proceeds": round(790.0 + (6 - m_idx) * 62.5, 2)},
+                {"currency": "CNY", "units": 95 + (6 - m_idx) * 8, "proceeds": round(2180.0 + (6 - m_idx) * 190.0, 2)},
+                {"currency": "EUR", "units": 42 + (6 - m_idx) * 3, "proceeds": round(168.5 + (6 - m_idx) * 14.0, 2)},
+            ]
+        }
+    return {"permission_denied": False, "months": months, "_updated_at": now}
 
 
 def seed(args) -> None:
@@ -296,7 +543,11 @@ def seed(args) -> None:
 
         states = [
             (None, "apple:orbit:sales_daily", sales("6400123456", orbit_downloads)),
+            (None, "apple:orbit:subscriptions", apple_subscriptions_state("6400123456", -1)),
+            (None, "apple:orbit:finance_monthly", apple_finance_state("6400123456")),
             (None, "apple:studio:sales_daily", sales("6400987654", inkwell_downloads)),
+            (None, "apple:studio:subscriptions", apple_subscriptions_state("6400987654", -1)),
+            (None, "apple:studio:finance_monthly", apple_finance_state("6400987654")),
             *[(orbit.id, f"apple:orbit:6400123456:{name}", value) for name, value in ios_app(
                 "orbit-notes", orbit_downloads, -1, [(-210, "2.1.0"), (-150, "2.2.0"), (-64, "2.3.0"), (-3, "2.4.0")], [
                     (-30, 5, "Exactly what I needed", "Folders, offline search and quick sync.", None),
@@ -316,6 +567,7 @@ def seed(args) -> None:
             *[(tide.id, f"play:orbit:com.tidetide.tracker:{name}", value) for name, value in play_app(
                 "com.tidetide.tracker", tide_installs, -20, 4.3, 964, "10K+").items()],
             (None, "github:orbit:repos", github_account({"orbit-tools/orbit-notes": 2480})),
+            (None, "github:orbit:traffic", github_traffic({"orbit-tools/orbit-notes": 2480})),
             (None, "github:side:repos", github_account({"hexnotes/hex-notes": 412})),
         ]
         db.add_all([Series(key=key, payload=json.dumps(value), app_id=app_id) for app_id, key, value in states])

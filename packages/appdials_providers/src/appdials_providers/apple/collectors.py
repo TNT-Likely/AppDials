@@ -1,12 +1,9 @@
-"""App Store Connect 的六个采集器。
-
-由旧 metrics/apple.py 迁入。**迁移原则：逻辑不动，只换三样**——配置从 ctx.cred 来、
-读写走 ctx.state / ctx.raw、返回 RunResult。任何口径改动都不属于这次迁移。
+"""App Store Connect 的采集器。
 
 作用域划分：
-  connection 级：sales / sales_periodic —— 一份 TSV 含账号下全部 App，
+  connection 级：sales / sales_periodic / subscriptions / finance —— 一份 TSV 含账号下全部 App，
                  当成 App 级会把同一份报告拉 N 遍
-  target 级   ：analytics / reviews / ratings / versions —— API 按 App 查
+  target 级   ：analytics / diagnostics / reviews / ratings / versions —— API 按 App 查
 """
 
 from __future__ import annotations
@@ -15,15 +12,19 @@ import json
 from datetime import date, timedelta
 from urllib.parse import quote
 
-from .._http import http_get, http_post_json, log, now_iso, today_utc
+from .._http import PermissionDenied, http_get, http_post_json, log, now_iso, today_utc
 from ..ports import RawStore
 from ..types import CollectContext, RunResult
 from .analytics_files import fetch_instance, read_report
 from .client import API, asc_headers, paged
 from .parse import (
     parse_analytics_raw,
+    parse_finance_tsv,
+    parse_perf_power_metrics,
     parse_sales_tsv,
     parse_sessions_period,
+    parse_subscription_event_tsv,
+    parse_subscription_tsv,
     pending_sales_days,
 )
 
@@ -321,6 +322,202 @@ def collect_sales_periodic(ctx: CollectContext) -> RunResult:
                             "yearly": len(store["yearly"])})
 
 
+# ── 1b. Subscriptions & Finance Reports（connection 级）─────────────────
+
+SUBSCRIPTIONS_BACKFILL_DAYS = 90
+SUBSCRIPTIONS_RETRY_EMPTY_DAYS = 10
+FINANCE_MONTHS = 12
+
+
+def _fetch_subscription_report(ctx: CollectContext, report_type: str, report_date: str) -> str | None:
+    vendor = ctx.require(
+        "ASC_VENDOR_NUMBER",
+        "在「销售和趋势报告」页面上，形如「your name - 12345678」；"
+        "不是右上角那串（那是 Team ID，填了会报 PARAMETER_ERROR）",
+    )
+    url = (
+        f"{API}/salesReports"
+        f"?filter[frequency]=DAILY"
+        f"&filter[reportDate]={report_date}"
+        f"&filter[reportSubType]=SUMMARY"
+        f"&filter[reportType]={report_type}"
+        f"&filter[vendorNumber]={vendor}"
+        f"&filter[version]=1_3"
+    )
+    headers = {**asc_headers(ctx), "Accept": "application/a-gzip"}
+    try:
+        return http_get(url, headers).decode("utf-8", "replace")
+    except PermissionDenied:
+        raise
+    except RuntimeError as exc:
+        if _unavailable(exc):
+            return None
+        raise
+
+
+def collect_subscriptions(ctx: CollectContext) -> RunResult:
+    """每日订阅存量（SUBSCRIPTION）与订阅事件（SUBSCRIPTION_EVENT），connection 级。
+
+    404/410 记为 _empty（近 10 天自动重试）；403（PermissionDenied）静默落盘标记，不阻断整轮运行。
+    """
+    backfill_days = int(ctx.options.get("backfill_days", SUBSCRIPTIONS_BACKFILL_DAYS))
+    retry_empty_days = int(ctx.options.get("retry_empty_days", SUBSCRIPTIONS_RETRY_EMPTY_DAYS))
+    store: dict = ctx.state.load("subscriptions", {})
+    days = store.setdefault("days", {})
+    events = store.setdefault("events", {})
+
+    end = today_utc() - timedelta(days=1)
+    pending_subs = pending_sales_days(
+        days, end=end, backfill_days=backfill_days, retry_empty_days=retry_empty_days
+    )
+    pending_events = pending_sales_days(
+        events, end=end, backfill_days=backfill_days, retry_empty_days=retry_empty_days
+    )
+    skipped = max(0, backfill_days - len(pending_subs)) + max(0, backfill_days - len(pending_events))
+    fetched = 0
+
+    try:
+        for day in sorted(pending_subs):
+            tsv = _fetch_subscription_report(ctx, "SUBSCRIPTION", day)
+            if tsv is None:
+                days[day] = {"_empty": True}
+                continue
+            ctx.raw.write(f"subscriptions/{day}.tsv", tsv)
+            days[day] = parse_subscription_tsv(tsv)
+            fetched += 1
+            if fetched % 20 == 0:
+                store["permission_denied"] = False
+                store["_updated_at"] = now_iso()
+                ctx.state.save("subscriptions", store)
+
+        for day in sorted(pending_events):
+            tsv = _fetch_subscription_report(ctx, "SUBSCRIPTION_EVENT", day)
+            if tsv is None:
+                events[day] = {"_empty": True}
+                continue
+            ctx.raw.write(f"subscription_events/{day}.tsv", tsv)
+            events[day] = parse_subscription_event_tsv(tsv)
+            fetched += 1
+            if fetched % 20 == 0:
+                store["permission_denied"] = False
+                store["_updated_at"] = now_iso()
+                ctx.state.save("subscriptions", store)
+    except PermissionDenied:
+        store["permission_denied"] = True
+        store["_updated_at"] = now_iso()
+        ctx.state.save("subscriptions", store)
+        log("订阅报告：API 密钥无权读取订阅报告（HTTP 403），已跳过")
+        return RunResult(fetched=fetched, skipped=skipped, stats={"permission_denied": True})
+
+    store["permission_denied"] = False
+    store["_updated_at"] = now_iso()
+    ctx.state.save("subscriptions", store)
+    days_with_data = sum(1 for v in days.values() if isinstance(v, dict) and not v.get("_empty"))
+    events_with_data = sum(1 for v in events.values() if isinstance(v, dict) and not v.get("_empty"))
+    log(f"订阅报告：本轮新增 {fetched} 份，累计存量 {days_with_data} 天 · 事件 {events_with_data} 天")
+    return RunResult(
+        fetched=fetched,
+        skipped=skipped,
+        stats={
+            "permission_denied": False,
+            "days_with_data": days_with_data,
+            "event_days_with_data": events_with_data,
+        },
+    )
+
+
+def _past_completed_months(reference: date, count: int = FINANCE_MONTHS) -> list[str]:
+    """返回 reference 之前最近的 count 个完整自然月（升序 YYYY-MM）。"""
+    last_full = reference.replace(day=1) - timedelta(days=1)
+    y, m = last_full.year, last_full.month
+    out: list[str] = []
+    for _ in range(count):
+        out.append(f"{y:04d}-{m:02d}")
+        m -= 1
+        if m == 0:
+            y, m = y - 1, 12
+    out.reverse()
+    return out
+
+
+def _fetch_finance(ctx: CollectContext, report_date: str) -> str | None:
+    vendor = ctx.require(
+        "ASC_VENDOR_NUMBER",
+        "在「销售和趋势报告」页面上，形如「your name - 12345678」；"
+        "不是右上角那串（那是 Team ID，填了会报 PARAMETER_ERROR）",
+    )
+    headers = {**asc_headers(ctx), "Accept": "application/a-gzip"}
+    for region in ("ZZ", "Z1"):
+        url = (
+            f"{API}/financeReports"
+            f"?filter[reportType]=FINANCIAL"
+            f"&filter[regionCode]={region}"
+            f"&filter[vendorNumber]={vendor}"
+            f"&filter[reportDate]={report_date}"
+        )
+        try:
+            return http_get(url, headers).decode("utf-8", "replace")
+        except PermissionDenied:
+            raise
+        except RuntimeError as exc:
+            text = str(exc)
+            if "HTTP 404" in text or "HTTP 400" in text:
+                continue
+            if "HTTP 410" in text:
+                return None
+            raise
+    return None
+
+
+def collect_finance(ctx: CollectContext) -> RunResult:
+    """拉取过去 12 个完整月的财务结算报告（FINANCIAL），connection 级。
+
+    按 ZZ → Z1 顺序回退；404/410 记 _empty；403（PermissionDenied）静默落盘标记。
+    """
+    months_count = int(ctx.options.get("months", FINANCE_MONTHS))
+    store: dict = ctx.state.load("finance_monthly", {})
+    months = store.setdefault("months", {})
+    target_months = _past_completed_months(today_utc(), months_count)
+
+    fetched = skipped = 0
+    try:
+        for idx, month_key in enumerate(target_months):
+            if month_key in months:
+                existing = months[month_key]
+                is_empty = isinstance(existing, dict) and existing.get("_empty")
+                # 最近 2 个月若之前尚无结算单（_empty），后续运行再试一次
+                if not (is_empty and idx >= len(target_months) - 2):
+                    skipped += 1
+                    continue
+            tsv = _fetch_finance(ctx, month_key)
+            if tsv is None:
+                months[month_key] = {"_empty": True}
+                continue
+            ctx.raw.write(f"finance/{month_key}.tsv", tsv)
+            months[month_key] = parse_finance_tsv(tsv)
+            fetched += 1
+            log(f"财务报告：{month_key} 已入库")
+    except PermissionDenied:
+        store["permission_denied"] = True
+        store["_updated_at"] = now_iso()
+        ctx.state.save("finance_monthly", store)
+        log("财务报告：API 密钥无权读取财务报告（HTTP 403），已跳过")
+        return RunResult(fetched=fetched, skipped=skipped, stats={"permission_denied": True})
+
+    store["permission_denied"] = False
+    store["_updated_at"] = now_iso()
+    ctx.state.save("finance_monthly", store)
+    months_with_data = sum(
+        1 for v in months.values() if isinstance(v, dict) and not v.get("_empty")
+    )
+    log(f"财务报告：本轮新增 {fetched} 个月，累计有数据 {months_with_data} 个月")
+    return RunResult(
+        fetched=fetched,
+        skipped=skipped,
+        stats={"permission_denied": False, "months_with_data": months_with_data},
+    )
+
+
 # ── 2. Analytics Reports（target 级）────────────────────────────────────
 
 
@@ -365,7 +562,8 @@ REPORT_ALLOWLIST = (
     "App Downloads",                      # 下载（首次/重新/更新）
     "App Store Discovery and Engagement", # 展示次数、产品页浏览、来源
     "App Store Installation and Deletion",# 安装与删除
-    "App Sessions",                       # 会话 → DAU
+    "App Sessions Standard",              # 会话 → DAU（排除无 Date 列的 App Sessions Context）
+    "App Sessions Detailed",              # 会话明细
     "App Crashes",                        # 崩溃
     "App Store Purchases",                # 内购 / 打赏
     "App Opt In",                         # 分享数据同意率 → opt-in 口径的换算系数
@@ -600,8 +798,9 @@ def collect_reviews(ctx: CollectContext) -> RunResult:
 
     for item in items:
         attrs = item.get("attributes", {})
-        rel = item.get("relationships", {}).get("response", {}).get("data")
-        response = responses.get(rel["id"]) if rel else None
+        rel = (item.get("relationships") or {}).get("response", {}).get("data")
+        response_id = rel.get("id") if isinstance(rel, dict) else None
+        response = responses.get(response_id) if response_id else None
         all_reviews[item["id"]] = {
             "app": name,
             "rating": attrs.get("rating"),
@@ -611,6 +810,7 @@ def collect_reviews(ctx: CollectContext) -> RunResult:
             "created": attrs.get("createdDate"),
             "territory": attrs.get("territory"),
             "responded": response is not None,
+            "response_id": response_id,
             "response_body": (response or {}).get("responseBody"),
             "response_date": (response or {}).get("lastModifiedDate"),
         }
@@ -696,23 +896,157 @@ def collect_ratings_summary(ctx: CollectContext) -> RunResult:
 
 
 def collect_versions(ctx: CollectContext) -> RunResult:
-    """记录各版本上架时间，用于在看板上把下载曲线和发版对齐。"""
+    """记录各版本上架时间与分阶段发布状态，用于在看板上把下载曲线和发版对齐。"""
     name = _app_name(ctx)
-    payload = json.loads(
-        http_get(
-            f"{API}/apps/{ctx.external_id}/appStoreVersions"
-            f"?fields[appStoreVersions]=versionString,appVersionState,appStoreState,createdDate,platform"
-            f"&limit=200",
-            asc_headers(ctx),
-        )
+    headers = asc_headers(ctx)
+    base_url = (
+        f"{API}/apps/{ctx.external_id}/appStoreVersions"
+        f"?fields[appStoreVersions]=versionString,appVersionState,appStoreState,createdDate,platform"
     )
-    versions = [
-        {"id": v.get("id"), "version": v["attributes"].get("versionString"),
-         "state": v["attributes"].get("appVersionState") or v["attributes"].get("appStoreState"),
-         "platform": v["attributes"].get("platform"),
-         "created": v["attributes"].get("createdDate")}
-        for v in payload.get("data", [])
-    ]
+    include_url = (
+        f"{base_url},appStoreVersionPhasedRelease"
+        f"&include=appStoreVersionPhasedRelease&limit=200"
+    )
+    try:
+        payload = json.loads(http_get(include_url, headers))
+    except PermissionDenied:
+        log("版本：include=appStoreVersionPhasedRelease 返回 403，回退基础版本查询")
+        payload = json.loads(http_get(f"{base_url}&limit=200", headers))
+    except RuntimeError as exc:
+        if "HTTP 400" in str(exc):
+            log("版本：include=appStoreVersionPhasedRelease 返回 400，回退基础版本查询")
+            payload = json.loads(http_get(f"{base_url}&limit=200", headers))
+        else:
+            raise
+
+    phased_by_id: dict[str, dict] = {}
+    for inc in payload.get("included") or []:
+        if inc.get("type") == "appStoreVersionPhasedReleases":
+            inc_attrs = inc.get("attributes") or {}
+            phased_by_id[inc["id"]] = {
+                "id": inc["id"],
+                "state": inc_attrs.get("phasedReleaseState"),
+                "start_date": inc_attrs.get("startDate"),
+                "current_day": inc_attrs.get("currentDayNumber"),
+                "pause_duration": inc_attrs.get("totalPauseDuration"),
+            }
+
+    versions = []
+    for v in payload.get("data", []):
+        attrs = v.get("attributes") or {}
+        rel = ((v.get("relationships") or {})
+               .get("appStoreVersionPhasedRelease") or {}).get("data")
+        pr_id = rel.get("id") if isinstance(rel, dict) else None
+        versions.append({
+            "id": v.get("id"),
+            "version": attrs.get("versionString"),
+            "state": attrs.get("appVersionState") or attrs.get("appStoreState"),
+            "platform": attrs.get("platform"),
+            "created": attrs.get("createdDate"),
+            "phased_release": phased_by_id.get(pr_id) if pr_id else None,
+        })
     log(f"版本：{name} {len(versions)} 个版本记录")
     ctx.state.save("versions", {"_updated_at": now_iso(), "apps": {name: versions}})
     return RunResult(fetched=len(versions), stats={"versions": len(versions)})
+
+
+# ── 4. Performance & Diagnostics（target 级）───────────────────────────
+
+_LIVE_VERSION_STATES = {
+    "READY_FOR_SALE",
+    "READY_FOR_DISTRIBUTION",
+    "REPLACED_WITH_NEW_VERSION",
+}
+
+
+def collect_diagnostics(ctx: CollectContext) -> RunResult:
+    """采集 Xcode 性能/功耗指标（perfPowerMetrics）与最新 2 个上线版本的诊断签名。"""
+    name = _app_name(ctx)
+    headers = asc_headers(ctx)
+    metrics: list[dict] = []
+    signatures: list[dict] = []
+    permission_denied = False
+
+    # ① App 级性能与功耗指标
+    metrics_headers = {**headers, "Accept": "application/vnd.apple.xcode-metrics+json"}
+    try:
+        raw_body = http_get(f"{API}/apps/{ctx.external_id}/perfPowerMetrics", metrics_headers)
+        if raw_body:
+            ctx.raw.write("diagnostics/perf_power_metrics.json", raw_body)
+            payload = json.loads(raw_body)
+            metrics = parse_perf_power_metrics(payload)
+    except PermissionDenied:
+        permission_denied = True
+        log(f"诊断：{name} perfPowerMetrics 无权限（HTTP 403），已跳过")
+    except RuntimeError as exc:
+        text = str(exc)
+        if any(code in text for code in ("HTTP 404", "HTTP 400", "HTTP 406")):
+            log(f"诊断：{name} perfPowerMetrics 暂不可用（{text.splitlines()[0]}）")
+        else:
+            raise
+    except ValueError:
+        log(f"诊断：{name} perfPowerMetrics 响应非合法 JSON，已跳过")
+
+    # ② 最新 2 个已上线版本的诊断签名
+    versions_by_app = (ctx.state.load("versions", {}) or {}).get("apps") or {}
+    live_versions = sorted(
+        (
+            row
+            for rows in versions_by_app.values()
+            for row in rows
+            if row.get("id") and row.get("version") and row.get("state") in _LIVE_VERSION_STATES
+        ),
+        key=lambda row: row.get("created") or "",
+        reverse=True,
+    )[:2]
+
+    for ver in live_versions:
+        vid = quote(str(ver["id"]), safe="")
+        try:
+            body = http_get(
+                f"{API}/appStoreVersions/{vid}/diagnosticSignatures?limit=20",
+                headers,
+            )
+            payload = json.loads(body or b"{}")
+        except PermissionDenied:
+            permission_denied = True
+            log(f"诊断：{name} diagnosticSignatures 无权限（HTTP 403），已跳过")
+            break
+        except RuntimeError as exc:
+            text = str(exc)
+            if "HTTP 404" in text or "HTTP 400" in text:
+                continue
+            raise
+        except ValueError:
+            continue
+
+        for item in payload.get("data") or []:
+            attrs = item.get("attributes") or {}
+            signatures.append({
+                "id": item.get("id"),
+                "version": ver.get("version"),
+                "type": attrs.get("diagnosticType"),
+                "signature": attrs.get("signature"),
+                "weight": attrs.get("weight"),
+                "insight": attrs.get("insight"),
+            })
+
+    ctx.state.save(
+        "diagnostics",
+        {
+            "_updated_at": now_iso(),
+            "metrics": metrics,
+            "signatures": signatures,
+            "permission_denied": permission_denied,
+        },
+    )
+    log(f"诊断：{name} 指标 {len(metrics)} 条 · 诊断签名 {len(signatures)} 条")
+    return RunResult(
+        fetched=len(metrics) + len(signatures),
+        stats={
+            "metrics": len(metrics),
+            "signatures": len(signatures),
+            "versions_checked": len(live_versions),
+            "permission_denied": permission_denied,
+        },
+    )

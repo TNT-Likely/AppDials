@@ -7,6 +7,9 @@ import math
 from collections import Counter
 from datetime import date, timedelta
 
+from .. import _paths  # noqa: F401
+from appdials_providers.play.parse import parse_vitals
+
 from ..config import get_settings
 from ..models import NotifyChannel, ReleaseDelivery, ReleaseEvent
 from .dashboard.build import _daily_downloads, _releases
@@ -14,6 +17,106 @@ from .dashboard.insights import ReleaseSeries, _period, release_catalog, review_
 from .dashboard.reader import StateReader
 
 CHECKPOINTS = (1, 3, 7, 14)
+
+
+def _valid_iso_date(raw: object) -> date | None:
+    if not isinstance(raw, str) or len(raw) < 10:
+        return None
+    try:
+        parsed = date.fromisoformat(raw[:10])
+    except ValueError:
+        return None
+    return parsed if 1900 <= parsed.year < 9999 else None
+
+
+def _phased_releases(versions_state: dict) -> dict[str, dict]:
+    """Map Apple version strings to their phased_release metadata."""
+    apps = (versions_state or {}).get("apps") or {}
+    rows = [row for items in apps.values() if isinstance(items, list)
+            for row in items if isinstance(row, dict)]
+    has_ios = any(row.get("platform") == "IOS" for row in rows)
+    out: dict[str, dict] = {}
+    for row in rows:
+        if has_ios and row.get("platform") not in ("IOS", None):
+            continue
+        version = row.get("version")
+        pr = row.get("phased_release")
+        if not version or not isinstance(pr, dict):
+            continue
+        existing = out.get(version)
+        if existing is None or (not existing.get("id") and pr.get("id")):
+            out[version] = {
+                "id": pr.get("id"),
+                "state": pr.get("state"),
+                "start_date": pr.get("start_date"),
+                "current_day": pr.get("current_day"),
+                "pause_duration": pr.get("pause_duration"),
+            }
+    return out
+
+
+def _apple_diagnostics_for_version(diag_state: dict, version: str) -> dict:
+    """Return version-matched Apple diagnostic signatures and metrics (with top-5 fallback)."""
+    raw_sigs = [s for s in ((diag_state or {}).get("signatures") or []) if isinstance(s, dict)]
+    raw_sigs.sort(key=lambda s: (-(float(s.get("weight") or 0)), str(s.get("id") or "")))
+    target = str(version).strip()
+    matched_sigs = [s for s in raw_sigs if str(s.get("version") or "").strip() == target]
+    if matched_sigs:
+        signatures = matched_sigs
+        version_matched = True
+    else:
+        signatures = raw_sigs[:5]
+        version_matched = False
+
+    raw_metrics = [m for m in ((diag_state or {}).get("metrics") or []) if isinstance(m, dict)]
+    matched_metrics = [m for m in raw_metrics if str(m.get("version") or "").strip() == target]
+    if matched_metrics:
+        metrics = matched_metrics
+        metrics_version_matched = True
+    else:
+        metrics = raw_metrics[:5]
+        metrics_version_matched = False
+
+    return {
+        "signatures": signatures,
+        "metrics": metrics,
+        "version_matched": version_matched,
+        "metrics_version_matched": metrics_version_matched,
+        "permission_denied": bool((diag_state or {}).get("permission_denied")),
+    }
+
+
+def _play_issue_matches_version(issue: dict, version: str) -> bool:
+    target = str(version).strip()
+    if not target:
+        return False
+    first_v = str(issue.get("first_version") or "").strip()
+    last_v = str(issue.get("last_version") or "").strip()
+    if target in (first_v, last_v):
+        return True
+    if target.isdigit() and first_v.isdigit() and last_v.isdigit():
+        return int(first_v) <= int(target) <= int(last_v)
+    return False
+
+
+def _play_error_issues_for_version(vitals_state: dict, version: str) -> tuple[list[dict], bool]:
+    """Return version-matched Play error_issues, falling back to top 5 by affected users/reports."""
+    state = vitals_state if isinstance(vitals_state, dict) else {}
+    raw_issues = state.get("error_issues")
+    if not isinstance(raw_issues, list) and state.get("errorIssues"):
+        raw_issues = parse_vitals(state).get("error_issues")
+    issues = [item for item in (raw_issues or []) if isinstance(item, dict)]
+    issues.sort(
+        key=lambda item: (
+            -(int(item.get("distinct_users") or 0)),
+            -(int(item.get("error_reports") or 0)),
+            str(item.get("id") or ""),
+        )
+    )
+    matched = [item for item in issues if _play_issue_matches_version(item, version)]
+    if matched:
+        return matched, True
+    return issues[:5], False
 
 
 def _vitals_crash_rates(vitals):
@@ -52,7 +155,14 @@ class ReleaseObservations:
             state.target("apple", "reviews", {}) if source == "ios" else {},
             state.target("play", "reviews", {}) if source == "play" else {},
         )
-        crash_rates = _vitals_crash_rates(state.target("play", "vitals", {})) if source == "play" else {}
+        self._vitals = state.target("play", "vitals", {}) if source == "play" else {}
+        self._diagnostics = state.target("apple", "diagnostics", {}) if source == "ios" else {}
+        self.phased_releases = (
+            _phased_releases(state.target("apple", "versions", {}))
+            if source == "ios"
+            else {}
+        )
+        crash_rates = _vitals_crash_rates(self._vitals) if source == "play" else {}
         self.series = ReleaseSeries(source, daily, analytics, play, devices, feedback, crash_rates)
         self.countries = ({r["date"]: r.get("by_country") for r in daily}
                           if source == "ios" else play.get("install_country_daily") or {})
@@ -66,9 +176,23 @@ class ReleaseObservations:
     def watch(self, version):
         return self.watches.get((self.source, version))
 
+    def phased_release(self, version: str) -> dict | None:
+        if self.source != "ios":
+            return None
+        return self.phased_releases.get(version)
+
+    def _phased_start_date(self, version: str) -> date | None:
+        pr = self.phased_release(version)
+        return _valid_iso_date(pr.get("start_date")) if pr else None
+
     def anchor(self, version):
         watch = self.watch(version)
-        return watch.rollout_date if watch and watch.rollout_date else date.fromisoformat(self.entries[version]["date"])
+        if watch and watch.rollout_date:
+            return watch.rollout_date
+        pr_date = self._phased_start_date(version)
+        if pr_date is not None:
+            return pr_date
+        return date.fromisoformat(self.entries[version]["date"])
 
     def timezone(self, version):
         watch = self.watch(version)
@@ -96,8 +220,27 @@ class ReleaseObservations:
                              if v != prior_version and prior_days[0]["date"] <= day.isoformat() <= prior_days[-1]["date"]],
             }
         watch = self.watch(version)
-        date_source = ("manual" if watch and watch.rollout_date
-                       else "version_created" if self.source == "ios" else "first_seen")
+        pr_info = self.phased_release(version)
+        pr_date = self._phased_start_date(version)
+        if watch and watch.rollout_date:
+            date_source = "manual"
+        elif pr_date is not None:
+            date_source = "phased_release"
+        elif self.source == "ios":
+            date_source = "version_created"
+        else:
+            date_source = "first_seen"
+
+        diagnostics = (
+            _apple_diagnostics_for_version(self._diagnostics, version)
+            if self.source == "ios"
+            else None
+        )
+        if self.source == "play":
+            error_issues, error_issues_matched = _play_error_issues_for_version(self._vitals, version)
+        else:
+            error_issues, error_issues_matched = [], False
+
         events = self.db.query(ReleaseEvent).filter(
             ReleaseEvent.app_id == self.app.id, ReleaseEvent.source == self.source,
             ReleaseEvent.event_date.between(date.fromisoformat(first), date.fromisoformat(last)),
@@ -106,6 +249,10 @@ class ReleaseObservations:
             "source": self.source, "version": version, "state": row.get("state"),
             "date": start.isoformat(), "observed_date": row["date"], "date_source": date_source,
             "observed_timestamp": row.get("observed_timestamp"),
+            "phased_release": pr_info,
+            "diagnostics": diagnostics,
+            "error_issues": error_issues,
+            "error_issues_version_matched": error_issues_matched,
             "timezone": self.timezone(version), "note": watch.note if watch else "",
             "days": before_days + after_days, "before": before, "after": after, "previous": previous_period,
             "overlaps": overlaps, "weekday_mismatch": bool(previous and previous[0].weekday() != start.weekday()),

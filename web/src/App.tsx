@@ -40,6 +40,7 @@ const tools = [
 
 const Acquisition = lazy(() => import("./boards/Acquisition"));
 const Revenue = lazy(() => import("./boards/Revenue"));
+const PlayRevenue = lazy(() => import("./boards/PlayRevenue"));
 const ConnectionsPage = lazy(() => import("./admin/ConnectionsPage"));
 const AppsPage = lazy(() => import("./admin/AppsPage"));
 const CollectorsPage = lazy(() => import("./admin/CollectorsPage"));
@@ -93,6 +94,7 @@ const GROUPS: GroupDef[] = [
     boards: [
       { path: "/play", name: t("Overview", "概况"), navName: t("Overview & acquisition", "概况与获客"), aliases: ["/play-acquisition"], el: <Play /> },
       { path: "/play-acquisition", name: t("Acquisition", "获客"), hiddenInNav: true, el: <PlayAcquisition /> },
+      { path: "/play-revenue", name: t("Revenue", "收入分析"), el: <PlayRevenue /> },
       { path: "/play-installs", name: t("Installs & activity", "安装活跃"), navName: t("Installs & devices", "安装与设备"), aliases: ["/play-devices"], el: <PlayInstalls /> },
       { path: "/play-devices", name: t("Devices", "设备版本"), hiddenInNav: true, el: <PlayDevices /> },
       { path: "/play-stability", name: t("Stability", "稳定性"), navName: t("Stability & ratings", "稳定性与评分"), aliases: ["/play-ratings"], el: <PlayStability /> },
@@ -198,7 +200,7 @@ function DashboardNav({ groups, app, link, home, sidebar, allApps }: {
   const warm = (path: string) => () => {
     const key = path.slice(1);
     if (["overview", "releases", "trends", "acquisition", "revenue", "engagement", "cohort",
-      "devices", "reputation", "play", "play-acquisition", "play-installs", "play-devices",
+      "devices", "reputation", "play", "play-acquisition", "play-revenue", "play-installs", "play-devices",
       "play-stability", "play-ratings", "community", "health"].includes(key)) {
       prefetchBoard(key, app);
     }

@@ -9,7 +9,15 @@ import { Icon } from "./Icon";
 import { DateField, Select, useConfirm } from "./controls";
 import { fmt, round } from "../data";
 import { locale, t } from "../i18n";
-import type { Feedback, ReleaseWindow, Retrospective } from "../types";
+import type {
+  AppleDiagnosticMetric,
+  AppleDiagnosticSignature,
+  Feedback,
+  PhasedReleaseInfo,
+  PlayErrorIssue,
+  ReleaseWindow,
+  Retrospective,
+} from "../types";
 import { FeedbackList } from "./FeedbackList";
 import "../boards/release-observation.css";
 
@@ -44,11 +52,26 @@ type Day = Retrospective["days"][number] & { version_crashes: number | null; cra
 type Notification = { channel_id: number | null; checkpoints: number[]; send_correction: boolean };
 type Event = { id: number; date: string; kind: EventKind; title: string; note: string };
 
+export interface ObservationDiagnostics {
+  signatures: AppleDiagnosticSignature[];
+  metrics: AppleDiagnosticMetric[];
+  version_matched: boolean;
+  metrics_version_matched: boolean;
+  permission_denied: boolean;
+}
+
 export interface Observation {
+  source?: "ios" | "play";
+  version?: string;
+  state?: string | null;
   date: string;
-  date_source: "manual" | "version_created" | "first_seen";
+  date_source: "manual" | "phased_release" | "version_created" | "first_seen";
   observed_date: string | null;
   observed_timestamp?: string | null;
+  phased_release?: PhasedReleaseInfo | null;
+  diagnostics?: ObservationDiagnostics | null;
+  error_issues?: PlayErrorIssue[];
+  error_issues_version_matched?: boolean;
   timezone: string;
   note: string;
   days: Day[];
@@ -77,15 +100,310 @@ export interface Observation {
 
 interface Selection { app: string; source: "ios" | "play"; version: string }
 
+const PHASED_DAY_PERCENT: Record<number, string> = {
+  1: "1%", 2: "2%", 3: "5%", 4: "10%", 5: "20%", 6: "50%", 7: "100%",
+};
+type PhasedAction = "PAUSE" | "RESUME" | "COMPLETE";
+
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
 function dateSource(data: Observation) {
   if (data.date_source === "manual") return t("Confirmed rollout", "已确认放量");
+  if (data.date_source === "phased_release") return t("Phased release start", "分阶段放量首日");
   return data.date_source === "first_seen"
     ? t("Estimated · first observed", "估计 · 首次观测")
     : t("Estimated · version created", "估计 · 版本创建");
+}
+
+function phasedStateMeta(state: string): { label: string; color: string; bg: string; border: string } {
+  switch (state) {
+    case "ACTIVE":
+      return {
+        label: t("ACTIVE", "放量中"),
+        color: "var(--accent)",
+        bg: "color-mix(in oklab, var(--accent) 12%, transparent)",
+        border: "color-mix(in oklab, var(--accent) 35%, transparent)",
+      };
+    case "PAUSED":
+      return {
+        label: t("PAUSED", "已暂停"),
+        color: "var(--warning)",
+        bg: "color-mix(in oklab, var(--warning) 14%, transparent)",
+        border: "color-mix(in oklab, var(--warning) 40%, transparent)",
+      };
+    case "COMPLETE":
+      return {
+        label: t("COMPLETE", "已全量"),
+        color: "var(--good-text)",
+        bg: "color-mix(in oklab, var(--good) 14%, transparent)",
+        border: "color-mix(in oklab, var(--good) 35%, transparent)",
+      };
+    case "INACTIVE":
+      return {
+        label: t("INACTIVE", "未开始"),
+        color: "var(--ink-3)",
+        bg: "var(--surface-sunk)",
+        border: "var(--rule-strong)",
+      };
+    default:
+      return {
+        label: state,
+        color: "var(--ink-2)",
+        bg: "var(--surface-sunk)",
+        border: "var(--rule-strong)",
+      };
+  }
+}
+
+function PhasedReleaseStrip({
+  data,
+  phased,
+  selection,
+  horizon,
+  readOnly,
+  onReplaceObservation,
+  refresh,
+}: {
+  data: Observation;
+  phased: PhasedReleaseInfo;
+  selection: Selection;
+  horizon: number;
+  readOnly: boolean;
+  onReplaceObservation: (next: Observation) => void;
+  refresh: () => void;
+}) {
+  const [pendingAction, setPendingAction] = useState<PhasedAction | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [statusMsg, setStatusMsg] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
+
+  const badge = phasedStateMeta(phased.state);
+  const dayPct = phased.current_day != null ? PHASED_DAY_PERCENT[phased.current_day] : undefined;
+  const canControl = !readOnly && (phased.state === "ACTIVE" || phased.state === "PAUSED");
+
+  function confirmPrompt(action: PhasedAction) {
+    if (action === "COMPLETE") {
+      return t(
+        `Release v${selection.version} to 100% of users immediately? This action cannot be undone.`,
+        `确定将 v${selection.version} 立即向 100% 用户全量发布？此操作不可撤销。`,
+      );
+    }
+    if (action === "PAUSE") {
+      return t(
+        "Pause App Store phased release? Rollout expansion will halt until resumed (up to 30 days total).",
+        "确定暂停 App Store 分阶段放量？恢复前将停止自动扩大覆盖比例（累计最多暂停 30 天）。",
+      );
+    }
+    return t(
+      "Resume App Store phased release from its current rollout day?",
+      "确定从当前放量进度恢复 App Store 分阶段放量？",
+    );
+  }
+
+  function confirmButtonLabel(action: PhasedAction) {
+    if (busy) return t("Updating…", "更新中…");
+    if (action === "COMPLETE") return t("Confirm release to all", "确认立即全量");
+    if (action === "PAUSE") return t("Confirm pause", "确认暂停");
+    return t("Confirm resume", "确认恢复");
+  }
+
+  async function runAction() {
+    if (!pendingAction || busy || readOnly) return;
+    setBusy(true);
+    setErrorMsg("");
+    setStatusMsg("");
+    try {
+      const res = await post<Observation | { ok: true; phased_release: PhasedReleaseInfo }>(
+        "/api/releases/phased-release",
+        {
+          app: selection.app,
+          version: selection.version,
+          action: pendingAction,
+          days: horizon,
+        },
+      );
+      if (res && "days" in res && Array.isArray(res.days)) {
+        onReplaceObservation(res);
+      } else if (res && "phased_release" in res) {
+        onReplaceObservation({ ...data, phased_release: res.phased_release });
+        refresh();
+      } else {
+        refresh();
+      }
+      setStatusMsg(t("Phased release updated.", "分阶段放量状态已更新。"));
+      setPendingAction(null);
+    } catch (err) {
+      setErrorMsg(errorText(err));
+      setPendingAction(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section
+      className="card"
+      aria-label={t("App Store phased release", "App Store 分阶段放量")}
+      style={{ padding: "14px 18px", display: "grid", gap: 10 }}
+    >
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px 14px" }}>
+        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px 10px", fontSize: 13 }}>
+          <strong style={{ fontWeight: 630 }}>{t("Phased release", "分阶段放量")}</strong>
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              padding: "2px 9px",
+              borderRadius: 99,
+              fontSize: 11.5,
+              fontWeight: 650,
+              color: badge.color,
+              background: badge.bg,
+              border: `1px solid ${badge.border}`,
+            }}
+          >
+            {badge.label}
+          </span>
+          {phased.current_day != null && (
+            <span style={{ color: "var(--ink-2)", fontVariantNumeric: "tabular-nums" }}>
+              {t(`Day ${phased.current_day}/7`, `第 ${phased.current_day}/7 天`)}
+              {dayPct ? ` · ${dayPct}` : ""}
+            </span>
+          )}
+          {phased.current_day == null && phased.state === "COMPLETE" && (
+            <span style={{ color: "var(--ink-2)", fontVariantNumeric: "tabular-nums" }}>100%</span>
+          )}
+          {phased.start_date && (
+            <span style={{ color: "var(--ink-3)", fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
+              {t("Started", "始于")} {phased.start_date.slice(0, 10)}
+            </span>
+          )}
+          {phased.pause_duration != null && phased.pause_duration > 0 && (
+            <span style={{ color: "var(--warning)", fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
+              {t(`Paused ${phased.pause_duration}d`, `已累计暂停 ${phased.pause_duration} 天`)}
+            </span>
+          )}
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+          {canControl && phased.state === "ACTIVE" && (
+            <>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() => { setPendingAction("PAUSE"); setErrorMsg(""); setStatusMsg(""); }}
+              >
+                {t("Pause rollout", "暂停放量")}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() => { setPendingAction("COMPLETE"); setErrorMsg(""); setStatusMsg(""); }}
+              >
+                {t("Release to all", "立即全量")}
+              </button>
+            </>
+          )}
+          {canControl && phased.state === "PAUSED" && (
+            <>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={busy}
+                onClick={() => { setPendingAction("RESUME"); setErrorMsg(""); setStatusMsg(""); }}
+              >
+                {t("Resume rollout", "恢复放量")}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() => { setPendingAction("COMPLETE"); setErrorMsg(""); setStatusMsg(""); }}
+              >
+                {t("Release to all", "立即全量")}
+              </button>
+            </>
+          )}
+          {readOnly && (phased.state === "ACTIVE" || phased.state === "PAUSED") && (
+            <span style={{ fontSize: 12, color: "var(--ink-3)" }}>
+              {t("Read-only in demo", "演示模式只读")}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {pendingAction && (
+        <div
+          className={pendingAction === "COMPLETE" ? "alert critical" : "alert"}
+          role="region"
+          aria-label={t("Confirm phased release action", "确认分阶段放量操作")}
+          style={{ alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}
+        >
+          <span className="txt">{confirmPrompt(pendingAction)}</span>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className={pendingAction === "COMPLETE" ? "btn danger" : "btn primary"}
+              disabled={busy}
+              onClick={() => void runAction()}
+            >
+              {confirmButtonLabel(pendingAction)}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => setPendingAction(null)}
+            >
+              {t("Cancel", "取消")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {statusMsg && (
+        <div className="alert good" role="status">
+          <span className="txt">{statusMsg}</span>
+        </div>
+      )}
+      {errorMsg && (
+        <div className="alert critical" role="alert">
+          <span className="txt">{errorMsg}</span>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function MatchBadge({ matched, version, prefix = "" }: { matched: boolean; version: string; prefix?: string }) {
+  return (
+    <span
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        padding: "1px 8px",
+        borderRadius: 99,
+        fontSize: 11.5,
+        fontWeight: 600,
+        color: matched ? "var(--good-text)" : "var(--ink-3)",
+        background: matched ? "color-mix(in oklab, var(--good) 14%, transparent)" : "var(--surface-sunk)",
+        border: `1px solid ${matched ? "color-mix(in oklab, var(--good) 35%, transparent)" : "var(--rule-strong)"}`,
+      }}
+    >
+      {matched
+        ? t(`Matched ${prefix}${version}`, `已匹配 ${prefix}${version}`)
+        : t("Top 5 overall fallback", "全应用 Top 5 兜底")}
+    </span>
+  );
+}
+
+function formatVersionRange(first: string | null, last: string | null) {
+  if (first && last) return first === last ? first : `${first} – ${last}`;
+  return first || last || "—";
 }
 
 function ObservationSettings({ data, selection, horizon, refresh }: {
@@ -414,6 +732,15 @@ export function ReleaseObservation({ app, selected, nextVersion, toolbarPrefix }
 
   const scope = `${activeSelection.app}/${activeSelection.source}/${activeSelection.version}`;
 
+  function replaceObservation(next: Observation) {
+    setState({
+      key: requestKey,
+      data: next,
+      selection: { app, source: selected.source, version: selected.version },
+      horizon,
+    });
+  }
+
   let content: ReactNode;
   if (!activeData && activeError) {
     content = <div className="alert critical" role="alert">{activeError}{" "}
@@ -431,6 +758,7 @@ export function ReleaseObservation({ app, selected, nextVersion, toolbarPrefix }
           focusedDay={focusDay}
           nextVersion={nextVersion}
           refresh={refresh}
+          onReplaceObservation={replaceObservation}
           focus={focus}
           selectTab={selectTab}
           onOpenEvent={() => setEventOpen(true)}
@@ -510,6 +838,7 @@ function ObservationResults({
   focusedDay,
   nextVersion,
   refresh,
+  onReplaceObservation,
   focus,
   selectTab,
   onOpenEvent,
@@ -523,6 +852,7 @@ function ObservationResults({
   readOnly: boolean;
   nextVersion: (version: string) => void;
   refresh: () => void;
+  onReplaceObservation: (next: Observation) => void;
   focus: (evidence: EvidenceTab, day?: string) => void;
   selectTab: (tab: EvidenceTab) => void;
   onOpenEvent: () => void;
@@ -577,6 +907,19 @@ function ObservationResults({
       : null;
 
   return <>
+    {data.phased_release && (
+      <PhasedReleaseStrip
+        key={scope}
+        data={data}
+        phased={data.phased_release}
+        selection={selection}
+        horizon={horizon}
+        readOnly={readOnly}
+        onReplaceObservation={onReplaceObservation}
+        refresh={refresh}
+      />
+    )}
+
     <div className="stat-row release-summary">
       {metrics.filter(({ key }) => key === "count" || key === "conversion" || key === "version_crashes")
         .map(({ key, name, unit, evidence }) => {
@@ -699,6 +1042,179 @@ function ObservationResults({
               <ul>{rows.map(([label, count]) => <li key={label}>{label} · {fmt(count)}</li>)}</ul>
             </details>)}
           </div>
+
+          {ios && data.diagnostics?.permission_denied && (
+            <div className="alert info" style={{ marginTop: 14 }}>
+              <span className="txt">
+                {t(
+                  "Apple Power & Diagnostics data requires an App Store Connect API key with App Manager or Admin role.",
+                  "查看 Apple 电源与诊断（Power & Diagnostics）需要 App Manager 或 Admin 角色的 App Store Connect API 密钥。",
+                )}
+              </span>
+            </div>
+          )}
+
+          {ios && data.diagnostics && (data.diagnostics.signatures.length > 0 || data.diagnostics.metrics.length > 0) && (
+            <div
+              style={{
+                marginTop: 16,
+                padding: "14px 16px",
+                borderRadius: 12,
+                border: "1px solid var(--rule)",
+                background: "var(--surface)",
+                display: "grid",
+                gap: 14,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+                <h3 className="release-subhead" style={{ margin: 0 }}>
+                  {t("Apple Diagnostics & Performance", "Apple 诊断与性能")}
+                </h3>
+                {data.diagnostics.signatures.length > 0 && data.diagnostics.metrics.length === 0 && (
+                  <MatchBadge matched={data.diagnostics.version_matched} version={selection.version} prefix="v" />
+                )}
+                {data.diagnostics.metrics.length > 0 && data.diagnostics.signatures.length === 0 && (
+                  <MatchBadge matched={data.diagnostics.metrics_version_matched} version={selection.version} prefix="v" />
+                )}
+              </div>
+
+              {data.diagnostics.signatures.length > 0 && (
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 4 }}>
+                    <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--ink-2)" }}>
+                      {t("Diagnostic signatures", "诊断签名")}
+                    </span>
+                    {data.diagnostics.metrics.length > 0 && (
+                      <MatchBadge matched={data.diagnostics.version_matched} version={selection.version} prefix="v" />
+                    )}
+                  </div>
+                  <div className="scroll-x">
+                    <table className="data" style={{ marginTop: 4 }}>
+                      <thead>
+                        <tr>
+                          <th>{t("Type", "类型")}</th>
+                          <th style={{ textAlign: "left" }}>{t("Version", "版本")}</th>
+                          <th style={{ textAlign: "left" }}>{t("Signature", "签名")}</th>
+                          <th>{t("Weight", "权重")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {data.diagnostics.signatures.map((sig, idx) => (
+                          <tr key={sig.id ?? `${sig.version ?? ""}-${sig.signature}-${idx}`}>
+                            <td>{sig.type || "—"}</td>
+                            <td style={{ textAlign: "left" }}>{sig.version || "—"}</td>
+                            <td style={{ textAlign: "left", whiteSpace: "normal", overflowWrap: "anywhere", maxWidth: "52ch", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12 }}>
+                              {sig.signature || "—"}
+                            </td>
+                            <td>{sig.weight != null ? `${round(sig.weight, 1)}%` : "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {data.diagnostics.metrics.length > 0 && (
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 4 }}>
+                    <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--ink-2)" }}>
+                      {t("Performance metrics", "关键性能指标")}
+                    </span>
+                    {data.diagnostics.signatures.length > 0 && (
+                      <MatchBadge matched={data.diagnostics.metrics_version_matched} version={selection.version} prefix="v" />
+                    )}
+                  </div>
+                  <div className="scroll-x">
+                    <table className="data" style={{ marginTop: 4 }}>
+                      <thead>
+                        <tr>
+                          <th>{t("Category", "分类")}</th>
+                          <th style={{ textAlign: "left" }}>{t("Metric", "指标")}</th>
+                          <th>{t("Value", "数值")}</th>
+                          <th>{t("Percentile", "分位")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {data.diagnostics.metrics.map((metric, idx) => (
+                          <tr key={`${metric.category}-${metric.metric}-${metric.version ?? ""}-${metric.percentile ?? ""}-${idx}`}>
+                            <td>{metric.category || "—"}</td>
+                            <td style={{ textAlign: "left" }}>
+                              {metric.metric || "—"}
+                              {metric.version && (
+                                <small style={{ display: "block", color: "var(--ink-3)", fontSize: 11 }}>
+                                  v{metric.version}{metric.device ? ` · ${metric.device}` : ""}
+                                </small>
+                              )}
+                            </td>
+                            <td>
+                              {metric.value != null
+                                ? `${fmt(round(metric.value, 2))}${metric.unit ? ` ${metric.unit}` : ""}`
+                                : "—"}
+                            </td>
+                            <td>{metric.percentile || "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {!ios && data.error_issues && data.error_issues.length > 0 && (
+            <div
+              style={{
+                marginTop: 16,
+                padding: "14px 16px",
+                borderRadius: 12,
+                border: "1px solid var(--rule)",
+                background: "var(--surface)",
+                display: "grid",
+                gap: 8,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+                <h3 className="release-subhead" style={{ margin: 0 }}>
+                  {t("Play Error Clusters", "Play 高频错误聚类")}
+                </h3>
+                <MatchBadge matched={Boolean(data.error_issues_version_matched)} version={selection.version} />
+              </div>
+              <div className="scroll-x">
+                <table className="data" style={{ marginTop: 4 }}>
+                  <thead>
+                    <tr>
+                      <th>{t("Type", "类型")}</th>
+                      <th style={{ textAlign: "left" }}>{t("Cause", "原因")}</th>
+                      <th style={{ textAlign: "left" }}>{t("Location", "位置")}</th>
+                      <th>{t("Users", "受影响用户")}</th>
+                      <th>{t("Reports", "报错次数")}</th>
+                      <th>{t("Versions", "版本范围")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.error_issues.map(issue => (
+                      <tr key={issue.id || `${issue.type}-${issue.location}-${issue.cause}`}>
+                        <td>{issue.type || "—"}</td>
+                        <td style={{ textAlign: "left", whiteSpace: "normal", overflowWrap: "anywhere", maxWidth: "36ch" }}>
+                          {issue.cause || "—"}
+                        </td>
+                        <td style={{ textAlign: "left", whiteSpace: "normal", overflowWrap: "anywhere", maxWidth: "36ch", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12 }}>
+                          {issue.location || "—"}
+                        </td>
+                        <td>{fmt(issue.distinct_users)}</td>
+                        <td>{fmt(issue.error_reports)}</td>
+                        <td style={{ whiteSpace: "nowrap" }}>
+                          {formatVersionRange(issue.first_version, issue.last_version)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

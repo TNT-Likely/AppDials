@@ -1,29 +1,40 @@
 import { useState } from "react";
-import { displayText, t } from "../i18n";
-import { AreaChart, BarsH, BenchmarkRow, GranularityChart, regionLabel } from "../components/charts";
+import { t } from "../i18n";
+import { AreaChart, BarsH, GranularityChart, regionLabel } from "../components/charts";
 import { Card, DataTable, KpiRow, PlatformSubNav } from "../components/ui";
-import { fmt, pct, useMetrics } from "../data";
+import { fmt, useMetrics } from "../data";
 
 export default function Engagement() {
   const d = useMetrics();
   const q = d.app.key ? `?app=${encodeURIComponent(d.app.key)}` : "";
-  const [showEstimateDetail, setShowEstimateDetail] = useState(false);
+  const [periodTab, setPeriodTab] = useState<"weekly" | "monthly">("weekly");
+
   const e = d.engagement ?? {};
-  const bench = (d.benchmarks ?? []).filter((b) => b.metric !== "转化率");
-  const pick = (name: string) => (d.benchmarks ?? []).find((b) => b.metric === name)?.value ?? null;
-  const crashes = Object.entries(d.crashes_by_version ?? {})
-    .map(([name, value]) => ({ name, value }))
-    .sort((a, b) => b.value - a.value);
-  const est = e.real_mau_estimate;
   const sessions = d.sessions_daily ?? [];
   const churn = d.install_delete_daily ?? [];
-  const territories = (e.by_territory ?? []).map((x) => ({ ...x, name: regionLabel(x.name) }));
-  const baselineNote = [t("Manual baseline", "人工基线"), e.baseline_as_of].filter(Boolean).join(" · ");
-  const estimate = est && (est.estimate_low > est.estimate_high
-    ? t("No overlap", "区间无交集")
-    : est.estimate_low === est.estimate_high
-      ? fmt(est.estimate_low)
-      : `${fmt(est.estimate_low)}–${fmt(est.estimate_high)}`);
+  const retention = d.retention ?? [];
+  const crashesDaily = (d.crashes_daily ?? []).slice(-120);
+  const crashesByVersion = Object.entries(d.crashes_by_version ?? {})
+    .map(([name, value]) => ({ name, value }))
+    .sort((a, b) => b.value - a.value);
+  const territories = (e.by_territory ?? []).map((row) => ({ ...row, name: regionLabel(row.name) }));
+
+  const wauSeries = e.wau_series?.length ? e.wau_series : (d.sessions_period?.weekly ?? []);
+  const mauSeries = e.mau_series?.length ? e.mau_series : (d.sessions_period?.monthly ?? []);
+  const hasPeriodActive = wauSeries.length >= 2 || mauSeries.length >= 2;
+  const activePeriodMode: "weekly" | "monthly" =
+    periodTab === "weekly" && wauSeries.length >= 2
+      ? "weekly"
+      : mauSeries.length >= 2
+        ? "monthly"
+        : "weekly";
+  const periodSeries = activePeriodMode === "weekly" ? wauSeries : mauSeries;
+
+  const diag = d.apple_diagnostics;
+  const diagMetrics = diag?.metrics ?? [];
+  const diagSignatures = diag?.signatures ?? [];
+  const hasDiagData = diagMetrics.length > 0 || diagSignatures.length > 0;
+
   const optInNote = (
     <>
       {t(
@@ -36,8 +47,79 @@ export default function Engagement() {
 
   const hasSessions = sessions.length > 0;
   const hasChurn = churn.length > 0;
-  const hasRetention = (d.retention ?? []).length > 0;
-  const hasBench = bench.length > 0;
+  const hasRetention = retention.length > 0;
+  const maxRetCohorts = retention.reduce((acc, row) => Math.max(acc, row.cohorts ?? 0), 0);
+  const maxRetDevices = retention.reduce((acc, row) => Math.max(acc, row.devices ?? 0), 0);
+  const retentionCount = e.retention_cohorts || maxRetCohorts;
+
+  const dauNote = e.dau_optin != null
+    ? [
+        t("90-day avg · Analytics", "90 天日均 · Analytics 实测"),
+        e.optin_rate_pct != null ? t(`Opt-in ${e.optin_rate_pct}%`, `同意率 ${e.optin_rate_pct}%`) : null,
+      ].filter(Boolean).join(" · ")
+    : t("Waiting for Analytics sessions", "等待 Analytics 会话数据");
+
+  const d7Note = e.retention_d14 != null
+    ? [
+        e.retention_cohorts ? t(`${e.retention_cohorts} cohorts`, `${e.retention_cohorts} 批 Cohort`) : null,
+        `D14: ${e.retention_d14}%`,
+      ].filter(Boolean).join(" · ")
+    : e.retention_cohorts
+      ? t(`${e.retention_cohorts} cohorts`, `${e.retention_cohorts} 批 Cohort 实测`)
+      : t("Waiting for cohort data", "等待 Cohort 数据");
+
+  const territoryCard = (span: string) => (
+    <Card
+      className={span}
+      title={t("Active devices by territory (90d)", "活跃设备分布（近 90 天）")}
+      source="ios"
+      info={t("Daily average opt-in active devices over 90 days from App Sessions.", "近 90 天日均活跃设备（App Sessions 实测），按地区拆分。")}
+    >
+      <BarsH items={territories} suffix={t(" / day", " /天")} />
+      <DataTable
+        columns={[t("Territory", "地区"), t("Daily active devices", "日均活跃设备")]}
+        rows={territories.map((row) => [row.name, fmt(row.value)])}
+      />
+    </Card>
+  );
+
+  const retentionCard = (span: string) => (
+    <Card
+      className={span}
+      title={t("Cohort retention curve", "实时留存曲线")}
+      source="ios"
+      hint={retentionCount > 0
+        ? t(
+            `Computed from ${fmt(retentionCount)} live cohorts (up to ${fmt(maxRetDevices)} day-0 devices).`,
+            `基于 ${fmt(retentionCount)} 批实测 Cohort 加权计算（单日最高覆盖 ${fmt(maxRetDevices)} 台 D0 设备）。`,
+          )
+        : undefined}
+      info={t(
+        "Weighted retention across mature daily cohorts (D1–D28) from App Sessions.",
+        "基于 App Sessions 成熟下载日同期群实算的 D1–D28 加权留存率。",
+      )}
+    >
+      <AreaChart
+        points={retention.map((row) => ({
+          x: `D${row.day}`,
+          y: row.value,
+          label: t(`Day ${row.day}`, `第 ${row.day} 天`),
+        }))}
+        yFmt={(v) => `${v}%`}
+        height={210}
+        emptyText={t("Waiting for mature cohort data.", "等待足够成熟的 Cohort 留存数据。")}
+      />
+      <DataTable
+        columns={[t("Day", "天"), t("Retention", "留存率"), t("Cohorts", "Cohort 批数"), t("D0 devices", "D0 设备数")]}
+        rows={retention.map((row) => [
+          `D${row.day}`,
+          `${row.value}%`,
+          fmt(row.cohorts),
+          fmt(row.devices),
+        ])}
+      />
+    </Card>
+  );
 
   return (
     <>
@@ -52,41 +134,75 @@ export default function Engagement() {
       />
 
       <KpiRow
+        dense
         tiles={[
           {
-            label: t("Daily active devices", "日活跃设备 DAU"), value: e.dau_optin ?? null,
-            note: e.dau_source === "api" ? t("90-day average · Analytics", "90 天日均 · Analytics 实测") : t("90-day average · manual baseline", "90 天日均 · 人工基线"),
+            label: t("DAU", "日活跃设备 DAU"),
+            platform: "iOS",
+            value: e.dau_optin ?? "—",
+            source: e.dau_optin != null ? "api" : "pending",
+            note: dauNote,
           },
           {
-            label: t("Monthly active devices", "月活跃设备 MAU"), value: e.mau_optin ?? null,
-            note: [t("30-day baseline", "近 30 天人工基线"), e.mau_as_of].filter(Boolean).join(" · "),
+            label: t("WAU", "周活跃设备 WAU"),
+            platform: "iOS",
+            value: e.wau_optin ?? "—",
+            source: e.wau_optin != null ? "api" : "pending",
+            note: e.wau_period
+              ? t(`Week of ${e.wau_period}`, `${e.wau_period} 起周`)
+              : t("Waiting for weekly sessions report", "等待周粒度会话报表"),
           },
           {
-            label: t("Estimated MAU", "月活推算"),
-            value: estimate ?? null,
-            note: t("Estimated active devices", "推算活跃设备数"),
-            primary: true,
+            label: t("MAU", "月活跃设备 MAU"),
+            platform: "iOS",
+            value: e.mau_optin ?? "—",
+            source: e.mau_optin != null ? "api" : "pending",
+            note: e.mau_period
+              ? t(`Month of ${e.mau_period.slice(0, 7)}`, `${e.mau_period.slice(0, 7)} 自然月`)
+              : t("Waiting for monthly sessions report", "等待月粒度会话报表"),
           },
           {
-            label: t("DAU / MAU", "粘性 DAU/MAU"), value: e.stickiness_pct ?? null, unit: "%",
-            note: t("Daily / monthly active devices", "日活跃设备数除以月活跃设备数"),
+            label: t("Stickiness DAU/MAU", "粘性 DAU/MAU"),
+            platform: "iOS",
+            value: e.stickiness_pct ?? "—",
+            unit: e.stickiness_pct != null ? "%" : undefined,
+            source: e.stickiness_pct != null ? "api" : "pending",
+            note: e.stickiness_month
+              ? t(`Same-month ${e.stickiness_month}`, `同月口径 · ${e.stickiness_month}`)
+              : t("Needs full calendar month", "需完整同月数据"),
           },
-          { label: t("Day 1 retention", "第 1 天留存"), value: pick("第 1 天留存"), unit: "%", note: baselineNote },
-          { label: t("Day 7 retention", "第 7 天留存"), value: pick("第 7 天留存"), unit: "%", note: baselineNote },
-          { label: t("Crash rate", "崩溃率"), value: pick("崩溃率"), unit: "%", note: baselineNote },
+          {
+            label: t("Day 1 retention", "第 1 天留存"),
+            platform: "iOS",
+            value: e.retention_d1 ?? "—",
+            unit: e.retention_d1 != null ? "%" : undefined,
+            source: e.retention_d1 != null ? "api" : "pending",
+            note: e.retention_cohorts
+              ? t(`${e.retention_cohorts} cohorts`, `${e.retention_cohorts} 批 Cohort 实测`)
+              : t("Waiting for cohort data", "等待 Cohort 数据"),
+          },
+          {
+            label: t("Day 7 retention", "第 7 天留存"),
+            platform: "iOS",
+            value: e.retention_d7 ?? "—",
+            unit: e.retention_d7 != null ? "%" : undefined,
+            source: e.retention_d7 != null ? "api" : "pending",
+            note: d7Note,
+          },
         ]}
       />
 
       {(hasSessions || hasChurn) && (
-        <div className={hasSessions && hasChurn ? "grid2" : undefined}>
+        <div className="w-grid">
           {hasSessions && (
             <Card
+              className={hasChurn ? "span-6" : "span-12"}
               title={t("App sessions", "App 会话")}
               source="ios"
               info={t("Session counts from App Store Connect Analytics.", "来自 App Store Connect Analytics 的会话次数。")}
             >
               <GranularityChart
-                daily={sessions.map((s) => ({ date: s.date, value: s.sessions }))}
+                daily={sessions.map((row) => ({ date: row.date, value: row.sessions }))}
                 weekly={d.sessions_weekly ?? []}
                 monthly={d.sessions_monthly ?? []}
                 height={220}
@@ -97,6 +213,7 @@ export default function Engagement() {
 
           {hasChurn && (
             <Card
+              className={hasSessions ? "span-6" : "span-12"}
               title={t("Installs and deletions", "安装与卸载")}
               source="ios"
               info={t("Net change is installs minus deletions.", "净增等于安装次数减去删除次数。")}
@@ -112,11 +229,12 @@ export default function Engagement() {
                 </span>
               </div>
               <AreaChart
-                points={churn.map((c) => ({ x: c.date.slice(5), y: c.install, label: c.date }))}
+                label={t("Installs", "安装")}
+                points={churn.map((row) => ({ x: row.date.slice(5), y: row.install, label: row.date }))}
                 height={200}
                 overlay={{
                   label: t("Deletions", "删除"),
-                  points: churn.map((c) => ({ x: c.date.slice(5), y: c.delete, label: c.date })),
+                  points: churn.map((row) => ({ x: row.date.slice(5), y: row.delete, label: row.date })),
                 }}
               />
               <DataTable
@@ -124,149 +242,196 @@ export default function Engagement() {
                 rows={churn
                   .slice()
                   .reverse()
-                  .map((c) => [c.date, fmt(c.install), fmt(c.delete), fmt(c.install - c.delete)])}
+                  .map((row) => [row.date, fmt(row.install), fmt(row.delete), fmt(row.install - row.delete)])}
               />
             </Card>
           )}
         </div>
       )}
 
-      <div className="grid2">
-        <Card title={t("Active devices by region", "活跃设备分布")} info={t("Daily average over 90 days.", "90 天日均，按地区。")}>
-          <BarsH items={territories} suffix={t(" / day", " /天")} />
+      {hasPeriodActive ? (
+        <>
+          <div className="w-grid">
+            <Card
+              className="span-7"
+              title={t("Weekly & monthly active devices", "周活与月活设备趋势（WAU / MAU）")}
+              source="ios"
+              info={t(
+                "Unique opt-in devices from Apple's weekly and monthly App Sessions reports.",
+                "来自 Apple 周粒度与月粒度 App Sessions 报表的去重活跃设备数（opt-in 口径）。",
+              )}
+            >
+              <div className="seg">
+                <button
+                  type="button"
+                  className={activePeriodMode === "weekly" ? "on" : ""}
+                  disabled={wauSeries.length < 2}
+                  title={wauSeries.length < 2 ? t("Requires at least two weekly reports.", "至少需要 2 周数据") : ""}
+                  onClick={() => setPeriodTab("weekly")}
+                >
+                  {t("Weekly (WAU)", "按周 (WAU)")}
+                </button>
+                <button
+                  type="button"
+                  className={activePeriodMode === "monthly" ? "on" : ""}
+                  disabled={mauSeries.length < 2}
+                  title={mauSeries.length < 2 ? t("Requires at least two monthly reports.", "至少需要 2 个月数据") : ""}
+                  onClick={() => setPeriodTab("monthly")}
+                >
+                  {t("Monthly (MAU)", "按月 (MAU)")}
+                </button>
+              </div>
+              <AreaChart
+                points={periodSeries.map((row) => ({
+                  x: activePeriodMode === "weekly" ? row.period_start.slice(5) : row.period_start.slice(0, 7),
+                  y: row.unique_devices,
+                  label: row.period_start,
+                }))}
+                height={210}
+                zeroBased={false}
+              />
+              <DataTable
+                columns={[t("Period start", "周期起始"), t("Unique devices", "活跃设备"), t("Sessions", "会话次数")]}
+                rows={periodSeries
+                  .slice()
+                  .reverse()
+                  .map((row) => [row.period_start, fmt(row.unique_devices), fmt(row.sessions)])}
+              />
+            </Card>
+            {territoryCard("span-5")}
+          </div>
+
+          {hasRetention && (
+            <div className="w-grid">
+              {retentionCard("span-12")}
+            </div>
+          )}
+        </>
+      ) : (
+        <div className="w-grid">
+          {territoryCard(hasRetention ? "span-5" : "span-12")}
+          {hasRetention && retentionCard("span-7")}
+        </div>
+      )}
+
+      <div className="w-grid">
+        <Card
+          className="span-7"
+          title={t("Daily crashes", "每日崩溃趋势")}
+          source="ios"
+          info={t("Daily opt-in crash counts from App Store Connect Analytics.", "来自 App Store Connect Analytics 的每日崩溃次数（opt-in 口径）。")}
+        >
+          <AreaChart
+            points={crashesDaily.map((row) => ({
+              x: row.date.slice(5),
+              y: row.crashes,
+              label: row.date,
+            }))}
+            color="var(--series-2)"
+            height={210}
+            emptyText={t("Waiting for App Crashes daily reports.", "等待 App Crashes 日报数据。")}
+          />
           <DataTable
-            columns={[t("Region", "地区"), t("Daily active devices", "日均活跃设备")]}
-            rows={territories.map((x) => [x.name, fmt(x.value)])}
+            columns={[t("Date", "日期"), t("Crashes", "崩溃次数")]}
+            rows={crashesDaily
+              .slice()
+              .reverse()
+              .map((row) => [row.date, fmt(row.crashes)])}
           />
         </Card>
 
-        <Card title={t("Crashes by version", "崩溃次数 — 按版本")} info={t("Opt-in sample over 90 days.", "近 90 天，opt-in 抽样。")}>
-          <BarsH items={crashes} color="var(--series-2)" suffix={t("", " 次")} />
+        <Card
+          className="span-5"
+          title={t("Crashes by version (90d)", "崩溃次数 — 按版本（近 90 天）")}
+          source="ios"
+          info={t("Opt-in crash totals over the last 90 days by app version.", "近 90 天各版本累计崩溃次数（opt-in 抽样）。")}
+        >
+          <BarsH items={crashesByVersion} color="var(--series-2)" suffix={t("", " 次")} />
+          <DataTable
+            columns={[t("Version", "版本"), t("Crashes (90d)", "近 90 天崩溃")]}
+            rows={crashesByVersion.map((row) => [row.name, fmt(row.value)])}
+          />
         </Card>
       </div>
 
-      {(hasRetention || hasBench) && (
-        <div className={hasRetention && hasBench ? "grid2" : undefined}>
-          {hasRetention && (
+      {diag?.permission_denied ? (
+        <div className="alert info" style={{ marginBottom: "var(--gap)" }}>
+          <span className="ico">ℹ️</span>
+          <span className="txt">
+            <b>{t("Apple Performance & Diagnostics requires higher API role", "Apple 性能与诊断需要更高权限的 API 密钥")}</b>{" "}
+            {t(
+              "· Power & Performance metrics and diagnostic signatures require the App Manager or Admin role on your App Store Connect API key.",
+              "· 拉取性能/功耗指标与诊断签名需要在 App Store Connect 中为 API 密钥授予「App 管理（App Manager）」或「管理（Admin）」角色。",
+            )}
+          </span>
+        </div>
+      ) : hasDiagData ? (
+        <div className="w-grid">
+          {diagMetrics.length > 0 && (
             <Card
-              title={t("Retention over time", "留存曲线")}
-              info={t("Average retention across daily cohorts. Small cohorts can produce large swings.", "各下载日群组的平均留存率，样本较小时波动可能较大。")}
+              className={diagSignatures.length > 0 ? "span-6" : "span-12"}
+              title={t("Apple performance & power metrics", "Apple 性能与功耗指标")}
+              source="ios"
+              info={t(
+                "Xcode Power and Performance metrics (launch time, hangs, memory, battery, disk writes) from App Store Connect.",
+                "来自 App Store Connect 的 Xcode 性能与功耗汇总指标（启动耗时、卡顿、内存、耗电与磁盘写入等）。",
+              )}
             >
-              <AreaChart
-                points={(d.retention ?? []).map((r) => ({
-                  x: `D${r.day}`,
-                  y: r.value,
-                  label: t(`Day ${r.day}`, `第 ${r.day} 天`),
-                }))}
-                yFmt={(v) => `${v}%`}
-                height={200}
-              />
               <DataTable
-                columns={[t("Day", "天"), t("Retention", "留存率")]}
-                rows={(d.retention ?? []).map((r) => [`D${r.day}`, `${r.value}%`])}
+                open
+                columns={[
+                  t("Category", "类别"),
+                  t("Metric", "指标"),
+                  t("Version", "版本"),
+                  t("Value", "数值"),
+                  t("Percentile", "分位"),
+                ]}
+                rows={diagMetrics.map((row) => [
+                  row.category,
+                  row.metric,
+                  row.version ?? "—",
+                  row.value != null ? `${fmt(row.value)}${row.unit ? ` ${row.unit}` : ""}` : "—",
+                  row.percentile ?? "—",
+                ])}
               />
             </Card>
           )}
 
-          {hasBench && (
+          {diagSignatures.length > 0 && (
             <Card
-              title={t("Retention and stability benchmarks", "留存与稳定性的同类对比")}
-              info={t("Peer group from the app’s App Store baseline.", "对等组以当前应用的 App Store 基线为准。")}
+              className={diagMetrics.length > 0 ? "span-6" : "span-12"}
+              title={t("Diagnostic signatures", "诊断签名")}
+              source="ios"
+              info={t(
+                "Top crash, hang, and disk write diagnostic signatures for recent live App Store versions.",
+                "近期线上版本的主要崩溃、卡顿与磁盘写入诊断签名及权重。",
+              )}
             >
-              <div className="bench">
-                {bench.map((b) => (
-                  <BenchmarkRow
-                    key={b.metric}
-                    metric={displayText(b.metric)}
-                    value={b.value}
-                    p25={b.p25}
-                    p50={b.p50}
-                    p75={b.p75}
-                    lowerIsBetter={b.lower_is_better}
-                  />
-                ))}
-              </div>
               <DataTable
-                columns={[t("Metric", "指标"), t("This app", "我们"), "P25", "P50", "P75"]}
-                rows={bench.map((b) => [displayText(b.metric), `${b.value}%`, pct(b.p25), pct(b.p50), pct(b.p75)])}
+                open
+                columns={[
+                  t("Type", "类型"),
+                  t("Version", "版本"),
+                  t("Signature", "签名"),
+                  t("Weight", "权重"),
+                ]}
+                rows={diagSignatures.map((row) => [
+                  row.type ?? "—",
+                  row.version ?? "—",
+                  row.signature,
+                  row.weight != null ? `${row.weight}%` : "—",
+                ])}
               />
             </Card>
           )}
         </div>
-      )}
-
-      {est && (
-        <Card
-          title={t("Monthly active device estimate", "月活跃设备推算")}
-          source="ios"
-          info={t("The estimate uses release updates and opt-in coverage when available. Devices that skip updates can affect this estimate.", "根据可用的版本更新数据和分析数据同意率推算月活跃设备数。设备跳过更新会影响估算结果。")}
-          action={
-            <button
-              type="button"
-              className="btn"
-              aria-expanded={showEstimateDetail}
-              onClick={() => setShowEstimateDetail((v) => !v)}
-            >
-              {showEstimateDetail ? t("Hide breakdown", "收起推算明细") : t("Calculation breakdown", "查看推算明细")}
-            </button>
-          }
-        >
-          <p className="hint" style={{ marginBottom: showEstimateDetail ? 12 : 0 }}>
-            {t("Estimated range:", "估算区间：")} <b>{estimate}</b>
-            {est.installed_base_wave != null && <> · {t("Release updates", "更新波峰法")} ≈ <b>{fmt(est.installed_base_wave)}</b></>}
-            {est.optin_scaled_low != null && est.optin_scaled_high != null && (
-              <> · {t("Opt-in scaling", "opt-in 折算法")} ≈ <b>{fmt(est.optin_scaled_low)}–{fmt(est.optin_scaled_high)}</b></>
-            )}
-          </p>
-          {showEstimateDetail && (
-            <div className="hbars">
-              <div className="hbar plat-row plat-head">
-                <span>{t("Method", "方法")}</span>
-                <span>{t("Calculation", "计算")}</span>
-                <span>{t("Result", "结果")}</span>
-                <span>{t("Details", "说明")}</span>
-              </div>
-              {est.installed_base_wave != null && (
-                <div className="hbar plat-row">
-                  <span className="hb-name">{t("Release updates", "更新波峰法")}</span>
-                  <span className="plat-cell">
-                    {t(`${fmt(est.updates_30d)} updates ÷ ${est.releases_30d} release days`, `近 30 天更新 ${fmt(est.updates_30d)} 次 ÷ ${est.releases_30d} 个发版日`)}
-                  </span>
-                  <span className="plat-cell">≈ {fmt(est.installed_base_wave)}{t(" devices", " 台")}</span>
-                  <span className="plat-note">
-                    {t("Updates per release day approximate the installed base over 30 days.", "按近 30 天每个发版日的平均更新量估算在装设备数。")}
-                  </span>
-                </div>
-              )}
-              {est.optin_scaled_low != null && est.optin_scaled_high != null && (
-                <div className="hbar plat-row">
-                  <span className="hb-name">{t("Opt-in scaling", "opt-in 折算法")}</span>
-                  <span className="plat-cell">
-                    {fmt(e.mau_optin)} ÷ {e.optin_rate_pct ? `${e.optin_rate_pct}% ± 3 ${t("pp", "个百分点")}` : "20–30%"}
-                  </span>
-                  <span className="plat-cell">
-                    ≈ {fmt(est.optin_scaled_low)}–{fmt(est.optin_scaled_high)}
-                  </span>
-                  <span className="plat-note">
-                    {e.optin_rate_pct
-                      ? t("Based on the App Opt In report.", "采用 App Opt In 报告的同意率。")
-                      : t("Uses an assumed range when coverage is unknown.", "同意率未知时使用假设区间。")}
-                  </span>
-                </div>
-              )}
-              <div className="hbar plat-row">
-                <span className="hb-name">{t("Estimate", "估算结果")}</span>
-                <span className="plat-cell" />
-                <span className="plat-cell">
-                  <b>{estimate}</b>
-                </span>
-                <span className="plat-note">
-                  {t("Devices that skip updates can affect this estimate.", "设备跳过更新会影响估算结果。")}
-                </span>
-              </div>
-            </div>
+      ) : (
+        <p className="foot-note">
+          {t(
+            "Apple Performance & Diagnostics: no Xcode power/performance metrics or diagnostic signatures collected yet.",
+            "Apple 性能与诊断：暂未采集到 Xcode 性能功耗指标或诊断签名数据。",
           )}
-        </Card>
+        </p>
       )}
     </>
   );

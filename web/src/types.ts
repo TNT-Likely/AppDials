@@ -6,7 +6,7 @@ export interface Kpi {
   unit?: string;
   delta?: number | null;
   note?: string;
-  source?: "api" | "baseline" | "pending";
+  source?: "api" | "pending";
   /** 数据来自哪个平台，看板上会标出来——大多数指标其实只有 iOS */
   platform?: string;
   /** 主指标：更大字号，并渲染 sparkline */
@@ -79,19 +79,11 @@ export interface FunnelStage {
   value: number;
 }
 
-export interface Benchmark {
-  metric: string;
-  value: number;
-  p25: number | null;
-  p50: number | null;
-  p75: number | null;
-  /** 崩溃率这类指标越低越好，不能按"越高越好"渲染 */
-  lower_is_better: boolean;
-}
-
 export interface RetentionPoint {
   day: number;
   value: number;
+  cohorts?: number;
+  devices?: number;
 }
 
 export interface PendingReview {
@@ -212,34 +204,188 @@ export interface RatingsGlobal {
 }
 
 
-export interface RealMauEstimate {
-  updates_30d: number;
-  releases_30d: number;
-  installed_base_wave: number | null;
-  optin_scaled_low: number | null;
-  optin_scaled_high: number | null;
-  estimate_low: number;
-  estimate_high: number;
+export interface SessionPeriodPoint {
+  period_start: string;
+  unique_devices: number;
+  sessions: number;
+}
+
+export interface SessionsPeriod {
+  weekly: SessionPeriodPoint[];
+  monthly: SessionPeriodPoint[];
+  updated_at: string | null;
 }
 
 export interface Engagement {
   dau_optin: number | null;
-  /** api = Analytics 实测（安装账龄日合计）；baseline = 人工基线 */
-  dau_source?: "api" | "baseline";
+  /** api = Analytics 实测（安装账龄日合计） */
+  dau_source?: "api" | null;
+  wau_optin?: number | null;
+  wau_period?: string | null;
+  wau_series?: SessionPeriodPoint[];
   mau_optin: number | null;
-  /** MAU 是人工基线快照（滚动 30 天去重 API 拿不到），这是采集日 */
-  mau_as_of?: string | null;
-  /** 人工基线的采集日（留存/崩溃率等只有后台有的指标以此为准） */
-  baseline_as_of?: string | null;
+  mau_period?: string | null;
   /** 官方分享数据同意率（App Opt In 报告近 90 天实算），% */
   optin_rate_pct?: number | null;
-  mau_avg_90d: number | null;
   stickiness_pct: number | null;
-  mau_series: { date: string; value: number }[];
-  real_mau_estimate?: RealMauEstimate | null;
+  stickiness_month?: string | null;
+  mau_series: SessionPeriodPoint[];
   by_territory: NamedValue[];
-  source: string;
+  retention_d1?: number | null;
+  retention_d7?: number | null;
+  retention_d14?: number | null;
+  retention_cohorts?: number;
+  sessions_daily?: SessionPoint[];
+  real_mau_estimate?: null;
+  source: string | null;
   note: string;
+}
+
+export interface PhasedReleaseInfo {
+  id: string;
+  state: "INACTIVE" | "ACTIVE" | "PAUSED" | "COMPLETE" | string;
+  start_date: string | null;
+  current_day: number | null;
+  pause_duration: number | null;
+}
+
+export interface CrashDay {
+  date: string;
+  crashes: number;
+}
+
+export interface InstallPerfPoint {
+  date: string;
+  success: number;
+  failure: number;
+}
+
+export interface WebPreviewDay {
+  date: string;
+  page_views: number;
+  taps: number;
+}
+
+export interface WebPreviewDims {
+  device: NamedValue[];
+  browser: NamedValue[];
+}
+
+export interface AppleSubscriptions {
+  permission_denied: boolean;
+  daily: {
+    date: string;
+    active_paid: number;
+    free_trial: number;
+    grace_period: number;
+    billing_retry: number;
+  }[];
+  events: {
+    date: string;
+    subscribe: number;
+    trial_start: number;
+    trial_convert: number;
+    renew: number;
+    cancel: number;
+    refund: number;
+  }[];
+  products: { name: string; active_paid: number; free_trial: number }[];
+  updated_at: string | null;
+}
+
+export interface AppleFinance {
+  permission_denied: boolean;
+  months: { month: string; currency: string; units: number; proceeds: number }[];
+  updated_at: string | null;
+}
+
+export interface AppleDiagnosticMetric {
+  category: string;
+  platform?: string;
+  metric: string;
+  version?: string;
+  value: number | null;
+  unit?: string;
+  percentile?: string;
+  device?: string;
+}
+
+export interface AppleDiagnosticSignature {
+  id?: string;
+  version?: string;
+  type?: string;
+  signature: string;
+  weight: number | null;
+  insight?: unknown;
+}
+
+export interface AppleDiagnostics {
+  permission_denied: boolean;
+  metrics: AppleDiagnosticMetric[];
+  signatures: AppleDiagnosticSignature[];
+  updated_at: string | null;
+}
+
+export interface PlayVitalsDay {
+  date: string;
+  crash_rate_pct: number | null;
+  anr_rate_pct: number | null;
+  slow_start_pct: number | null;
+  slow_rendering_pct: number | null;
+  distinct_users: number | null;
+  user_perceived_crash_rate_pct?: number | null;
+}
+
+export interface PlayErrorIssue {
+  id: string;
+  type: string;
+  cause: string;
+  location: string;
+  distinct_users: number;
+  error_reports: number;
+  first_version: string | null;
+  last_version: string | null;
+}
+
+export interface PlayCommerceDay {
+  date: string;
+  orders: number;
+  refunds: number;
+  sales_by_currency: Record<string, number>;
+  proceeds_by_currency: Record<string, number>;
+  sales_usd: number | null;
+  proceeds_usd: number | null;
+}
+
+export interface PlayCommerceProduct {
+  product_id: string;
+  name: string;
+  orders: number;
+  refunds: number;
+  proceeds_by_currency: Record<string, number>;
+  proceeds_usd: number | null;
+}
+
+export interface PlayCommerce {
+  permission_denied: boolean;
+  daily: PlayCommerceDay[];
+  products: PlayCommerceProduct[];
+  earnings_monthly: { month: string; currency: string; amount: number }[];
+  subscriptions_daily: { date: string; active: number; new: number; cancelled: number }[];
+  updated_at: string | null;
+}
+
+export interface GitHubTraffic {
+  repo: string | null;
+  status: "ok" | "denied" | "anonymous" | "error" | null;
+  daily: { date: string; views: number; views_uniques: number; clones: number; clones_uniques: number }[];
+  referrers: { referrer: string; count: number; uniques: number }[];
+  paths: { path: string; title: string; count: number; uniques: number }[];
+  views_14d: number | null;
+  views_14d_uniques: number | null;
+  clones_14d: number | null;
+  clones_14d_uniques: number | null;
+  updated_at: string | null;
 }
 
 export interface CountryRating {
@@ -320,6 +466,8 @@ export interface Release {
   date: string;
   version: string;
   state: string | null;
+  observed_timestamp?: string | null;
+  phased_release?: PhasedReleaseInfo | null;
 }
 
 export interface PlatformRow {
@@ -437,7 +585,6 @@ export interface Metrics {
   monthly_downloads: MonthlyPoint[];
   funnel: FunnelStage[];
   territories: NamedValue[];
-  sources: NamedValue[];
   /** 仅统计通过其他 App 的链接进入商店的下载（App referrer）。 */
   referrers: { name: string; bundle: string; value: number }[];
   acquisition: {
@@ -478,10 +625,21 @@ export interface Metrics {
     }[];
   };
   retention: RetentionPoint[];
-  benchmarks: Benchmark[];
   engagement: Engagement;
+  sessions_period?: SessionsPeriod;
+  crashes_daily?: CrashDay[];
+  install_perf_daily?: InstallPerfPoint[];
+  web_preview_daily?: WebPreviewDay[];
+  web_preview_dims?: WebPreviewDims;
+  install_channels?: NamedValue[];
+  apple_subscriptions?: AppleSubscriptions;
+  apple_finance?: AppleFinance;
+  apple_diagnostics?: AppleDiagnostics;
+  play_vitals_daily?: PlayVitalsDay[];
+  play_error_issues?: PlayErrorIssue[];
+  play_commerce?: PlayCommerce;
+  github_traffic?: GitHubTraffic;
   ratings: {
-    baseline?: { avg?: number; count?: number; reviews?: number };
     by_country?: Record<string, Record<string, CountryRating>>;
     play?: Record<string, PlayListing>;
   };

@@ -2,7 +2,7 @@
 
 English · [简体中文](roadmap.zh-CN.md) · [Project overview](../README.md)
 
-**Updated December 29, 2026 · AppDials 0.10.1**
+**Updated December 30, 2026 · AppDials 0.11.0**
 
 ## What should a developer be able to decide?
 
@@ -17,8 +17,15 @@ English · [简体中文](roadmap.zh-CN.md) · [Project overview](../README.md)
 | 0.9.1 | Create a yearly, monthly or milestone recap straight from local store reports |
 | 0.10.0 | Widescreen 12-column dashboards, zero-flash skeleton loading, consolidated navigation and drawer-based controls |
 | 0.10.1 | Fix RecapPage render loop on local/dashboard recaps and refresh v0.10 widescreen screenshots & site positioning |
-| 0.9.x · Candidate | Tune alerts by app and extend coverage using verified store samples |
+| 0.11.0 | 100% live metrics (retire static baselines), store review replies & GitHub issues, per-app alert rules, Play revenue/vitals, Apple subscriptions/finance/diagnostics, GitHub traffic archive & iOS phased release controls |
 | 1.0 · Candidate | Verify upgrades, recovery and sustained operation across both supported architectures |
+
+## 0.11.0 · 100% live telemetry, store actions and deep revenue & stability
+
+- **Retire frozen baselines & activate live metrics.** Automatically purges legacy `apple:*:baseline` and `play:*:baseline` snapshots on startup (plus a one-click cleanup action in Data health), removes unmaintainable MAU guesses and static peer benchmarks, and wires 100% live Apple WAU/MAU (`sessions_period`), same-month DAU/MAU stickiness, 90-day territory active devices, live crashes by day/version, real weighted Cohort D1–D28 retention curves, install performance/channels, and web preview engagement. Fixes the `App Sessions Context` collector failure, anonymous >500-star GitHub rate-limit trap, and false 0-review Apple warning.
+- **Review workbench & GitHub traffic archive.** Reply directly to App Store and Google Play reviews from the Inbox with reusable reply templates, draft or directly create anonymized GitHub issues from reviews, and permanently archive GitHub daily views, clones, referrers and popular paths beyond GitHub's 14-day rolling limit.
+- **Per-app alert rules & quiet hours.** Configure independent alert thresholds per app (low-rating stars, instant review alerts, crash rate %, download drop %, rating drop, late-report alerts), channel overrides, global quiet hours, and 24h / 7d / permanent alert acknowledgments.
+- **Revenue, stability & phased release controls.** Added Google Play Revenue (`PlayRevenue`) from GCS sales/earnings/subscriptions preserving original currencies without fake FX, official Android Vitals curves & top error clusters, Apple `SUBSCRIPTION` / `SUBSCRIPTION_EVENT` and monthly `financeReports`, Apple Xcode Power/Performance & Diagnostic Signatures, and live iOS Phased Release rollout anchors with Pause / Resume / Release-to-all controls.
 
 ## 0.10.0 · Widescreen clarity and smooth loading
 

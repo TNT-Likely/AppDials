@@ -109,6 +109,20 @@ COLLECTORS = (
         description="双轨备份：周报告保留 52 周、月报告 12 个月，过期不可追",
     ),
     CollectorSpec(
+        key="apple.subscriptions", provider="apple", name="订阅报告（每日）",
+        scope="connection", default_cron="45 11 * * *",
+        run=collectors.collect_subscriptions,
+        produces=(DataLine("subscriptions", "订阅与事件", 2),),
+        description="每日订阅存量与订阅事件 TSV（version=1_3）；403 无权时静默跳过",
+    ),
+    CollectorSpec(
+        key="apple.finance", provider="apple", name="财务报告（月度）",
+        scope="connection", default_cron="15 12 5 * *",
+        run=collectors.collect_finance,
+        produces=(DataLine("finance_monthly", "月度财务结算", 35),),
+        description="过去 12 个完整月的财务结算 TSV（ZZ/Z1 回退）；403 无权时静默跳过",
+    ),
+    CollectorSpec(
         key="apple.analytics", provider="apple", name="Analytics 报告",
         scope="target", default_cron="30 12 * * *",
         run=collectors.collect_analytics,
@@ -119,6 +133,13 @@ COLLECTORS = (
             DataLine("opt_in_daily", "分享数据同意率", 3),
         ),
         description="自动创建报告请求（首次要等苹果 1~2 天）；156 种报告只取白名单里的 8 类",
+    ),
+    CollectorSpec(
+        key="apple.diagnostics", provider="apple", name="性能与诊断",
+        scope="target", default_cron="45 12 * * *",
+        run=collectors.collect_diagnostics,
+        produces=(DataLine("diagnostics", "性能指标与诊断签名", 3),),
+        description="Xcode 性能/功耗指标（perfPowerMetrics）与最新 2 个上线版本的诊断签名",
     ),
     CollectorSpec(
         key="apple.reviews", provider="apple", name="评论",

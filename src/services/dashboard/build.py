@@ -6,8 +6,7 @@
   · today_utc() → 可注入的 as_of（verify-migration 要按旧 data.json 的生成日重放，
     否则 freshness 的 lag_days、直装序列的 days_live 每天都在变，永远对不齐）
 
-数据来源优先级：API 拉回的真实数据 > 人工读取的基线。基线里 estimated
-的点会被标出来，看板上用虚线画，不会假装是精确值。
+数据全部来自平台 API / 批量报告实测，不再混入人工基线或估算区间。
 """
 
 from __future__ import annotations
@@ -18,6 +17,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 
 from appdials_providers.apple.parse import sales_entry_metrics
+from appdials_providers.play.parse import parse_vitals
 
 from .reader import StateReader
 from .insights import LAGS, is_release_candidate, retrospect, review_items, summary
@@ -76,21 +76,14 @@ def _daily_downloads(S: StateReader, app_apple_id: str) -> list[dict]:
     return out
 
 
-def _monthly_downloads(S: StateReader, app_apple_id: str, baseline: dict,
+def _monthly_downloads(S: StateReader, app_apple_id: str,
                        daily: list[dict]) -> list[dict]:
-    """月度序列，三级回落。
+    """月度序列，两级实测合并。
 
     1. 日报告聚合 —— 最精确，且苹果保留 365 天，覆盖面通常最好
     2. 月报告 —— 补日报告够不着的更早月份（月报告保留 12 个月）
-    3. 人工基线 —— 前两者都没有时才用，会标成 estimated 在图上画空心点
     """
     merged: dict[str, dict] = {}
-
-    for month, item in (baseline.get("monthly_first_time_downloads") or {}).items():
-        if month.startswith("_"):
-            continue
-        merged[month] = {"month": month, "value": item.get("value"),
-                         "estimated": bool(item.get("estimated")), "source": "baseline"}
 
     monthly = S.conn("apple", "sales_periodic", {}).get("monthly", {})
     for month, entry in monthly.items():
@@ -242,11 +235,40 @@ def _purchase_total(rows: list[dict], field: str) -> int | float | None:
     return round(total, 2)
 
 
-def _kpis(main_repo: str, baseline: dict, daily: list[dict], repos: dict,
-          ratings: dict, play: dict, pb: dict, analytics: dict, psd: list) -> list[dict]:
-    window = baseline.get("window_90d", {})
-    lifetime = baseline.get("lifetime", {})
+def _play_income_90d(play_commerce: dict | None) -> dict:
+    """汇总 Play 批量销售报告最近 90 个自然日的实测分成（按币种归集，优先展示 USD）。"""
+    pc_daily = (play_commerce or {}).get("daily") or []
+    dated = [r for r in pc_daily if isinstance(r, dict) and r.get("date")]
+    if not dated:
+        return {}
+    hi = max(r["date"] for r in dated)
+    lo = (date.fromisoformat(hi) - timedelta(days=89)).isoformat()
+    recent = [r for r in dated if lo <= r["date"] <= hi]
+    ccy_totals: dict[str, float] = {}
+    for row in recent:
+        for ccy, amt in (row.get("proceeds_by_currency") or {}).items():
+            if amt is not None:
+                ccy_totals[ccy] = round(ccy_totals.get(ccy, 0.0) + float(amt), 2)
+    if not ccy_totals:
+        usd_vals = [float(r["proceeds_usd"]) for r in recent if r.get("proceeds_usd") is not None]
+        if usd_vals:
+            ccy_totals["USD"] = round(sum(usd_vals), 2)
+    if not ccy_totals:
+        return {}
+    primary_ccy = "USD" if "USD" in ccy_totals else max(ccy_totals, key=lambda c: abs(ccy_totals[c]))
+    return {
+        "proceeds": ccy_totals[primary_ccy],
+        "currency": primary_ccy,
+        "by_currency": ccy_totals,
+        "orders": sum(int(r.get("orders") or 0) for r in recent),
+        "date": hi,
+        "multi_currency": len(ccy_totals) > 1,
+    }
 
+
+def _kpis(main_repo: str, daily: list[dict], repos: dict,
+          ratings: dict, play: dict, analytics: dict, psd: list,
+          play_commerce: dict | None = None) -> list[dict]:
     recent_sales = _last_calendar_days(daily, 60)
     last30_rows = _last_calendar_days(recent_sales, 30)
     last30 = sum(d["value"] for d in last30_rows) if last30_rows else None
@@ -256,14 +278,16 @@ def _kpis(main_repo: str, baseline: dict, daily: list[dict], repos: dict,
 
     listing = (play or {}).get("en-US") or (play or {}).get("zh-CN") or {}
 
+    lifetime_value = sum(d["value"] for d in daily) if daily else None
+    lifetime_note = f"自 {daily[0]['date']} 起 · 已覆盖 {len(daily)} 天" if daily else ""
+
     # 只取主仓，不要把生态各仓的 star 加总——加总出来的数字没人看得懂
     main_repo_info = repos.get(main_repo) or {}
     stars = main_repo_info.get("stars")
     release_dl = main_repo_info.get("release_downloads_total")
-    lifetime_ios = lifetime.get("first_time_downloads")
     release_note = "APK / 直装渠道累计"
-    if release_dl and lifetime_ios:
-        release_note = f"APK / 直装累计 · 约为 iOS 下载的 {release_dl / lifetime_ios:.1f} 倍"
+    if release_dl and lifetime_value:
+        release_note = f"APK / 直装累计 · 约为 iOS 下载的 {release_dl / lifetime_value:.1f} 倍"
 
     # 主指标带 sparkline——看板每天看一次，"往哪走"比"是多少"更要紧
     spark_daily = [d["value"] for d in last30_rows]
@@ -277,12 +301,10 @@ def _kpis(main_repo: str, baseline: dict, daily: list[dict], repos: dict,
         if i % 7 == 0 or i == len(daily) - 1:
             cumulative_spark.append(running)
 
-    fallback = baseline.get("ratings", {}).get("ios_all_territories", {})
-    rating_avg = ratings.get("weighted_avg") or fallback.get("avg")
-    rating_count = ratings.get("total_count") or fallback.get("count")
+    rating_avg = ratings.get("weighted_avg")
+    rating_count = ratings.get("total_count")
 
-    # 展示/浏览优先用 Analytics 实测序列——总览和获客页必须是同一个数，
-    # 否则同一个指标在两页显示不同值，看板就不可信了
+    # 展示/浏览使用 Analytics 实测序列——总览和获客页保持同一口径
     disc = analytics.get("discovery_daily") or []
     disc90: dict = {}
     if len(disc) >= 90:
@@ -324,12 +346,6 @@ def _kpis(main_repo: str, baseline: dict, daily: list[dict], repos: dict,
         churn = {"delete": dele,
                  "note": f"同期安装 {inst:,} · 净增 {inst - dele:,}"}
 
-    lifetime_value = lifetime.get("first_time_downloads")
-    lifetime_note = f"人工基线 · {baseline.get('_collected_at', '')}"
-    if daily:
-        lifetime_value = sum(d["value"] for d in daily)
-        lifetime_note = f"自 {daily[0]['date']} 起 · 已覆盖 {len(daily)} 天"
-
     income90: dict = {}
     pu = analytics.get("purchases_daily") or []
     purchase_dates = {r["date"] for r in pu}
@@ -341,6 +357,8 @@ def _kpis(main_repo: str, baseline: dict, daily: list[dict], repos: dict,
         income90 = {"proceeds": _purchase_total(recent, "proceeds_usd"),
                     "count": _purchase_total(recent, "purchases"), "date": hi,
                     "coverage": sum(lo <= d <= hi for d in delivered)}
+
+    play_income90 = _play_income_90d(play_commerce)
 
     # 转化率：近 90 天首次下载 ÷ 展示，前 90 天做环比
     cvr90: dict = {}
@@ -365,36 +383,34 @@ def _kpis(main_repo: str, baseline: dict, daily: list[dict], repos: dict,
          "source": "api" if last30 is not None else "pending"},
         {"label": "累计首次下载", "platform": "iOS", "value": lifetime_value, "primary": True,
          "spark": cumulative_spark, "note": lifetime_note,
-         "source": "api" if daily else "baseline"},
+         "source": "api"},
         {"label": "近 30 天更新次数", "platform": "iOS", "value": sum(spark_updates) if spark_updates else None, "primary": True,
          "spark": spark_updates, "note": sales_note,
          "source": "api" if spark_updates else "pending"},
         {"label": "近 90 天展示次数", "platform": "iOS",
-         "value": disc90.get("impressions", window.get("impressions")),
-         "delta": disc90.get("impressions_delta", window.get("impressions_change_pct")),
+         "value": disc90.get("impressions"),
+         "delta": disc90.get("impressions_delta"),
          "spark": disc90.get("spark_impressions"),
          "primary": bool(disc90),
-         "note": "App Store 曝光 · Analytics 实测" if disc90 else "App Store 曝光 · 人工基线",
-         "source": "api" if disc90 else "baseline"},
+         "note": "App Store 曝光 · Analytics 实测",
+         "source": "api"},
         {"label": "近 90 天产品页浏览", "platform": "iOS",
-         "value": disc90.get("page_views", window.get("product_page_views")),
-         "delta": disc90.get("page_views_delta", window.get("product_page_views_change_pct")),
-         "source": "api" if disc90 else "baseline"},
+         "value": disc90.get("page_views"),
+         "delta": disc90.get("page_views_delta"),
+         "source": "api"},
         {"label": "近 7 天会话", "platform": "iOS", "value": sess.get("sessions"),
          "spark": sess.get("spark"), "primary": bool(sess.get("sessions")),
          "note": sess.get("note", ""), "source": "api"},
         {"label": "近 7 天卸载", "platform": "iOS", "value": churn.get("delete"),
          "note": churn.get("note", ""), "source": "api"},
-        # 概览转化率：有 90 天实测就用实算（首次下载÷展示），否则退回基线快照。
-        # 和基准板块里 基线是不同口径（那是苹果日均口径的同类对比），不要并排比
         {"label": "转化率", "platform": "iOS",
-         "value": cvr90.get("pct", window.get("conversion_rate_pct")), "unit": "%",
-         "delta": cvr90.get("delta") if cvr90 else window.get("conversion_rate_change_pct"),
-         "note": "首次下载÷展示 · 近 90 天实测" if cvr90 else "苹果日均口径 · 人工基线",
-         "source": "api" if cvr90 else "baseline"},
+         "value": cvr90.get("pct"), "unit": "%",
+         "delta": cvr90.get("delta"),
+         "note": "首次下载÷展示 · 近 90 天实测",
+         "source": "api"},
         {"label": "评分", "platform": "iOS", "value": round(rating_avg, 2) if rating_avg else None,
          "unit": "★", "note": f"{rating_count} 个评分" if rating_count else "",
-         "source": "api" if ratings.get("total_count") else "baseline"},
+         "source": "api"},
         {"label": "评分", "platform": "Android", "value": listing.get("rating"),
          "unit": "★",
          "note": f"{listing.get('ratings_total')} 个评分" if listing.get("ratings_total") else "Play 商店页",
@@ -409,44 +425,37 @@ def _kpis(main_repo: str, baseline: dict, daily: list[dict], repos: dict,
          "value": sum(x.get("installs", 0) for x in psd[-30:]) if psd else None,
          "spark": [x.get("installs", 0) for x in psd[-30:]] if psd else None,
          "note": "Play 商店渠道，不含直装", "source": "api"},
-        # 这两个只有 Play Console 网页有、API 不给：人工基线快照，必须标采集日，
-        # 否则会被当成活数据读（合规告警的教训——冻结的数字看着像永远没办完的事）
-        {"label": "月活跃用户", "platform": "Android",
-         "value": (pb.get("app_level_28d") or {}).get("monthly_active_users", {}).get("value"),
-         "delta": (pb.get("app_level_28d") or {}).get("monthly_active_users", {}).get("change_pct"),
-         "note": f"Play Console 全量口径 · 人工基线 {pb.get('_collected_at', '')}",
-         "source": "baseline"},
-        {"label": "当前安装用户", "platform": "Android",
-         "value": (pb.get("current") or {}).get("installed_users"),
-         "note": f"仅经 Play 安装且仍在 · 人工基线 {pb.get('_collected_at', '')}",
-         "source": "baseline"},
+        {"label": "近 90 天收入", "platform": "Android",
+         "value": play_income90.get("proceeds"),
+         "unit": f" {play_income90['currency']}" if play_income90.get("currency") else " USD",
+         "note": (f"{play_income90['orders']} 笔订单 · Play 批量报告 · {play_income90['date']}"
+                  + ("（仅主币种）" if play_income90.get("multi_currency") else "")
+                  if play_income90 else ""),
+         "source": "api"},
         {"label": "Star", "platform": "GitHub", "value": stars, "note": main_repo,
          "source": "api" if stars else "pending"},
         {"label": "Release 下载", "platform": "GitHub", "value": release_dl, "note": release_note,
          "source": "api" if release_dl else "pending"},
         {"label": "近 90 天收入", "platform": "iOS",
-         "value": income90.get("proceeds", window.get("proceeds_usd")), "unit": " USD",
+         "value": income90.get("proceeds"), "unit": " USD",
          "note": (f"{income90['count']} 笔购买 · 已完成 {income90['coverage']}/90 天 · {income90['date']}"
-                  if income90 else
-                  f"内购 {window.get('iap_count')} 笔 · 人工基线"),
-         "source": "api" if income90 else "baseline"},
+                  if income90 else ""),
+         "source": "api"},
     ]
     return [t for t in tiles if t.get("value") is not None]
 
 
-def _territories(S: StateReader, baseline: dict, top: int = 10) -> list[dict]:
-    """地区分布：优先用销售报告的国家码，否则用基线的中文地区名。"""
+def _territories(S: StateReader, top: int = 10) -> list[dict]:
+    """地区分布：按销售报告的国家码聚合。"""
     days = S.conn("apple", "sales_daily", {}).get("days", {})
-    app_id = S.apple_id or baseline.get("app", {}).get("apple_id", "")
+    app_id = S.apple_id
     agg: dict[str, int] = {}
-    for entry in days.values():
-        app = entry.get(app_id) if isinstance(entry, dict) else None
-        if isinstance(app, dict):
-            for country, units in (sales_entry_metrics(app).get("by_country") or {}).items():
-                agg[country] = agg.get(country, 0) + units
-
-    if not agg:
-        agg = dict(baseline.get("territory_first_time_downloads_90d") or {})
+    if app_id:
+        for entry in days.values():
+            app = entry.get(app_id) if isinstance(entry, dict) else None
+            if isinstance(app, dict):
+                for country, units in (sales_entry_metrics(app).get("by_country") or {}).items():
+                    agg[country] = agg.get(country, 0) + units
 
     ranked = sorted(agg.items(), key=lambda kv: kv[1], reverse=True)
     head = [{"name": _country_name(name), "value": value} for name, value in ranked[:top]]
@@ -456,58 +465,181 @@ def _territories(S: StateReader, baseline: dict, top: int = 10) -> list[dict]:
     return head
 
 
-def _engagement(baseline: dict, analytics: dict | None = None,
-                optin_rate: float | None = None) -> dict:
-    """活跃度：DAU / MAU / 粘性。
+def _live_retention(analytics: dict) -> tuple[list[dict], dict]:
+    """从 App_Sessions_Standard 的 cohorts 实算加权留存曲线（D1..D28）。
 
-    苹果只统计同意分享数据的用户的活跃设备。App Opt In 报告可用于
-    估算覆盖率。与 DAU、MAU 的绝对值相比，DAU/MAU 受抽样影响较小。
-
-    DAU 优先用 Analytics 实测（安装账龄报告各桶日合计，随采集持续更新）；
-    MAU（滚动 30 天去重）API 拿不到，只能用人工基线快照，必须标采集日。
+    只纳入已完整到达第 k 天的同期群（download_date + k <= latest_active_date），
+    且第 0 天累计设备数 >= 5 时才输出该天，避免小样本噪音和未成熟同期群偏差。
     """
-    active = baseline.get("active_devices") or {}
-    by_territory = {k: v for k, v in (active.get("daily_avg_90d_by_territory") or {}).items()
-                    if not k.startswith("_")}
+    cohorts = (analytics or {}).get("cohorts") or []
+    observed_dates: list[str] = []
+    for c in cohorts:
+        for row in c.get("days") or []:
+            if row.get("date"):
+                observed_dates.append(row["date"])
+    for row in (analytics or {}).get("active_aging") or []:
+        if row.get("date"):
+            observed_dates.append(row["date"])
+    for row in (analytics or {}).get("sessions_daily") or []:
+        if row.get("date"):
+            observed_dates.append(row["date"])
+    if not observed_dates:
+        return [], {"d1": None, "d7": None, "d14": None, "cohorts": 0}
+    latest_active = date.fromisoformat(max(observed_dates))
 
-    # DAU：实测优先。aging 各桶合计 = 当日活跃设备（opt-in），取近 90 天日均
-    dau = None
-    dau_source = "baseline"
+    parsed_cohorts: list[tuple[date, int, dict[int, int]]] = []
+    for c in cohorts:
+        dl_str = c.get("download_date")
+        if not dl_str or dl_str == "unknown":
+            continue
+        try:
+            dl = date.fromisoformat(dl_str)
+        except ValueError:
+            continue
+        offsets: dict[int, int] = {}
+        for row in c.get("days") or []:
+            d_str = row.get("date")
+            if not d_str:
+                continue
+            try:
+                off = (date.fromisoformat(d_str) - dl).days
+            except ValueError:
+                continue
+            if off >= 0:
+                offsets[off] = int(row.get("devices_sum") or 0)
+        d0 = offsets.get(0, 0)
+        if d0 <= 0:
+            continue
+        parsed_cohorts.append((dl, d0, offsets))
+
+    curve: list[dict] = []
+    by_day: dict[int, float] = {}
+    for k in range(1, 29):
+        d0_total = 0
+        retained = 0
+        n_cohorts = 0
+        for dl, d0, offsets in parsed_cohorts:
+            if dl + timedelta(days=k) <= latest_active:
+                d0_total += d0
+                retained += offsets.get(k, 0)
+                n_cohorts += 1
+        if d0_total >= 5 and n_cohorts > 0:
+            val = min(100.0, round(retained / d0_total * 100, 1))
+            curve.append({
+                "day": k,
+                "value": val,
+                "cohorts": n_cohorts,
+                "devices": d0_total,
+            })
+            by_day[k] = val
+
+    return curve, {
+        "d1": by_day.get(1),
+        "d7": by_day.get(7),
+        "d14": by_day.get(14),
+        "cohorts": len(parsed_cohorts),
+    }
+
+
+def _crashes_by_version(analytics: dict) -> dict[str, int]:
+    """按版本汇总近 90 天的真实崩溃次数（App Crashes 报告，opt-in 口径）。"""
+    by_day = (analytics or {}).get("crash_days_by_version") or {}
+    valid_days = [d for d in by_day if isinstance(d, str)]
+    if not valid_days:
+        return {}
+    hi = max(valid_days)
+    try:
+        lo = (date.fromisoformat(hi) - timedelta(days=89)).isoformat()
+    except ValueError:
+        lo = ""
+    totals: dict[str, int] = {}
+    for day, counts in by_day.items():
+        if not isinstance(day, str) or (lo and day < lo) or not isinstance(counts, dict):
+            continue
+        for version, count in counts.items():
+            if isinstance(count, (int, float)) and count > 0:
+                totals[version] = totals.get(version, 0) + int(count)
+    return dict(sorted(totals.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+def _engagement(analytics: dict | None = None,
+                sessions_period: dict | None = None,
+                optin_rate: float | None = None,
+                retention_summary: dict | None = None) -> dict:
+    """活跃度：100% 实测 DAU / WAU / MAU / 同月粘性 / 留存摘要。
+
+    苹果只统计同意分享数据的用户的活跃设备。DAU 取 active_aging 近 90 天日均，
+    WAU / MAU 取 App_Sessions_Standard 周期粒度（WEEKLY / MONTHLY）实例；
+    粘性（DAU / MAU）仅在 MAU 所属自然月具备 ≥20 天日均样本时按同月口径计算，
+    绝不跨月相除。
+    """
     aging = (analytics or {}).get("active_aging") or []
+
+    def _aging_total(row: dict) -> float:
+        return sum(v for k, v in row.items() if k != "date" and isinstance(v, (int, float)))
+
+    dau = None
+    dau_source = None
     if aging:
         recent = aging[-90:]
-        sums = [sum(v for k, v in r.items() if k != "date" and isinstance(v, (int, float)))
-                for r in recent]
+        sums = [_aging_total(r) for r in recent]
         if sums:
             dau = round(sum(sums) / len(sums), 1)
             dau_source = "api"
-    if dau is None:
-        dau = sum(by_territory.values()) or None
 
-    series = [{"date": d, "value": v}
-              for d, v in sorted((active.get("rolling_30d_recent") or {}).items())]
-    mau = series[-1]["value"] if series else active.get("rolling_30d_daily_avg_90d")
-    mau_as_of = series[-1]["date"] if series else baseline.get("_collected_at")
+    sp = sessions_period or {}
+    wau_series = sp.get("weekly") or []
+    wau_optin = wau_series[-1].get("unique_devices") if wau_series else None
+    wau_period = wau_series[-1].get("period_start") if wau_series else None
 
-    stickiness = round(dau / mau * 100, 1) if dau and mau else None
+    mau_series = sp.get("monthly") or []
+    mau_optin = mau_series[-1].get("unique_devices") if mau_series else None
+    mau_period = mau_series[-1].get("period_start") if mau_series else None
 
+    stickiness = None
+    stickiness_month = None
+    if mau_optin and mau_optin > 0 and isinstance(mau_period, str) and len(mau_period) >= 7:
+        ym = mau_period[:7]
+        same_month_sums = [
+            _aging_total(r) for r in aging
+            if isinstance(r.get("date"), str) and r["date"].startswith(ym)
+        ]
+        if len(same_month_sums) >= 20:
+            same_month_dau = sum(same_month_sums) / len(same_month_sums)
+            stickiness = round(same_month_dau / mau_optin * 100, 1)
+            stickiness_month = ym
+
+    by_territory = [
+        {"name": _country_name(str(item.get("name") or "")), "value": item.get("value")}
+        for item in ((analytics or {}).get("active_by_territory_90d") or [])
+        if isinstance(item, dict) and item.get("name") and item.get("value") is not None
+    ]
+
+    ret = retention_summary or {}
     rate_txt = (f"覆盖率约 {optin_rate * 100:.0f}%（App Opt In 报告实测）"
-                if optin_rate else "覆盖率未知")
+                if optin_rate else "覆盖率暂未取得")
+    has_live = dau_source == "api" or wau_optin is not None or mau_optin is not None
     return {
         "dau_optin": dau,
         "dau_source": dau_source,
-        "mau_optin": mau,
-        "mau_as_of": mau_as_of,
-        "mau_avg_90d": active.get("rolling_30d_daily_avg_90d"),
-        "baseline_as_of": baseline.get("_collected_at"),
+        "wau_optin": wau_optin,
+        "wau_period": wau_period,
+        "wau_series": wau_series,
+        "mau_optin": mau_optin,
+        "mau_period": mau_period,
+        "mau_series": mau_series,
         "optin_rate_pct": round(optin_rate * 100, 1) if optin_rate else None,
         "stickiness_pct": stickiness,
-        "mau_series": series,
-        "by_territory": [{"name": k, "value": v}
-                         for k, v in sorted(by_territory.items(), key=lambda kv: -kv[1])],
-        "source": "baseline",
-        "note": f"仅统计同意分享数据的用户（opt-in），{rate_txt}——绝对值按此还原到全量；"
-                "粘性/留存等比值不受抽样影响",
+        "stickiness_month": stickiness_month,
+        "by_territory": by_territory,
+        "retention_d1": ret.get("d1"),
+        "retention_d7": ret.get("d7"),
+        "retention_d14": ret.get("d14"),
+        "retention_cohorts": ret.get("cohorts", 0),
+        "sessions_daily": (analytics or {}).get("sessions_daily") or [],
+        "real_mau_estimate": None,
+        "source": "api" if has_live else None,
+        "note": f"仅统计同意分享数据的用户（opt-in），{rate_txt}；粘性与留存等比值不受抽样影响",
     }
 
 
@@ -671,17 +803,172 @@ def _freshness(daily: list, analytics: dict, ps: dict, repos_hist: dict,
     return out
 
 
-def _platform_compare(daily: list[dict], baseline: dict, play: dict, repos: dict,
-                      main_repo_key: str, pb: dict | None = None,
-                      ps: dict | None = None) -> list[dict]:
-    """双平台并排。
+def _apple_subscriptions(S: StateReader, app_apple_id: str) -> dict:
+    """从账号级订阅状态投影单个 App 的日存量、订阅事件与最新产品明细。"""
+    store = S.conn("apple", "subscriptions", {}) or {}
+    daily: list[dict] = []
+    events: list[dict] = []
+    latest_products: list[dict] = []
+    if app_apple_id:
+        raw_days = store.get("days") or {}
+        for day in sorted(raw_days):
+            entry = raw_days.get(day)
+            if not isinstance(entry, dict) or entry.get("_empty"):
+                continue
+            app = entry.get(app_apple_id)
+            if not isinstance(app, dict):
+                continue
+            daily.append({
+                "date": day,
+                "active_paid": int(app.get("active_paid") or 0),
+                "free_trial": int(app.get("free_trial") or 0),
+                "grace_period": int(app.get("grace_period") or 0),
+                "billing_retry": int(app.get("billing_retry") or 0),
+            })
+            latest_products = list(app.get("products") or [])
+        raw_events = store.get("events") or {}
+        for day in sorted(raw_events):
+            entry = raw_events.get(day)
+            if not isinstance(entry, dict) or entry.get("_empty"):
+                continue
+            app = entry.get(app_apple_id)
+            if not isinstance(app, dict):
+                continue
+            events.append({
+                "date": day,
+                "subscribe": int(app.get("subscribe") or 0),
+                "trial_start": int(app.get("trial_start") or 0),
+                "trial_convert": int(app.get("trial_convert") or 0),
+                "renew": int(app.get("renew") or 0),
+                "cancel": int(app.get("cancel") or 0),
+                "refund": int(app.get("refund") or 0),
+            })
+    return {
+        "permission_denied": bool(store.get("permission_denied")),
+        "daily": daily,
+        "events": events,
+        "products": latest_products,
+        "updated_at": store.get("_updated_at"),
+    }
+
+
+def _apple_finance(S: StateReader, app_apple_id: str) -> dict:
+    """从账号级月度财务结算投影单个 App 的分币种月度记录。"""
+    store = S.conn("apple", "finance_monthly", {}) or {}
+    months_out: list[dict] = []
+    if app_apple_id:
+        raw_months = store.get("months") or {}
+        for month in sorted(raw_months):
+            entry = raw_months.get(month)
+            if not isinstance(entry, dict) or entry.get("_empty"):
+                continue
+            items = entry.get(app_apple_id)
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                months_out.append({
+                    "month": month,
+                    "currency": str(item.get("currency") or ""),
+                    "units": int(item.get("units") or 0),
+                    "proceeds": float(item.get("proceeds") or 0.0),
+                })
+    return {
+        "permission_denied": bool(store.get("permission_denied")),
+        "months": months_out,
+        "updated_at": store.get("_updated_at"),
+    }
+
+
+def _apple_diagnostics(S: StateReader) -> dict:
+    """读取目标级 Xcode 性能/功耗指标与诊断签名。"""
+    store = S.target("apple", "diagnostics", {}) or {}
+    return {
+        "permission_denied": bool(store.get("permission_denied")),
+        "metrics": list(store.get("metrics") or []),
+        "signatures": list(store.get("signatures") or []),
+        "updated_at": store.get("_updated_at"),
+    }
+
+
+def _play_vitals(S: StateReader) -> tuple[list[dict], list[dict]]:
+    """读取 Play vitals 日序列与异常问题清单；兼容只存了原始 MetricSet 的旧状态。"""
+    raw = S.target("play", "vitals", {}) or {}
+    if not raw:
+        return [], []
+    if "vitals_daily" in raw and "error_issues" in raw:
+        return list(raw.get("vitals_daily") or []), list(raw.get("error_issues") or [])
+    parsed = parse_vitals(raw)
+    return parsed["vitals_daily"], parsed["error_issues"]
+
+
+def _play_commerce(S: StateReader) -> dict:
+    """读取 Play 批量销售、商品、月度结算与订阅日序列。"""
+    store = S.target("play", "commerce", {}) or {}
+    return {
+        "permission_denied": bool(store.get("permission_denied")),
+        "daily": list(store.get("daily") or []),
+        "products": list(store.get("products") or []),
+        "earnings_monthly": list(store.get("earnings_monthly") or []),
+        "subscriptions_daily": list(store.get("subscriptions_daily") or []),
+        "updated_at": store.get("_updated_at"),
+    }
+
+
+def _github_traffic(S: StateReader, main_repo: str) -> dict:
+    """主仓 GitHub 流量永久归档（views / clones / referrers / paths）。"""
+    store = S.conn("github", "traffic", {}) or {}
+    entry = store.get(main_repo) if isinstance(store, dict) and main_repo else None
+    if not isinstance(entry, dict):
+        return {
+            "repo": main_repo or None,
+            "status": None,
+            "daily": [],
+            "referrers": [],
+            "paths": [],
+            "views_14d": None,
+            "views_14d_uniques": None,
+            "clones_14d": None,
+            "clones_14d_uniques": None,
+            "updated_at": None,
+        }
+    raw_daily = entry.get("daily") or {}
+    daily = [
+        {
+            "date": day,
+            "views": int(vals.get("views") or 0),
+            "views_uniques": int(vals.get("views_uniques") or 0),
+            "clones": int(vals.get("clones") or 0),
+            "clones_uniques": int(vals.get("clones_uniques") or 0),
+        }
+        for day, vals in sorted(raw_daily.items())
+        if isinstance(vals, dict)
+    ]
+    return {
+        "repo": main_repo,
+        "status": entry.get("status"),
+        "daily": daily,
+        "referrers": list(entry.get("referrers") or []),
+        "paths": list(entry.get("paths") or []),
+        "views_14d": entry.get("views_14d"),
+        "views_14d_uniques": entry.get("views_14d_uniques"),
+        "clones_14d": entry.get("clones_14d"),
+        "clones_14d_uniques": entry.get("clones_14d_uniques"),
+        "updated_at": entry.get("updated_at"),
+    }
+
+
+def _platform_compare(daily: list[dict], global_rating: dict, play: dict, repos: dict,
+                      main_repo_key: str, analytics: dict | None = None,
+                      ps: dict | None = None, engagement: dict | None = None,
+                      play_commerce: dict | None = None) -> list[dict]:
+    """双平台并排（100% 实测，不含人工基线）。
 
     看板上绝大多数指标其实只有 iOS，不并排讲清楚很容易被当成全平台数据。
     Android 侧缺什么直接写在格子里，别留空让人猜。
     """
     listing = (play or {}).get("en-US") or (play or {}).get("zh-CN") or {}
-    pb28 = ((pb or {}).get("app_level_28d") or {})
-    play_mau = (pb28.get("monthly_active_users") or {}).get("value")
     pi = ((ps or {}).get("installs_daily") or [])
     and_30 = sum(x.get("installs", 0) for x in pi[-30:]) if pi else None
     and_active = pi[-1].get("active_devices") if pi else None
@@ -693,12 +980,54 @@ def _platform_compare(daily: list[dict], baseline: dict, play: dict, repos: dict
     and_crash = sum(x.get("crashes", 0) for x in cd) if cd else None
     and_crash_peak = max((x.get("rate_pct") or 0 for x in ((ps or {}).get("crashes_daily") or [])),
                          default=0)
-    ios_crash_rate = ((baseline.get("benchmarks") or {}).get("crash_rate") or {}).get("value")
+    ios_cd = ((analytics or {}).get("crashes_daily") or [])[-90:]
+    ios_crash = sum(x.get("crashes", 0) for x in ios_cd) if ios_cd else None
     main_repo = repos.get(main_repo_key) or {}
-    ios_lifetime = sum(d["value"] for d in daily) if daily else \
-        (baseline.get("lifetime") or {}).get("first_time_downloads")
+    ios_lifetime = sum(d["value"] for d in daily) if daily else None
     ios_30 = sum(d["value"] for d in daily[-30:]) if daily else None
-    ios_rating = (baseline.get("ratings") or {}).get("ios_all_territories") or {}
+
+    eng = engagement or {}
+    dau_optin, mau_optin = eng.get("dau_optin"), eng.get("mau_optin")
+    if dau_optin is not None and mau_optin is not None:
+        ios_active_txt = f"日均 {dau_optin:g} / 月活 {mau_optin:,}（opt-in）"
+    elif dau_optin is not None:
+        ios_active_txt = f"日均 {dau_optin:g}（opt-in）"
+    elif mau_optin is not None:
+        ios_active_txt = f"月活 {mau_optin:,}（opt-in）"
+    else:
+        ios_active_txt = "仅 opt-in 抽样，暂缺数据"
+
+    disc30 = ((analytics or {}).get("discovery_daily") or [])[-30:]
+    ios_imp30 = sum(x.get("impressions", 0) for x in disc30)
+    ios_pv30 = sum(x.get("page_views", 0) for x in disc30)
+    ios_funnel_txt = (
+        f"展示 {ios_imp30:,} → 浏览 {ios_pv30:,}"
+        if ios_imp30 else "展示 → 页面浏览 → 下载（3 段）"
+    )
+
+    pu = (analytics or {}).get("purchases_daily") or []
+    purchase_dates = {r["date"] for r in pu if r.get("date")}
+    delivered = set((analytics or {}).get("purchases_complete_days", purchase_dates))
+    ios_income_txt = "—"
+    if purchase_dates or delivered:
+        hi = max(purchase_dates | delivered)
+        lo = (date.fromisoformat(hi) - timedelta(days=89)).isoformat()
+        recent_pu = [r for r in pu if lo <= (r.get("date") or "") <= hi]
+        ios_proceeds = _purchase_total(recent_pu, "proceeds_usd")
+        if ios_proceeds is not None:
+            ios_income_txt = f"${ios_proceeds:,.2f} USD"
+
+    play_income = _play_income_90d(play_commerce)
+    if play_income:
+        by_ccy = play_income["by_currency"]
+        if len(by_ccy) == 1 and "USD" in by_ccy:
+            and_income_txt = f"${by_ccy['USD']:,.2f} USD"
+        else:
+            and_income_txt = " / ".join(f"{amt:,.2f} {ccy}" for ccy, amt in by_ccy.items())
+    elif (play_commerce or {}).get("permission_denied"):
+        and_income_txt = "无财务权限"
+    else:
+        and_income_txt = "—"
 
     return [
         {"metric": "累计下载 / 安装",
@@ -709,33 +1038,33 @@ def _platform_compare(daily: list[dict], baseline: dict, play: dict, repos: dict
          "ios": f"{ios_30:,}" if ios_30 is not None else "—",
          "android": f"{and_30:,}" if and_30 is not None else "缺数据",
          "note": "两边都是各自商店口径；安卓不含 GitHub 直装"},
-        {"metric": "活跃设备（全量）",
-         "ios": "仅 opt-in 抽样，无全量值",
+        {"metric": "活跃设备",
+         "ios": ios_active_txt,
          "android": f"{and_active:,}" if and_active else "缺数据",
-         "note": "Play 直接给全量活跃设备数，这项反而比 iOS 准"},
+         "note": "iOS 仅统计同意分享数据的设备（opt-in）；Play 直接给全量活跃设备数"},
         {"metric": "评分",
-         "ios": f"{ios_rating.get('avg')} ★（{ios_rating.get('count')} 个）"
-                if ios_rating.get("avg") else "—",
+         "ios": f"{global_rating.get('weighted_avg')} ★（{global_rating.get('total_count')} 个）"
+                if global_rating.get("weighted_avg") else "—",
          "android": f"{listing.get('rating')} ★（{listing.get('ratings_total')} 个）"
                     if listing.get("rating") else "—",
          "note": "两边都是全地区口径"},
         {"metric": "曝光 / 转化漏斗",
-         "ios": "展示 → 页面浏览 → 下载（3 段）",
+         "ios": ios_funnel_txt,
          "android": (f"页面访问 {and_visits:,} → 转化 {and_acq:,}（{and_cvr:.0f}%）"
                      if and_visits else "缺数据"),
          "note": "近 30 天。iOS 多一段「展示」（含搜索结果里被看到但没点进去的），"
                  "Play 的漏斗从进入商店页才开始，所以两边的转化率分母不同，不能直接比"},
         {"metric": "崩溃",
-         "ios": (f"{ios_crash_rate}%（{baseline.get('_collected_at', '人工基线')} 手抄）"
-                 if ios_crash_rate is not None else "无数据"),
-         "android": (f"近 90 天 {and_crash} 次 · 峰值率 {and_crash_peak}%"
+         "ios": (f"近 {len(ios_cd)} 天 {ios_crash:,} 次（opt-in）"
+                 if ios_crash is not None else "缺数据"),
+         "android": (f"近 90 天 {and_crash:,} 次 · 峰值率 {and_crash_peak}%"
                      if and_crash is not None else "缺数据"),
-         "note": "两侧来源完全不同：iOS 的率只能从 Connect 网页手抄（申请了 App Crashes 报告"
-                 "未获得该报告时采用基线）；安卓次数来自 GCS 批量报告，峰值率的分母是活跃设备。"},
-        {"metric": "月活跃用户",
-         "ios": "仅 opt-in 抽样，无全量值",
-         "android": f"{play_mau:,}（全量）" if play_mau else "缺数据",
-         "note": "iOS 只有 opt-in 抽样需推算；Play 是全量口径，且含 GitHub 直装的设备"},
+         "note": "iOS 次数来自 App Crashes 报告（仅 opt-in 设备）；"
+                 "安卓次数来自 GCS 批量报告，峰值率的分母是活跃设备"},
+        {"metric": "近 90 天收入",
+         "ios": ios_income_txt,
+         "android": and_income_txt,
+         "note": "iOS 来自 App Store Purchases 报告（USD）；Play 来自 GCS 销售报告（按商户结算币种）"},
         {"metric": "站外直装",
          "ios": "不适用",
          "android": f"{main_repo.get('release_downloads_total'):,} 次 GitHub Release 下载"
@@ -770,7 +1099,8 @@ def _releases(S: StateReader) -> list[dict]:
         prior = releases.get(version)
         if prior is None or created < prior["observed_timestamp"]:
             releases[version] = {"date": day.isoformat(), "version": version, "state": state,
-                                 "observed_timestamp": created}
+                                 "observed_timestamp": created,
+                                 "phased_release": row.get("phased_release")}
     return sorted(releases.values(), key=lambda row: row["date"])
 
 
@@ -786,7 +1116,9 @@ def _source_status(S: StateReader, daily: list[dict], repos: dict) -> dict:
     """
     analytics_reports = S.target("apple", "analytics_index", {}).get("reports") or {}
     analytics_requests = (S.target("apple", "analytics_requests", {}).get("apps") or {})
-    reviews = S.target("apple", "reviews", {}).get("reviews") or {}
+    reviews_state = S.target("apple", "reviews", {}) or {}
+    reviews = reviews_state.get("reviews") or {}
+    reviews_waiting = bool(reviews_state.get("_updated_at")) or "reviews" in reviews_state
     play_listing = S.target("play", "public_listing", {}).get("latest") or {}
     play_reviews_store = S.target("play", "reviews", {})
     play_vitals = S.target("play", "vitals", {})
@@ -803,10 +1135,16 @@ def _source_status(S: StateReader, daily: list[dict], repos: dict) -> dict:
             return {"state": "waiting", "detail": detail_wait, "hint": hint or "等数据"}
         return {"state": "off", "detail": detail_off, "hint": hint or "需配置"}
 
-    play_vitals_called = any(k.endswith("MetricSet") for k in play_vitals)
-    play_vitals_rows = sum(
-        len((v or {}).get("rows") or [])
-        for k, v in play_vitals.items() if k.endswith("MetricSet")
+    play_vitals_called = (
+        any(k.endswith("MetricSet") for k in play_vitals)
+        or bool(play_vitals.get("_updated_at"))
+    )
+    play_vitals_rows = (
+        len(play_vitals.get("vitals_daily") or [])
+        or sum(
+            len((v or {}).get("rows") or [])
+            for k, v in play_vitals.items() if k.endswith("MetricSet")
+        )
     )
     play_vitals_ok = play_vitals_rows > 0
     _pcd = S.target("play", "series", {}).get("crashes_daily") or []
@@ -830,7 +1168,12 @@ def _source_status(S: StateReader, daily: list[dict], repos: dict) -> dict:
             "报告请求已创建，苹果生成需 1~2 天，之后自动下载",
             "运行一次 Analytics 采集器以创建报告请求"),
         "苹果评论": state(
-            bool(reviews), False, f"{len(reviews)} 条已入库", "", "需要 App Store Connect API 密钥"),
+            bool(reviews),
+            reviews_waiting,
+            f"{len(reviews)} 条已入库",
+            "评论已检查，暂未收到评论",
+            "需要 App Store Connect API 密钥",
+            hint="暂无评论" if reviews_waiting else None),
         "Play 商店页": state(
             bool(play_listing), False, "公开页面已抓取", "", "抓取失败，检查网络"),
         "Play 评论": state(
@@ -861,50 +1204,6 @@ def _source_status(S: StateReader, daily: list[dict], repos: dict) -> dict:
             "需在连接里填 GCS 桶名（= pubsite_prod_<开发者账号 ID>）"),
         "GitHub": state(
             bool(repos), False, f"{len(repos)} 个仓库", "", "需要配置 GitHub 连接或本机 gh CLI"),
-    }
-
-
-def _real_mau_estimate(daily: list[dict], releases: list[dict], mau_optin,
-                       optin_rate: float | None = None) -> dict | None:
-    """两条独立路径推算真实 iOS 月活（苹果自己只给 opt-in 抽样值）。
-
-    A「更新波峰法」：iOS 后台自动更新所有还装着的 App，不需要用户打开。
-      每次发版 ≈ 对「在装且在线」设备点一次名 → 近 30 天更新总量 ÷ 版本数 ≈ 在装基数。
-      它是月活的**上限**（活跃必然在装，在装未必活跃）。
-    B「opt-in 折算法」：苹果活跃设备只统计同意共享分析的用户 → MAU_optin ÷ 覆盖率
-      ≈ 真实 MAU。覆盖率用 App Opt In 报告的**官方实测值**，不再用业界猜的 20%~30%——区间宽度直接减半。给 ±3pp 容差吸收
-      "下载时同意率"与"存量活跃设备同意率"两个口径间的漂移。
-
-    两条路径的交叉区间即估计值。这是推算不是实测，展示时必须带「推算」标记。
-    已知误差源：关自动更新的设备漏计、手动更新用户跳版本、MAU_optin 是人工基线快照。
-    """
-    last30 = daily[-30:]
-    if len(last30) < 30:
-        return None
-    updates30 = sum(d["updates"] for d in last30)
-    days30 = {d["date"] for d in last30}
-    release_days = {r["date"] for r in releases if r["date"] in days30}
-    wave = round(updates30 / len(release_days)) if release_days else None
-    if mau_optin and optin_rate:
-        scaled = (round(mau_optin / min(0.99, optin_rate + 0.03)),
-                  round(mau_optin / max(0.05, optin_rate - 0.03)))
-    elif mau_optin:
-        scaled = (round(mau_optin / 0.30), round(mau_optin / 0.20))  # 无实测时退回业界假设
-    else:
-        scaled = None
-    if not wave and not scaled:
-        return None
-    low = scaled[0] if scaled else None
-    # 上限：月活不可能超过在装基数
-    high = min(x for x in (wave, scaled[1] if scaled else None) if x)
-    return {
-        "updates_30d": updates30,
-        "releases_30d": len(release_days),
-        "installed_base_wave": wave,
-        "optin_scaled_low": scaled[0] if scaled else None,
-        "optin_scaled_high": scaled[1] if scaled else None,
-        "estimate_low": low or high,
-        "estimate_high": high,
     }
 
 
@@ -1073,11 +1372,10 @@ def _reviews(S: StateReader, *, offset: int = 0, limit: int = 20) -> dict:
 
 
 def build(S: StateReader, *, as_of: date | None = None) -> dict:
-    """构建一个 App 的完整看板载荷（旧 data.json 的等价物）。"""
+    """构建一个 App 的完整看板载荷（100% 实测数据，不含人工基线）。"""
     today = as_of or datetime.now(timezone.utc).date()
 
-    baseline = S.target("apple", "baseline", {})
-    app_id = S.apple_id or baseline.get("app", {}).get("apple_id", "")
+    app_id = S.apple_id
     app_key = S.app.key
     main_repo_key = S.main_repo
 
@@ -1087,12 +1385,23 @@ def build(S: StateReader, *, as_of: date | None = None) -> dict:
     rating_days = [{"date": d, "rating": _ratings_global(app_key, snapshot)["weighted_avg"]}
                    for d, snapshot in (rating_store.get("history") or {}).items()]
     play_listing = S.target("play", "public_listing", {}).get("latest", {})
-    play_baseline = S.target("play", "baseline", {})
     play_series = S.target("play", "series", {})
     analytics = S.target("apple", "analytics_series", {})
+    raw_sessions_period = S.target("apple", "sessions_period", {}) or {}
+    sessions_period = {
+        "weekly": list(raw_sessions_period.get("weekly") or []),
+        "monthly": list(raw_sessions_period.get("monthly") or []),
+        "updated_at": raw_sessions_period.get("_updated_at"),
+    }
+    apple_subscriptions = _apple_subscriptions(S, app_id)
+    apple_finance = _apple_finance(S, app_id)
+    apple_diagnostics = _apple_diagnostics(S)
+    play_vitals_daily, play_error_issues = _play_vitals(S)
+    play_commerce = _play_commerce(S)
+    github_traffic = _github_traffic(S, main_repo_key)
+
     releases = _releases(S)
     daily = _daily_downloads(S, app_id)
-    # 页头的「数据截至」按这个算，不能沿用基线里那个手抄的日期
     play_reviews = _play_reviews(S)
     freshness = _freshness(daily, analytics, play_series, repos.get("history") or {}, today,
                            play_reviews_latest=(S.target("play", "reviews", {}).get("_updated_at") or "")[:10] or None)
@@ -1102,83 +1411,74 @@ def build(S: StateReader, *, as_of: date | None = None) -> dict:
     feedback = review_items(S.target("apple", "reviews", {}), S.target("play", "reviews", {}))
     global_rating = _ratings_global(app_key, ratings)
     stars = ((repos.get("latest") or {}).get(main_repo_key) or {}).get("stars")
-    window = baseline.get("window_90d", {})
+
     disc = analytics.get("discovery_daily") or []
-    if len(disc) >= 90 and {r["date"] for r in disc[-90:]} <= {r["date"] for r in daily}:
-        # 用真实日序列的最近 90 天，和下载量对齐同一个窗口，口径一致
-        recent = disc[-90:]
-        days = {d["date"] for d in recent}
+    dl_by_date = {d["date"]: d["value"] for d in daily}
+    disc_aligned = [r for r in disc[-90:] if r.get("date") in dl_by_date]
+    if disc_aligned:
         funnel = [
-            {"stage": "展示次数", "value": sum(d.get("impressions", 0) for d in recent)},
-            {"stage": "产品页浏览", "value": sum(d.get("page_views", 0) for d in recent)},
-            {"stage": "首次下载",
-             "value": sum(d["value"] for d in daily if d["date"] in days)},
+            {"stage": "展示次数", "value": sum(d.get("impressions", 0) for d in disc_aligned)},
+            {"stage": "产品页浏览", "value": sum(d.get("page_views", 0) for d in disc_aligned)},
+            {"stage": "首次下载", "value": sum(dl_by_date[d["date"]] for d in disc_aligned)},
         ]
     else:
-        funnel = [
-            {"stage": "展示次数", "value": window.get("impressions")},
-            {"stage": "产品页浏览", "value": window.get("product_page_views")},
-            {"stage": "首次下载", "value": window.get("first_time_downloads")},
-        ]
+        funnel = []
 
-    benchmarks = []
-    for key, label in (("conversion_rate", "转化率"), ("retention_d1", "第 1 天留存"),
-                       ("retention_d7", "第 7 天留存"), ("crash_rate", "崩溃率")):
-        item = (baseline.get("benchmarks") or {}).get(key) or {}
-        if item.get("value") is None:
-            continue
-        benchmarks.append({"metric": label, "value": item["value"], "p25": item.get("p25"),
-                           "p50": item.get("p50"), "p75": item.get("p75"),
-                           "lower_is_better": key == "crash_rate"})
-
-    retention = []
-    for day in range(1, 30):
-        value = (baseline.get("retention_avg_pct") or {}).get(f"d{day}")
-        if value is not None:
-            retention.append({"day": day, "value": value})
+    retention, retention_summary = _live_retention(analytics)
+    engagement = _engagement(
+        analytics,
+        sessions_period,
+        _optin_rate_90d(analytics, today),
+        retention_summary,
+    )
 
     retrospective = retrospect(releases, daily, analytics, play_series, feedback, S.rollout_dates())
     payload = {
         "generated_at": now_iso(),
-        # data_through 必须按实测数据算，不能沿用人工基线里那个写死的日期——
-        # 各条数据线的滞后天数差很多（见「数据健康」页），这里取最新的那条。
-        "app": {**baseline.get("app", {}), "key": app_key, "name": S.app.name,
-                "main_repo": main_repo_key, "apple_id": app_id, "play_package": S.play_package,
-                "data_through": max(
-                    (r["latest"] for r in freshness if r["latest"] and not r["realtime"]),
-                    default=(baseline.get("app") or {}).get("data_through")),
-                # 页头只放一个日期会掩盖平台差异，把最旧的那条也带上
-                "data_through_oldest": min(
-                    (r["latest"] for r in freshness if r["latest"] and not r["realtime"]),
-                    default=None)},
+        "app": {
+            "key": app_key,
+            "name": S.app.name,
+            "main_repo": main_repo_key,
+            "apple_id": app_id,
+            "play_package": S.play_package,
+            "data_through": max(
+                (r["latest"] for r in freshness if r["latest"] and not r["realtime"]),
+                default=None,
+            ),
+            # 页头只放一个日期会掩盖平台差异，把最旧的那条也带上
+            "data_through_oldest": min(
+                (r["latest"] for r in freshness if r["latest"] and not r["realtime"]),
+                default=None,
+            ),
+        },
         "source_status": _source_status(S, daily, repos.get("latest") or {}),
-        "kpi": _kpis(main_repo_key, baseline, daily, repos.get("latest") or {},
-                     global_rating, play_listing, play_baseline, analytics,
-                     play_series.get("installs_daily") or []),
+        "kpi": _kpis(main_repo_key, daily, repos.get("latest") or {},
+                     global_rating, play_listing, analytics,
+                     play_series.get("installs_daily") or [],
+                     play_commerce),
         "daily_downloads": daily,
-        "monthly_downloads": _monthly_downloads(S, app_id, baseline, daily),
+        "monthly_downloads": _monthly_downloads(S, app_id, daily),
         "funnel": [f for f in funnel if f["value"] is not None],
         "acquisition": _acquisition(analytics, daily),
-        "territories": _territories(S, baseline),
-        "sources": [
-            {"name": name, "value": value}
-            for name, value in (baseline.get(
-                "source_daily_avg_product_page_views_unique_devices") or {}).items()
-            if not name.startswith("_") and value
-        ],
+        "territories": _territories(S),
         "referrers": _referrers(analytics.get("referrer_daily") or []),
         "star_history": _star_history(S, main_repo_key),
+        "github_traffic": github_traffic,
         "purchases": _purchases(analytics),
+        "apple_subscriptions": apple_subscriptions,
+        "apple_finance": apple_finance,
+        "apple_diagnostics": apple_diagnostics,
         "play_rating_dims": play_series.get("rating_dimensions") or {},
         "play_reviews": play_reviews,
+        "play_vitals_daily": play_vitals_daily,
+        "play_error_issues": play_error_issues,
+        "play_commerce": play_commerce,
         "retention": retention,
-        "benchmarks": benchmarks,
         "ratings_global": global_rating,
         "summary": summary(daily, analytics, play_series, feedback, freshness, today,
                            stars, global_rating, rating_days),
         "retrospective": retrospective,
         "ratings": {
-            "baseline": baseline.get("ratings", {}).get("ios_all_territories", {}),
             "by_country": ratings,
             "play": play_listing,
         },
@@ -1186,16 +1486,22 @@ def build(S: StateReader, *, as_of: date | None = None) -> dict:
         "github": {"latest": repos.get("latest") or {}, "stars_history": _stars_history(S, repos)},
         "coverage": S.conn("apple", "coverage", {}),
         "freshness": freshness,
-        "platform_compare": _platform_compare(daily, baseline, play_listing,
+        "platform_compare": _platform_compare(daily, global_rating, play_listing,
                                               repos.get("latest") or {}, main_repo_key,
-                                              play_baseline, play_series),
+                                              analytics, play_series, engagement,
+                                              play_commerce),
         "android_reach": _android_reach(repos.get("latest") or {}, play_listing,
                                         main_repo_key, today),
         "releases": releases,
         "sessions_daily": analytics.get("sessions_daily") or [],
         "sessions_weekly": bucket_series(analytics.get("sessions_daily") or [], "sessions"),
         "sessions_monthly": bucket_series(analytics.get("sessions_daily") or [], "sessions", "month"),
+        "sessions_period": sessions_period,
         "install_delete_daily": analytics.get("install_delete_daily") or [],
+        "install_perf_daily": analytics.get("install_perf_daily") or [],
+        "web_preview_daily": analytics.get("web_preview_daily") or [],
+        "web_preview_dims": analytics.get("web_preview_dims") or {"device": [], "browser": []},
+        "install_channels": analytics.get("install_channels") or [],
         "cohorts": analytics.get("cohorts") or [],
         "active_aging": analytics.get("active_aging") or [],
         "discovery_daily": analytics.get("discovery_daily") or [],
@@ -1222,18 +1528,9 @@ def build(S: StateReader, *, as_of: date | None = None) -> dict:
         "moving_average_7d": _moving_average(daily),
         "period_compare": _period_compare(daily),
         "release_impact": _release_impact(retrospective),
-        "crashes_by_version": baseline.get("crashes_90d_by_version", {}),
-        # 曾有个 weekly_active（活跃设备周对比）——它吃的是基线里 6 天的冻结快照，
-        # 卡片上还承诺"报告到位后自动变长"，而滚动 30 天活跃 API 根本不提供，
-        # 永远不会到位。假承诺比缺数据更伤看板的信用，2026-08-23 整卡移除。
-        "engagement": (lambda e: {**e,
-                                  "sessions_daily": analytics.get("sessions_daily") or [],
-                                  "real_mau_estimate": _real_mau_estimate(
-                                      daily, releases, e.get("mau_optin"),
-                                      optin_rate=_optin_rate_90d(analytics, today))})(
-                           _engagement(baseline, analytics,
-                                       _optin_rate_90d(analytics, today))),
-        "active_devices": baseline.get("active_devices", {}),
+        "crashes_daily": analytics.get("crashes_daily") or [],
+        "crashes_by_version": _crashes_by_version(analytics),
+        "engagement": engagement,
     }
     def configured(label):
         if label.startswith("苹果"):

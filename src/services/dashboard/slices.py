@@ -8,7 +8,7 @@ META_KEYS 随每个页面下发（页头、导航徽章、Alerts 组件都要）
 from __future__ import annotations
 
 # 持久化的旧分片在首次读取时按这个版本重建。
-SLICE_VERSION = 4
+SLICE_VERSION = 5
 
 # 每个页面都要的：页头（app / generated_at）、导航徽章（reviews.pending）、
 # Alerts 组件（coverage / reviews）
@@ -17,17 +17,21 @@ META_KEYS = ("generated_at", "app", "reviews", "coverage", "summary")
 # board_key 与前端路由一致（web/src/App.tsx 的 path 去掉开头的 /）
 BOARD_KEYS: dict[str, tuple[str, ...]] = {
     "overview": ("kpi", "daily_downloads", "platform_compare", "releases",
-                 "sessions_daily", "play_installs_daily", "sources", "recent_releases"),
+                 "sessions_daily", "play_installs_daily", "recent_releases",
+                 "purchases", "play_commerce"),
     "trends": ("daily_downloads", "monthly_downloads", "moving_average_7d",
                "period_compare", "release_impact", "weekly_downloads"),
-    "acquisition": ("benchmarks", "discovery_daily", "funnel", "github",
-                    "referrers", "sources", "territories", "acquisition"),
-    "revenue": ("purchases",),
-    "engagement": ("benchmarks", "crashes_by_version", "engagement",
+    "acquisition": ("discovery_daily", "funnel", "github", "referrers",
+                    "territories", "acquisition", "web_preview_daily",
+                    "web_preview_dims", "install_channels"),
+    "revenue": ("purchases", "apple_finance", "apple_subscriptions"),
+    "engagement": ("crashes_by_version", "crashes_daily", "engagement",
                    "install_delete_daily", "retention", "sessions_daily",
-                   "sessions_monthly", "sessions_weekly"),
+                   "sessions_monthly", "sessions_weekly", "sessions_period",
+                   "apple_diagnostics"),
     "cohort": ("active_aging", "cohorts"),
-    "devices": ("download_dimensions", "download_type_daily"),
+    "devices": ("download_dimensions", "download_type_daily",
+                "install_perf_daily", "install_channels"),
     "reputation": ("ratings", "ratings_global"),
     "play": ("android_reach", "github", "kpi", "play_installs_daily",
              "play_traffic_daily", "ratings", "source_status"),
@@ -37,10 +41,12 @@ BOARD_KEYS: dict[str, tuple[str, ...]] = {
                       "play_installs_weekly"),
     "play-devices": ("play_dimension_date", "play_dimensions",
                      "play_version_adoption", "play_version_top"),
-    "play-stability": ("play_crash_dimensions", "play_crashes_daily"),
+    "play-stability": ("play_crash_dimensions", "play_crashes_daily",
+                       "play_vitals_daily", "play_error_issues"),
+    "play-revenue": ("play_commerce",),
     "play-ratings": ("play_rating_dims", "play_ratings_daily", "play_reviews", "ratings"),
-    "releases": ("retrospective",),
-    "community": ("github", "kpi", "star_history"),
+    "releases": ("retrospective", "releases", "apple_diagnostics", "play_error_issues"),
+    "community": ("github", "kpi", "star_history", "github_traffic"),
     "health": ("freshness", "source_status"),
 }
 
@@ -64,6 +70,23 @@ def slice_payload(full: dict) -> dict[str, dict]:
     }
     for key in ("sessions_daily", "play_installs_daily"):
         overview[key] = (overview[key] or [])[-180:]
+    if isinstance(overview.get("purchases"), dict):
+        p = overview["purchases"]
+        overview["purchases"] = {
+            "daily": (p.get("daily") or [])[-180:],
+            "lifetime_purchases": p.get("lifetime_purchases"),
+            "lifetime_proceeds_usd": p.get("lifetime_proceeds_usd"),
+            "first_date": p.get("first_date"),
+            "last_date": p.get("last_date"),
+        }
+    if isinstance(overview.get("play_commerce"), dict):
+        pc = overview["play_commerce"]
+        overview["play_commerce"] = {
+            "permission_denied": pc.get("permission_denied", False),
+            "daily": (pc.get("daily") or [])[-180:],
+            "earnings_monthly": (pc.get("earnings_monthly") or [])[-12:],
+            "subscriptions_daily": (pc.get("subscriptions_daily") or [])[-180:],
+        }
     releases = full.get("retrospective") or []
     overview["recent_releases"] = [
         {key: row[key] for key in ("source", "date", "version", "before", "after")}

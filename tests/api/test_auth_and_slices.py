@@ -49,7 +49,8 @@ def test_board_slices_cover_frontend_usage():
         "Engagement": "engagement", "Cohort": "cohort", "Devices": "devices",
         "Reputation": "reputation", "Play": "play", "PlayAcquisition": "play-acquisition",
         "PlayInstalls": "play-installs", "PlayDevices": "play-devices",
-        "PlayStability": "play-stability", "PlayRatings": "play-ratings",
+        "PlayStability": "play-stability", "PlayRevenue": "play-revenue",
+        "PlayRatings": "play-ratings",
         "Community": "community", "Health": "health", "Releases": "releases",
     }
     boards_dir = REPO / "web" / "src" / "boards"

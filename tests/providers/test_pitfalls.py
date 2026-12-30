@@ -316,9 +316,11 @@ def test_github_rate_limit_keeps_prior_snapshot(monkeypatch):
 
     assert collectors.collect_repos(ctx).fetched == 1
     assert api.call_count == 2
+    saves_before = ctx.state.save.call_count
+    assert saves_before >= 1
     with pytest.raises(PermissionDenied, match="rate limit"):
         collectors.collect_repos(ctx)
-    ctx.state.save.assert_called_once()
+    assert ctx.state.save.call_count == saves_before
     ctx.raw.write.assert_called_once()
 
 

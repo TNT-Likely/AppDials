@@ -72,24 +72,25 @@ function sourceLabel(name: string) {
   }
 }
 
-function SourcePanel({ rows, downloads }: { rows: NamedValue[]; downloads: boolean }) {
+function SourcePanel({ rows }: { rows: NamedValue[] }) {
   const [selected, setSelected] = useState(0);
   const [hovered, setHovered] = useState<number | null>(null);
   const total = rows.reduce((sum, row) => sum + row.value, 0);
-  const active = hovered ?? selected;
+  const active = Math.min(hovered ?? selected, rows.length - 1);
   const colors = ["var(--series-1)", "var(--ink)", "var(--series-2)", "var(--axis)"];
-  const description = downloads
-    ? t("All download events in the available App Store reports, including updates.", "已采集的 App Store 下载事件（含更新）。")
-    : t("Average daily unique devices by source, from the baseline snapshot.", "按来源统计的日均去重设备数（基线快照）。");
+  const description = t(
+    "All download events in the available App Store reports, including updates.",
+    "已采集的 App Store 下载事件（含更新）。",
+  );
   let offset = 0;
   return (
     <section className="card source-panel">
       <div className="panel-heading">
         <h2>
-          {downloads ? t("iOS sources", "iOS 下载来源") : t("iOS discovery", "iOS 产品页来源")}{" "}
+          {t("iOS sources", "iOS 下载来源")}{" "}
           <InfoTip text={description} />
         </h2>
-        <span>{downloads ? t("Download events", "下载事件") : t("Daily devices", "日均设备 · 基线")}</span>
+        <span>{t("Download events", "下载事件")}</span>
       </div>
       <div className="source-distribution">
         <div className="ring">
@@ -208,8 +209,7 @@ export function OverviewPanels({
   const periods = metricWindows(metrics, days);
   const active = periods[selected] ?? periods[0];
 
-  const baseline = (data.sources ?? []).filter(row => row.value > 0);
-  const sources = baseline.length ? [...baseline] : (data.download_dimensions?.source ?? []).filter(row => row.value > 0);
+  const sources = (data.download_dimensions?.source ?? []).filter(row => row.value > 0);
   sources.sort((a, b) => b.value - a.value);
   if (sources.length > 4) {
     const rest = sources.splice(3);
@@ -245,7 +245,7 @@ export function OverviewPanels({
 
   const secondaryCards: ReactNode[] = [];
   if (sources.length > 0 && data.app.apple_id) {
-    secondaryCards.push(<SourcePanel key="sources" rows={sources} downloads={!baseline.length} />);
+    secondaryCards.push(<SourcePanel key="sources" rows={sources} />);
   }
   if (data.recent_releases?.length) {
     secondaryCards.push(<VersionPanel key="versions" releases={data.recent_releases} query={query} />);

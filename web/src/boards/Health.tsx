@@ -29,6 +29,10 @@ export default function Health() {
   const sources = Object.entries(d.source_status ?? {});
 
   const showTools = !demo && Boolean(d.app.key);
+  const hasLegacyBaseline = showTools && (
+    fresh.some((row) => /人工基线|manual baseline/i.test(row.source ?? "")) ||
+    sources.some(([, status]) => /人工基线|manual baseline/i.test(`${status.detail ?? ""} ${status.hint ?? ""}`))
+  );
   const activeTab: HealthTab = showTools && params.get("tab") === "tools" ? "tools" : "status";
   const setTab = (nextTab: HealthTab) => {
     const next = new URLSearchParams(params);
@@ -61,6 +65,20 @@ export default function Health() {
         <DataTools app={d.app.key} key={d.app.key} apple={!!d.app.apple_id} recentGap={recoverable[0]} />
       ) : (
         <>
+          {hasLegacyBaseline && (
+            <div className="alert info" style={{ marginBottom: "var(--gap)", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
+              <span className="txt">
+                <b>{t("Legacy manual baseline records detected.", "检测到历史静态基线记录。")}</b>{" "}
+                {t(
+                  "Clean retired baseline snapshots and rebuild dashboards using live API data.",
+                  "可前往清理退役的静态基线快照并基于平台 API 数据重算看板。",
+                )}
+              </span>
+              <button type="button" className="btn" onClick={() => setTab("tools")}>
+                {t("Clean & rebuild →", "去清理并重算 →")}
+              </button>
+            </div>
+          )}
           {hasCoverage && (
             <div className="health-stats">
               <KpiRow dense tiles={[

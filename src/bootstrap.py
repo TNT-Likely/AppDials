@@ -48,6 +48,48 @@ def ensure_db() -> None:
     command.upgrade(cfg, "head")
 
 
+def purge_legacy_baselines(*, rebuild: bool = True) -> int:
+    """清理遗留人工基线（apple:*:baseline / play:*:baseline），并失效/重建受影响应用看板。"""
+    from .database import SessionLocal, session_scope
+    from .models import App, BoardPayload, Series
+
+    with session_scope() as db:
+        rows = db.query(Series).filter(Series.key.like("%:baseline")).all()
+        if not rows:
+            return 0
+        count = len(rows)
+        has_unscoped = any(row.app_id is None for row in rows)
+        affected_app_ids = {row.app_id for row in rows if row.app_id is not None}
+        for row in rows:
+            db.delete(row)
+        if has_unscoped or not affected_app_ids:
+            affected_app_ids = {
+                row[0] for row in db.query(App.id).filter(App.enabled.is_(True)).all()
+            }
+            db.query(BoardPayload).delete(synchronize_session=False)
+        else:
+            db.query(BoardPayload).filter(BoardPayload.app_id.in_(affected_app_ids)).delete(
+                synchronize_session=False
+            )
+
+    rebuilt = 0
+    if rebuild and affected_app_ids:
+        from .services.dashboard.rebuild import rebuild_app
+
+        with SessionLocal() as db:
+            apps = db.query(App).filter(App.id.in_(affected_app_ids), App.enabled.is_(True)).all()
+            for app in apps:
+                try:
+                    rebuild_app(db, app)
+                    rebuilt += 1
+                except Exception:
+                    db.rollback()
+                    logger.exception("清理人工基线后重建看板失败：%s", app.key)
+
+    logger.info("已清理 %d 条遗留人工基线（重建 %d 个应用看板）", count, rebuilt)
+    return count
+
+
 def ensure_admin() -> None:
     """初始管理员。库里已有就跳过；密码 env 指定或随机生成，
     随机时打 stdout 横幅（docker logs 一眼可见）+ 落盘 600。
@@ -164,6 +206,7 @@ def bootstrap_all() -> None:
     load_dotenv_min()
     ensure_master_key()
     ensure_db()
+    purge_legacy_baselines()
     ensure_admin()
     reconcile_collectors()
     mark_stale_runs()

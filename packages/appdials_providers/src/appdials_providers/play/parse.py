@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import date, timedelta
-from typing import Callable
+import re
+import zipfile
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from typing import Callable, Iterable
 
 from .._http import now_iso
 
@@ -268,3 +271,483 @@ def parse_review_csvs(texts: "list[str]") -> dict[str, dict]:
                 "reply_text": reply,
             }
     return out
+
+
+# ── 收入 / 结算 / 订阅解析 ──────────────────────────────────────────────
+
+
+def _decode_csv_bytes(raw: bytes) -> str:
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16", "replace").lstrip("\ufeff")
+    return raw.decode("utf-8-sig", "replace")
+
+
+def _iter_csv_tables(sources) -> Iterable[tuple[str, list[dict]]]:
+    """把 ZIP 原始字节、CSV 文本或 (文件名, 数据) 序列统一展开为 (来源名, 行列表)。"""
+    if sources is None:
+        return
+    items = sources() if callable(sources) else sources
+    for entry in items or ():
+        if isinstance(entry, tuple) and len(entry) == 2 and isinstance(entry[0], str):
+            hint_name, payload = entry
+        else:
+            hint_name, payload = "", entry
+
+        if isinstance(payload, str):
+            yield hint_name, rows_from_csv_text(payload.lstrip("\ufeff"))
+        elif isinstance(payload, (bytes, bytearray)):
+            raw = bytes(payload)
+            if zipfile.is_zipfile(io.BytesIO(raw)):
+                try:
+                    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                        members = [
+                            info.filename for info in zf.infolist()
+                            if not info.is_dir() and not info.filename.startswith("__MACOSX/")
+                        ]
+                        csv_members = [m for m in members if m.lower().endswith(".csv")]
+                        for name in sorted(csv_members or members):
+                            yield (name or hint_name), rows_from_csv_text(_decode_csv_bytes(zf.read(name)))
+                except zipfile.BadZipFile:
+                    continue
+            else:
+                yield hint_name, rows_from_csv_text(_decode_csv_bytes(raw))
+
+
+def _norm_row(row: dict) -> dict[str, str]:
+    return {
+        k.strip().lower(): (v.strip() if isinstance(v, str) else str(v).strip())
+        for k, v in row.items()
+        if k and v is not None
+    }
+
+
+def _col(norm: dict[str, str], *names: str) -> str:
+    for name in names:
+        val = norm.get(name.lower(), "")
+        if val:
+            return val
+    return ""
+
+
+def _parse_iso_date(raw: str) -> str | None:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    m = re.match(r"^(\d{4}-\d{2}-\d{2})", text)
+    if m:
+        try:
+            return date.fromisoformat(m.group(1)).isoformat()
+        except ValueError:
+            return None
+    for fmt in ("%b %d, %Y", "%B %d, %Y", "%m/%d/%Y", "%Y/%m/%d", "%d %b %Y"):
+        try:
+            return datetime.strptime(text, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def _parse_month(raw: str) -> str | None:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    m = re.fullmatch(r"(\d{4})-?(0[1-9]|1[0-2])", text)
+    if m:
+        return f"{m.group(1)}-{m.group(2)}"
+    day = _parse_iso_date(text)
+    return day[:7] if day else None
+
+
+def _month_from_name(name: str) -> str | None:
+    if not name:
+        return None
+    m = re.search(r"(20\d{2})[-_]?(0[1-9]|1[0-2])", name)
+    return f"{m.group(1)}-{m.group(2)}" if m else None
+
+
+def _parse_decimal(raw: str) -> Decimal | None:
+    cleaned = (raw or "").replace(",", "").strip()
+    if not cleaned:
+        return None
+    try:
+        val = Decimal(cleaned)
+    except InvalidOperation:
+        return None
+    return val if val.is_finite() else None
+
+
+def _money_float(val: Decimal) -> float:
+    q = val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return 0.0 if q == 0 else float(q)
+
+
+def _parse_int(raw) -> int:
+    if raw is None or raw == "":
+        return 0
+    if isinstance(raw, bool):
+        return int(raw)
+    if isinstance(raw, (int, float)):
+        return int(round(raw))
+    try:
+        return int(float(str(raw).replace(",", "").strip()))
+    except ValueError:
+        return 0
+
+
+def _finalize_currencies(totals: dict[str, Decimal]) -> dict[str, float]:
+    return {ccy: _money_float(totals[ccy]) for ccy in sorted(totals)}
+
+
+def parse_play_commerce(
+    read_sales_csvs,
+    read_earnings_csvs,
+    read_sub_rows,
+    package: str,
+    *,
+    permission_denied: bool = False,
+) -> dict:
+    """解析 Google Play 收入（salesreport ZIP + earnings ZIP）与订阅（stats/subscriptions）。
+
+    纯函数，离线可测：
+      · read_sales_csvs / read_earnings_csvs 可为无参 callable 或直接可迭代对象，
+        元素支持原始 ZIP 字节（自动兼容内嵌 UTF-8 / UTF-16 CSV）、明文 CSV 或 (文件名, 数据) 元组
+      · read_sub_rows 可为无参 callable 或直接行列表（来自 stats/subscriptions/ overview）
+      · 严格保留各原始币种明细（sales_by_currency / proceeds_by_currency），绝不臆造汇率；
+        sales_usd / proceeds_usd 仅汇总币种明确为 USD 的行，无 USD 交易时为 None
+    """
+    pkg = (package or "").strip()
+
+    daily: dict[str, dict] = {}
+    products: dict[str, dict] = {}
+
+    for _name, rows in _iter_csv_tables(read_sales_csvs):
+        for raw_row in rows:
+            norm = _norm_row(raw_row)
+            row_prod = _col(norm, "Product id", "Product ID")
+            row_pkg = _col(norm, "Package ID", "Package id", "Package Name")
+            if pkg and pkg not in (row_prod, row_pkg):
+                continue
+
+            day = _parse_iso_date(_col(norm, "Order Charged Date", "Transaction Date", "Date"))
+            if not day:
+                continue
+
+            status = _col(norm, "Financial Status").lower()
+            sale_ccy = _col(norm, "Currency of Sale", "Buyer Currency").upper()
+            sale_amt = _parse_decimal(_col(norm, "Charged Amount") or _col(norm, "Item Price"))
+            merchant_ccy = (_col(norm, "Merchant Currency") or sale_ccy).upper()
+            proceeds_amt = _parse_decimal(_col(norm, "Amount (Merchant Currency)"))
+
+            is_refund = (
+                (status.startswith("refund") or status.startswith("chargeback"))
+                and "reversal" not in status
+            )
+            is_voided = status == "voided"
+            if not status:
+                ref_amt = proceeds_amt if proceeds_amt is not None else sale_amt
+                is_refund = ref_amt is not None and ref_amt < 0
+            is_order = (
+                status in ("charged", "charge")
+                or (not status and not is_refund)
+            )
+
+            sku = _col(norm, "SKU ID", "Sku Id", "Sku ID")
+            product_id = sku or (row_prod if (row_prod and row_prod != pkg) else (row_prod or pkg))
+            product_name = _col(norm, "Product Title", "Product Name") or product_id or "未知"
+
+            day_entry = daily.setdefault(
+                day,
+                {
+                    "date": day,
+                    "orders": 0,
+                    "refunds": 0,
+                    "sales_by_currency": {},
+                    "proceeds_by_currency": {},
+                },
+            )
+            prod_entry = products.setdefault(
+                product_id,
+                {
+                    "product_id": product_id,
+                    "name": product_name,
+                    "orders": 0,
+                    "refunds": 0,
+                    "proceeds_by_currency": {},
+                },
+            )
+            if prod_entry["name"] in ("", "未知", product_id) and product_name not in ("", "未知", product_id):
+                prod_entry["name"] = product_name
+
+            if not is_voided:
+                if is_refund:
+                    day_entry["refunds"] += 1
+                    prod_entry["refunds"] += 1
+                elif is_order:
+                    day_entry["orders"] += 1
+                    prod_entry["orders"] += 1
+
+            if sale_amt is not None and sale_ccy:
+                if is_refund and sale_amt > 0:
+                    sale_amt = -sale_amt
+                s_map = day_entry["sales_by_currency"]
+                s_map[sale_ccy] = s_map.get(sale_ccy, Decimal(0)) + sale_amt
+
+            if proceeds_amt is not None and merchant_ccy:
+                if is_refund and proceeds_amt > 0:
+                    proceeds_amt = -proceeds_amt
+                p_day = day_entry["proceeds_by_currency"]
+                p_day[merchant_ccy] = p_day.get(merchant_ccy, Decimal(0)) + proceeds_amt
+                p_prod = prod_entry["proceeds_by_currency"]
+                p_prod[merchant_ccy] = p_prod.get(merchant_ccy, Decimal(0)) + proceeds_amt
+
+    daily_out: list[dict] = []
+    for day in sorted(daily):
+        e = daily[day]
+        sales_ccy = _finalize_currencies(e["sales_by_currency"])
+        proceeds_ccy = _finalize_currencies(e["proceeds_by_currency"])
+        daily_out.append({
+            "date": day,
+            "orders": e["orders"],
+            "refunds": e["refunds"],
+            "sales_by_currency": sales_ccy,
+            "proceeds_by_currency": proceeds_ccy,
+            "sales_usd": sales_ccy.get("USD"),
+            "proceeds_usd": proceeds_ccy.get("USD"),
+        })
+
+    products_out: list[dict] = []
+    for p in products.values():
+        proceeds_ccy = _finalize_currencies(p["proceeds_by_currency"])
+        products_out.append({
+            "product_id": p["product_id"],
+            "name": p["name"],
+            "orders": p["orders"],
+            "refunds": p["refunds"],
+            "proceeds_by_currency": proceeds_ccy,
+            "proceeds_usd": proceeds_ccy.get("USD"),
+        })
+    products_out.sort(key=lambda x: (-(x["proceeds_usd"] or 0.0), -x["orders"], x["product_id"]))
+
+    # ── 月度结算（earnings/） ──
+    earnings: dict[tuple[str, str], Decimal] = {}
+    pkg_col_keys = ("product id", "package id", "package name")
+    for source_name, rows in _iter_csv_tables(read_earnings_csvs):
+        fallback_month = _month_from_name(source_name)
+        for raw_row in rows:
+            norm = _norm_row(raw_row)
+            has_pkg_col = any(k in norm for k in pkg_col_keys)
+            if pkg and has_pkg_col:
+                row_prod = _col(norm, "Product id", "Product ID")
+                row_pkg = _col(norm, "Package ID", "Package id", "Package Name")
+                if pkg not in (row_prod, row_pkg):
+                    continue
+
+            month = (
+                _parse_month(_col(norm, "Month"))
+                or _parse_month(_col(norm, "Transaction Date", "Order Charged Date", "Date"))
+                or fallback_month
+            )
+            currency = _col(norm, "Merchant Currency", "Currency", "Currency of Sale", "Buyer Currency").upper()
+            amount = _parse_decimal(_col(norm, "Amount (Merchant Currency)", "Amount", "Charged Amount"))
+            if not month or not currency or amount is None:
+                continue
+            key = (month, currency)
+            earnings[key] = earnings.get(key, Decimal(0)) + amount
+
+    earnings_monthly = [
+        {"month": month, "currency": currency, "amount": _money_float(total)}
+        for (month, currency), total in sorted(earnings.items())
+    ]
+
+    # ── 订阅日序列（stats/subscriptions/ overview） ──
+    raw_subs = read_sub_rows() if callable(read_sub_rows) else (read_sub_rows or ())
+    sub_rows_expanded: list[dict] = []
+    for item in raw_subs or ():
+        if isinstance(item, str):
+            sub_rows_expanded.extend(rows_from_csv_text(item.lstrip("\ufeff")))
+        elif isinstance(item, dict):
+            sub_rows_expanded.append(item)
+
+    subs_by_key: dict[tuple[str, str], tuple[int, int, int]] = {}
+    for raw_row in sub_rows_expanded:
+        norm = _norm_row(raw_row)
+        row_pkg = _col(norm, "Package Name", "Package ID")
+        if pkg and row_pkg and row_pkg != pkg:
+            continue
+        day = _parse_iso_date(_col(norm, "Date"))
+        if not day:
+            continue
+        sub_id = _col(norm, "Subscription ID", "Product ID")
+        active = _parse_int(_col(norm, "Active subscriptions", "Active Subscriptions"))
+        new = _parse_int(_col(norm, "New subscriptions", "New Subscriptions"))
+        cancelled = _parse_int(_col(
+            norm,
+            "Cancelled subscriptions",
+            "Canceled subscriptions",
+            "Cancelled Subscriptions",
+            "Canceled Subscriptions",
+        ))
+        subs_by_key[(day, sub_id)] = (active, new, cancelled)
+
+    subs_daily: dict[str, dict[str, int]] = {}
+    for (day, _sub_id), (active, new, cancelled) in subs_by_key.items():
+        agg = subs_daily.setdefault(day, {"active": 0, "new": 0, "cancelled": 0})
+        agg["active"] += active
+        agg["new"] += new
+        agg["cancelled"] += cancelled
+
+    subscriptions_daily = [
+        {"date": d, **subs_daily[d]}
+        for d in sorted(subs_daily)
+    ]
+
+    return {
+        "_updated_at": now_iso(),
+        "permission_denied": bool(permission_denied),
+        "daily": daily_out,
+        "products": products_out,
+        "earnings_monthly": earnings_monthly,
+        "subscriptions_daily": subscriptions_daily,
+    }
+
+
+# ── Android vitals 解析 ──────────────────────────────────────────────────
+
+
+def _vitals_metric_value(metric_entry: dict) -> float | None:
+    dv = metric_entry.get("decimalValue")
+    raw = dv.get("value") if isinstance(dv, dict) else (dv if dv is not None else metric_entry.get("value"))
+    if raw is None or raw == "":
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _vitals_row_date(start_time) -> str | None:
+    if isinstance(start_time, str):
+        return _parse_iso_date(start_time)
+    if isinstance(start_time, dict):
+        y, m, d = start_time.get("year"), start_time.get("month"), start_time.get("day")
+        if y and m and d:
+            try:
+                return date(int(y), int(m), int(d)).isoformat()
+            except ValueError:
+                return None
+    return None
+
+
+def _extract_version(val) -> str | None:
+    if isinstance(val, dict):
+        code = val.get("versionCode")
+        return str(code) if code is not None and code != "" else None
+    if val is not None and val != "":
+        return str(val)
+    return None
+
+
+def parse_vitals(vitals_state: dict) -> dict:
+    """把 Play Developer Reporting API 的原始响应整理为日序列 + 异常问题清单。
+
+    纯函数，离线可测：
+      · 合并 crashRateMetricSet / anrRateMetricSet / slowStartRateMetricSet /
+        slowRenderingRateMetricSet，按 startTime（YYYY-MM-DD）对齐
+      · 比率（0..1）统一转为百分比（round(val * 100, 3)），缺失保留 None 不补 0
+      · 解析 errorIssues.errorIssues 为精简的问题列表
+    """
+    state = vitals_state if isinstance(vitals_state, dict) else {}
+    by_date: dict[str, dict] = {}
+
+    metric_specs = (
+        ("crashRateMetricSet", "crashRate", "userPerceivedCrashRate", "crash_rate_pct"),
+        ("anrRateMetricSet", "anrRate", "userPerceivedAnrRate", "anr_rate_pct"),
+        ("slowStartRateMetricSet", "slowStartRate", None, "slow_start_pct"),
+        ("slowRenderingRateMetricSet", "slowRenderingRate", None, "slow_rendering_pct"),
+    )
+
+    for set_key, primary_metric, fallback_metric, out_field in metric_specs:
+        payload = state.get(set_key)
+        if not isinstance(payload, dict):
+            continue
+        for row in payload.get("rows") or ():
+            if not isinstance(row, dict):
+                continue
+            day = _vitals_row_date(row.get("startTime"))
+            if not day:
+                continue
+            m_map: dict[str, float] = {}
+            for m in row.get("metrics") or ():
+                if not isinstance(m, dict) or not m.get("metric"):
+                    continue
+                val = _vitals_metric_value(m)
+                if val is not None:
+                    m_map[m["metric"]] = val
+
+            entry = by_date.setdefault(
+                day,
+                {
+                    "date": day,
+                    "crash_rate_pct": None,
+                    "anr_rate_pct": None,
+                    "slow_start_pct": None,
+                    "slow_rendering_pct": None,
+                    "distinct_users": None,
+                },
+            )
+
+            ratio = m_map.get(primary_metric)
+            if ratio is None and fallback_metric:
+                ratio = m_map.get(fallback_metric)
+            if ratio is not None:
+                entry[out_field] = round(ratio * 100, 3)
+
+            if set_key == "crashRateMetricSet" and "userPerceivedCrashRate" in m_map:
+                entry["user_perceived_crash_rate_pct"] = round(m_map["userPerceivedCrashRate"] * 100, 3)
+
+            if "distinctUsers" in m_map:
+                users = int(round(m_map["distinctUsers"]))
+                prev = entry["distinct_users"]
+                entry["distinct_users"] = max(prev, users) if prev is not None else users
+
+    vitals_daily = [by_date[d] for d in sorted(by_date)]
+
+    raw_issues = state.get("errorIssues")
+    if isinstance(raw_issues, dict):
+        issues_list = raw_issues.get("errorIssues") or ()
+    elif isinstance(raw_issues, list):
+        issues_list = raw_issues
+    else:
+        issues_list = ()
+
+    error_issues: list[dict] = []
+    for issue in issues_list:
+        if not isinstance(issue, dict):
+            continue
+        name = str(issue.get("name") or "")
+        issue_id = str(issue.get("id") or (name.rsplit("/", 1)[-1] if name else ""))
+        reports_raw = issue.get("errorReportCount")
+        if reports_raw is None:
+            reports_raw = issue.get("errorReports")
+        first_ver = issue.get("firstAppVersion")
+        if first_ver is None:
+            first_ver = issue.get("firstVersion")
+        last_ver = issue.get("lastAppVersion")
+        if last_ver is None:
+            last_ver = issue.get("lastVersion")
+
+        error_issues.append({
+            "id": issue_id,
+            "type": str(issue.get("type") or ""),
+            "cause": str(issue.get("cause") or ""),
+            "location": str(issue.get("location") or ""),
+            "distinct_users": _parse_int(issue.get("distinctUsers")),
+            "error_reports": _parse_int(reports_raw),
+            "first_version": _extract_version(first_ver),
+            "last_version": _extract_version(last_ver),
+        })
+
+    return {
+        "vitals_daily": vitals_daily,
+        "error_issues": error_issues,
+    }

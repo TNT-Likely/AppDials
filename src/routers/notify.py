@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from pydantic import BaseModel
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
@@ -28,7 +30,7 @@ from ..security import (
     mask_credentials,
     merge_credential_update,
 )
-from ..services import brief_sender, notify
+from ..services import automation, brief_sender, notify, signals
 from ..services.scheduler import SUBSCRIPTION_DEFAULT_CRON
 
 router = APIRouter(prefix="/api/notify", tags=["notify"],
@@ -98,12 +100,12 @@ def delete_channel(channel_id: int, db: Session = Depends(get_db)):
     ch = db.get(NotifyChannel, channel_id)
     if ch is None:
         raise HTTPException(404, "渠道不存在")
-    from ..services import automation
     policy = automation.policy(db)
     if policy.channel_id == ch.id:
         policy.channel_id = None
         automation.write(db, "automation", policy.model_dump())
         automation.write(db, "alert_status", {})
+    automation.clear_channel_from_rules(db, ch.id)
     if brief_sender.settings(db).channel_id == ch.id:
         brief = brief_sender.settings(db)
         brief.channel_id = None
@@ -249,6 +251,136 @@ def send_brief(background: BackgroundTasks, db: Session = Depends(get_db)):
         raise HTTPException(400, "请先选择通知渠道")
     background.add_task(brief_sender.send, "manual")
     return {"ok": True, "message": "已开始发送，结果稍后刷新可见"}
+
+
+# ── 分应用告警规则与静默确认 ──
+
+
+class AlertAckIn(BaseModel):
+    app_key: str = ""
+    alert_key: str = Field(min_length=1, max_length=256)
+    hours: int | None = Field(default=None, ge=1, le=24 * 365)
+    note: str = Field(default="", max_length=500)
+
+
+class AlertUnackIn(BaseModel):
+    app_key: str = ""
+    alert_key: str = Field(min_length=1, max_length=256)
+
+
+def _find_ack(acks: dict[str, dict], app_key: str, signal: dict) -> dict | None:
+    candidates = [signal["alert_key"]]
+    if signal.get("category") == signals.DELAY and app_key != signals.GLOBAL_APP_KEY:
+        candidates.append(f"delays:{app_key}")
+    elif signal.get("category") == signals.COLLECTION and signal.get("connection") is not None:
+        candidates.append(f"collectors:{signal['connection']}:{signal.get('kind', 'failed')}")
+    for key in candidates:
+        for owner in (app_key, signals.GLOBAL_APP_KEY):
+            found = acks.get(automation.ack_storage_key(owner, key))
+            if found is not None:
+                return found
+    return None
+
+
+def _alert_rules_view(db: Session) -> dict:
+    now = datetime.now(timezone.utc)
+    rules = automation.alert_rules(db)
+    policy_channel_id = automation.policy(db).channel_id
+    default_cid = rules.default_channel_id if rules.default_channel_id is not None else policy_channel_id
+    acks = automation.alert_acks(db, now=now)
+    apps = signals.ordered_apps(db)
+    app_names = {app.key: app.name for app in apps}
+    channels = db.query(NotifyChannel).order_by(NotifyChannel.id).all()
+
+    found = signals.collect(db, rules=rules, apps=apps, now=now)
+    active_alerts = []
+    for signal in found:
+        alert_key = signal["alert_key"]
+        signal_apps = signal.get("apps") or [signals.GLOBAL_APP_KEY]
+        for app_key in signal_apps:
+            is_global = app_key == signals.GLOBAL_APP_KEY
+            rule = automation.effective_rule(rules, app_key) if not is_global else None
+            ack = _find_ack(acks, app_key, signal)
+            eff_channel_id = (
+                (rule.channel_id if rule and rule.channel_id is not None else default_cid)
+                if not is_global else default_cid
+            )
+            active_alerts.append({
+                "app_key": app_key,
+                "app_name": "" if is_global else app_names.get(app_key, app_key),
+                "alert_key": alert_key,
+                "key": signal["key"],
+                "category": signal["category"],
+                "level": signal["level"],
+                "source": signal.get("source"),
+                "href": signal["href"],
+                "text_zh": signal["text_zh"],
+                "text_en": signal["text_en"],
+                "acked": ack is not None,
+                "ack": ack,
+                "effective_channel_id": eff_channel_id,
+                "rule_enabled": True if is_global else rule.enabled,
+            })
+
+    return {
+        "rules": rules.model_dump(),
+        "policy_channel_id": policy_channel_id,
+        "in_quiet_hours": automation.in_quiet_hours(rules.quiet_hours, now),
+        "acks": acks,
+        "active_alerts": active_alerts,
+        "apps": [{"id": a.id, "key": a.key, "name": a.name, "icon": a.icon} for a in apps],
+        "channels": [{"id": c.id, "name": c.name, "type": c.type, "enabled": c.enabled}
+                     for c in channels],
+        "status": automation.read(db, "alert_status", {}),
+    }
+
+
+@router.get("/alert-rules")
+def get_alert_rules(db: Session = Depends(get_db)):
+    return _alert_rules_view(db)
+
+
+@router.put("/alert-rules")
+def put_alert_rules(body: automation.AlertRules, db: Session = Depends(get_db)):
+    try:
+        automation.save_alert_rules(db, body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    db.commit()
+    return _alert_rules_view(db)
+
+
+@router.post("/alerts/ack")
+def post_alert_ack(body: AlertAckIn, db: Session = Depends(get_db)):
+    try:
+        acks = automation.ack_alert(
+            db, body.app_key, body.alert_key, hours=body.hours, note=body.note,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    db.commit()
+    storage_key = automation.ack_storage_key(body.app_key, body.alert_key)
+    return {"ok": True, "storage_key": storage_key, "ack": acks.get(storage_key), "acks": acks}
+
+
+@router.delete("/alerts/ack")
+def delete_alert_ack(
+    app_key: str | None = None,
+    alert_key: str | None = None,
+    body: AlertUnackIn | None = Body(default=None),
+    db: Session = Depends(get_db),
+):
+    resolved_app = app_key if app_key is not None else (body.app_key if body else "")
+    resolved_key = alert_key if alert_key is not None else (body.alert_key if body else "")
+    if not (resolved_key or "").strip():
+        raise HTTPException(400, "缺少 alert_key")
+    try:
+        acks = automation.unack_alert(db, resolved_app, resolved_key)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    db.commit()
+    storage_key = automation.ack_storage_key(resolved_app, resolved_key)
+    return {"ok": True, "storage_key": storage_key, "acks": acks}
 
 
 # ── 公网地址设置（订阅消息里链接的前缀）──

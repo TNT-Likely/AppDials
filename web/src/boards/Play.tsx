@@ -1,7 +1,20 @@
 import { AreaChart, BarsH } from "../components/charts";
 import { Card, DataTable, KpiRow, PlatformSubNav } from "../components/ui";
 import { fmt, useMetrics } from "../data";
-import { displayText, isEnglish, t } from "../i18n";
+import { displayText, isEnglish, locale, t } from "../i18n";
+
+const moneyFmt = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+function formatPlayIncomeNote(note?: string): string | undefined {
+  if (!note) return undefined;
+  if (!isEnglish) return note;
+  const match = note.match(/^(\d+)\s*笔订单 · Play 批量报告 · (\d{4}-\d{2}-\d{2})(（仅主币种）)?$/);
+  if (match) {
+    const [, orders, day, primaryOnly] = match;
+    return `${orders} orders · Play bulk reports · ${day}${primaryOnly ? " (primary currency only)" : ""}`;
+  }
+  return displayText(note);
+}
 
 const STATE_TEXT: Record<string, string> = {
   ok: t("Connected", "已接入"),
@@ -20,16 +33,10 @@ export default function Play() {
   const en = d.ratings?.play?.["en-US"];
   const releaseDownloads = d.github?.latest?.[d.app?.main_repo ?? ""]?.release_downloads_total;
   const reach = d.android_reach;
-  // KPI 的 value 可能是 "1,000+" 这类档位文本，取数前先过一道类型守卫
-  const num = (label: string): number | null => {
-    const v = (d.kpi ?? []).find((k) => k.label === label)?.value;
-    return typeof v === "number" ? v : null;
-  };
-  const playMau = num("月活跃用户");
-  const installed = num("当前安装用户");
+  const playIncomeKpi = (d.kpi ?? []).find((k) => k.label === "近 90 天收入" && k.platform === "Android");
 
   const installsDaily = d.play_installs_daily ?? [];
-  const activeDevices = installsDaily.at(-1)?.active_devices ?? null;
+  const activeDevices = installsDaily.at(-1)?.active_devices ?? reach?.play_active_devices ?? null;
   const installs30 = installsDaily.slice(-30).reduce((s, x) => s + (x.installs ?? 0), 0);
   const traffic30 = (d.play_traffic_daily ?? []).slice(-30);
   const v30 = traffic30.reduce((s, x) => s + x.visitors, 0);
@@ -43,7 +50,7 @@ export default function Play() {
     ? [5, 4, 3, 2, 1].map((s) => ({ name: t(`${s} ★`, `${s} 星`), value: dist[String(s)] ?? 0 }))
     : [];
 
-  const hasDist = playMau !== null || installed !== null || reach?.github_active_floor != null;
+  const hasDist = activeDevices !== null || installRange !== null || reach?.github_active_floor != null;
   const hasFeatureSeries = (reach?.github_direct_series?.length ?? 0) > 0;
 
   return (
@@ -51,7 +58,7 @@ export default function Play() {
       <PlatformSubNav
         src="play"
         label="Google Play"
-        note={t("Public store listings, Play Console metrics and release downloads.", "商店页公开数据、Play Console 指标和发版下载量。")}
+        note={t("Public store listings, Play Console bulk reports and GitHub release downloads.", "商店页公开数据、Play Console 批量报告与 GitHub 发版下载量。")}
         items={[
           { to: `/play${q}`, label: t("Overview", "概况") },
           { to: `/play-acquisition${q}`, label: t("Acquisition", "获客") },
@@ -96,6 +103,16 @@ export default function Play() {
             value: cvr30 === null ? null : Number(cvr30.toFixed(1)),
             unit: "%",
             note: t("Listing visitors who installed", "商店页访问 → 安装转化率"),
+          },
+          {
+            label: t("Proceeds · 90 days", "近 90 天收入"),
+            platform: "Android",
+            value:
+              typeof playIncomeKpi?.value === "number"
+                ? moneyFmt.format(playIncomeKpi.value)
+                : (playIncomeKpi?.value ?? null),
+            unit: playIncomeKpi?.unit,
+            note: formatPlayIncomeNote(playIncomeKpi?.note),
           },
         ]}
       />
@@ -154,15 +171,25 @@ export default function Play() {
                   <span>{t("Value", "数值")}</span>
                   <span>{t("Details", "说明")}</span>
                 </div>
-                {(playMau !== null || installed !== null) && (
+                {(activeDevices !== null || installRange !== null) && (
                   <div className="hbar plat-row">
-                    <span className="hb-name">Play Console</span>
-                    <span className="plat-cell">{t("28-day active users", "近 28 天活跃用户")}</span>
+                    <span className="hb-name">Google Play</span>
                     <span className="plat-cell">
-                      <b>{fmt(playMau)}</b>
+                      {activeDevices !== null
+                        ? t("Active devices", "活跃设备")
+                        : t("Install range", "安装量档位")}
+                    </span>
+                    <span className="plat-cell">
+                      <b>{activeDevices !== null ? fmt(activeDevices) : installRange}</b>
                     </span>
                     <span className="plat-note">
-                      {t("Installed audience", "当前安装用户")} · <b>{fmt(installed)}</b>
+                      {activeDevices !== null
+                        ? <>
+                            {t("Play bulk reports", "Play 批量报告")}
+                            {installsDaily.length > 0 && <> · {t("30d installs", "近 30 天安装")} <b>{fmt(installs30)}</b></>}
+                            {installRange && <> · {t("Listing", "商店页")} {installRange}</>}
+                          </>
+                        : t("Public store listing range", "商店页公开档位")}
                     </span>
                   </div>
                 )}
