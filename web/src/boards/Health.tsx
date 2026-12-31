@@ -1,7 +1,8 @@
 import { useSearchParams } from "react-router-dom";
 import { Card, DataTable, KpiRow, PageTabs } from "../components/ui";
-import type { SourceKey } from "../components/ui";
+import DataCatalog from "../components/DataCatalog";
 import DataTools from "../components/DataTools";
+import FreshnessCard from "../components/FreshnessCard";
 import { demo } from "../demo/mode";
 import { fmt, useMetrics } from "../data";
 import { displayText, t } from "../i18n";
@@ -13,9 +14,7 @@ const STATE_TEXT: Record<string, string> = {
   off: t("Not configured", "未配置"),
 };
 
-const PLAT_SRC: Record<string, SourceKey> = { iOS: "ios", Android: "play", GitHub: "github" };
-
-type HealthTab = "status" | "tools";
+type HealthTab = "status" | "tools" | "catalog";
 
 export default function Health() {
   const d = useMetrics();
@@ -29,21 +28,31 @@ export default function Health() {
   const sources = Object.entries(d.source_status ?? {});
 
   const showTools = !demo && Boolean(d.app.key);
+  const selectedApp = params.get("app") ?? d.app.key;
+  const refreshApp = showTools && selectedApp === d.app.key && (d.app.apple_id || d.app.play_package || d.app.main_repo)
+    ? d.app.key : undefined;
   const hasLegacyBaseline = showTools && (
     fresh.some((row) => /人工基线|manual baseline/i.test(row.source ?? "")) ||
     sources.some(([, status]) => /人工基线|manual baseline/i.test(`${status.detail ?? ""} ${status.hint ?? ""}`))
   );
-  const activeTab: HealthTab = showTools && params.get("tab") === "tools" ? "tools" : "status";
+  const requestedTab = params.get("tab");
+  const activeTab: HealthTab = requestedTab === "catalog" ? "catalog"
+    : showTools && requestedTab === "tools" ? "tools" : "status";
   const setTab = (nextTab: HealthTab) => {
     const next = new URLSearchParams(params);
     if (nextTab === "status") next.delete("tab");
     else next.set("tab", nextTab);
+    if (nextTab !== "catalog") {
+      next.delete("dataset");
+      next.delete("platform");
+      next.delete("source");
+    }
     setParams(next, { replace: true });
   };
 
   return (
     <>
-      {showTools && (
+      {d.app.key && (
         <div className="health-tabs">
           <PageTabs<HealthTab>
             ariaLabel={t("Data health views", "数据健康视图")}
@@ -51,17 +60,20 @@ export default function Health() {
             onChange={setTab}
             items={[
               { key: "status", label: t("Sync status", "同步状态") },
-              {
+              { key: "catalog", label: t("Data catalog", "数据目录") },
+              ...(showTools ? [{
                 key: "tools",
                 label: t("Repair & export", "补采与导出"),
                 badge: recoverable.length > 0 ? recoverable.length : undefined,
-              },
+              } as const] : []),
             ]}
           />
         </div>
       )}
 
-      {activeTab === "tools" && showTools && d.app.key ? (
+      {activeTab === "catalog" && d.app.key ? (
+        <DataCatalog app={d.app.key} key={d.app.key} />
+      ) : activeTab === "tools" && showTools && d.app.key ? (
         <DataTools app={d.app.key} key={d.app.key} apple={!!d.app.apple_id} recentGap={recoverable[0]} />
       ) : (
         <>
@@ -104,26 +116,7 @@ export default function Health() {
           )}
 
           <div className="w-grid">
-            <Card
-              className="span-7"
-              title={t("Data freshness", "各数据线的新鲜度")}
-              info={t("Publishing schedules vary across providers and reports. Check the latest date before comparing periods.",
-                "各平台和报告的发布节奏不同。跨平台比较时，请先查看各自的最新日期。")}
-            >
-              <div className="fresh-rows">
-                {fresh.map((r) => (
-                  <div className={`fresh-row ${r.late ? "late" : r.lag_days === null ? "" : "ok"}`} key={`${r.platform}-${r.metric}`}>
-                    <span className={`src-chip ${PLAT_SRC[r.platform] ?? ""}`}>{r.platform}</span>
-                    <span className="fr-metric">{displayText(r.metric)}</span>
-                    <span className="fr-date">{r.latest ?? t("No data", "无数据")}</span>
-                    <span className="fr-lag">
-                      {r.lag_days === null ? "—" : r.lag_days === 0 ? t("Today", "当天") : t(`${r.lag_days}d ago`, `落后 ${r.lag_days} 天`)}
-                    </span>
-                    <span className="fr-src">{displayText(r.source)} · {t(`Expected ≤ ${r.expected}d`, `预期 ≤ ${r.expected} 天`)}</span>
-                  </div>
-                ))}
-              </div>
-            </Card>
+            <FreshnessCard key={selectedApp} app={refreshApp} rows={fresh} />
 
             <Card
               className="span-5"

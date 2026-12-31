@@ -304,6 +304,25 @@ class ReleaseDelivery(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
+class PlatformEvent(Base):
+    """A verified, app-scoped delivery. Keep a small allowlisted summary."""
+
+    __tablename__ = "platform_event"
+    __table_args__ = (
+        UniqueConstraint("source", "target_id", "event_id"),
+        Index("ix_platform_event_target_time", "target_id", "occurred_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source: Mapped[str] = mapped_column(Text, nullable=False)
+    target_id: Mapped[int] = mapped_column(ForeignKey("target.id", ondelete="CASCADE"), nullable=False)
+    event_id: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    payload: Mapped[str] = mapped_column(Text, nullable=False)
+    received_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
 class Series(Base):
     """解析产物（状态）。key 含作用域前缀：
       连接级  "<provider>:<conn_key>:<state>"          如 "apple:default:sales_daily"

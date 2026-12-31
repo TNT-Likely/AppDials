@@ -1,3 +1,4 @@
+import { CatalogLink } from "../components/DataCatalog";
 import { AreaChart, BarsH } from "../components/charts";
 import { Card, DataTable, InfoTip, KpiRow, SectionHeading } from "../components/ui";
 import { fmt, useMetrics } from "../data";
@@ -22,8 +23,6 @@ export default function Community() {
   const main = d.github?.latest?.[MAIN];
   const history = d.github?.stars_history ?? [];
   const starHist = d.star_history?.series ?? [];
-  const lifetimeRaw = (d.kpi ?? []).find((k) => k.label === "累计首次下载")?.value ?? null;
-  const lifetimeIos = typeof lifetimeRaw === "number" ? lifetimeRaw : null; // 安装量档位是字符串，除法前过滤掉
 
   const byTag = Object.entries(main?.release_downloads_by_tag ?? {})
     .map(([name, value]) => ({ name, value }))
@@ -76,6 +75,9 @@ export default function Community() {
         <div className="platform-subnav-left">
           <span className="src-chip github">GitHub</span>
           <InfoTip text={t("Repository activity and release asset downloads.", "仓库动态和版本附件下载量。")} />
+          <CatalogLink app={d.app.key} provider="github" collector="github.extended">
+            {t("Release assets and community data", "发布资产与社区明细")}
+          </CatalogLink>
         </div>
       </div>
 
@@ -87,11 +89,7 @@ export default function Community() {
           {
             label: t("Release downloads", "Release 累计下载"),
             value: main?.release_downloads_total ?? null,
-            note:
-              main?.release_downloads_total && lifetimeIos
-                ? t(`${(main.release_downloads_total / lifetimeIos).toFixed(1)}× first-time iOS downloads`,
-                    `约为 iOS 首次下载的 ${(main.release_downloads_total / lifetimeIos).toFixed(1)} 倍`)
-                : t("All release assets", "全部版本附件"),
+            note: t("All assets in the main repository", "主仓库的所有发布资产"),
           },
           { label: t("Releases", "发布版本数"), value: main?.release_count ?? null },
         ]}

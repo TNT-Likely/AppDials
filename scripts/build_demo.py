@@ -48,7 +48,18 @@ def generate():
                 for lang in ("en", "zh"):
                     reports[f"{path}/{lang}"] = get(path, app=key, lang=lang, legacy=False)
         events = get("releases/events", app=key)
-        write(key, dict(boards=boards, daily=daily, observations=observations, reports=reports, events=events))
+        catalog = get("data/catalog", app=key)
+        catalog_records = {}
+        for dataset in catalog["datasets"]:
+            dataset["can_refresh"] = False
+            if dataset["status"] == "disabled":
+                dataset["status"] = "ok" if dataset["through"] or dataset["record_count"] else "waiting"
+            if dataset["record_count"]:
+                preview = get("data/catalog/records", app=key, dataset=dataset["id"], limit=50)
+                preview["total"] = dataset["record_count"] = len(preview["rows"])
+                catalog_records[dataset["id"]] = preview
+        write(key, dict(boards=boards, daily=daily, observations=observations, reports=reports, events=events,
+                        catalog=catalog, catalog_records=catalog_records))
 
 
 if __name__ == "__main__":

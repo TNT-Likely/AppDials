@@ -115,6 +115,25 @@ def prepare(db, config_id: int, trigger: str, *, offline_replay: bool = False,
     The API can return the exact Run id even when a concurrent collector wins the
     reservation. Synchronous callers run the same task directly after the commit.
     """
+    run_id, task = _reserve(db, config_id, trigger, offline_replay=offline_replay,
+                            sales_selection=sales_selection)
+    db.commit()
+    if task:
+        db.expunge_all()
+    return run_id, task
+
+
+def prepare_refresh(db, config_ids: list[int]) -> list[tuple[int, Callable[[], None] | None]]:
+    """Reserve the app's freshness checks together under the caller's write lock."""
+    runs = [_reserve(db, config_id, "manual", reuse_running=True) for config_id in config_ids]
+    db.commit()
+    db.expunge_all()
+    return runs
+
+
+def _reserve(db, config_id: int, trigger: str, *, offline_replay: bool = False,
+             sales_selection: dict[date, str] | None = None,
+             reuse_running: bool = False) -> tuple[int, Callable[[], None] | None]:
     local_sales = bool(sales_selection) and all(mode == "local" for mode in sales_selection.values())
     if not offline_replay and not local_sales and Setting.is_sample(db):
         raise ValueError("Live collection is disabled in sample instances.")
@@ -147,6 +166,8 @@ def prepare(db, config_id: int, trigger: str, *, offline_replay: bool = False,
                .first())
     inactive = not scope.conn.enabled or (scope.target is not None and
                (not scope.target.enabled or not scope.target.app.enabled))
+    if reuse_running and running and not inactive and running.trigger not in {"backfill", "replay"}:
+        return running.id, None
     aso_cfg: dict | None = None
     if not running and not inactive and spec.key == "apple.aso" and scope.target is not None:
         from ..routers.aso import get_aso_config
@@ -167,14 +188,11 @@ def prepare(db, config_id: int, trigger: str, *, offline_replay: bool = False,
         run.finished_at = datetime.now(timezone.utc)
         run.error = "连接、应用或目标已停用"
     db.add(run)
-    db.commit()
-    run_id = run.id
+    db.flush()
     if running or inactive:
-        return run_id, None
+        return run.id, None
 
-    db.expunge_all()
-
-    return run_id, partial(
+    return run.id, partial(
         _perform, config, spec, scope, run, run_collector, offline_replay or local_sales,
         aso_cfg=aso_cfg,
     )

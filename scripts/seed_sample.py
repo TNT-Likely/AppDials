@@ -19,6 +19,7 @@ import os
 import random
 import sys
 import uuid
+from calendar import monthrange
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -367,8 +368,10 @@ def play_app(package: str, installs: dict[str, int], through: int, rating: float
             "vitals_daily": daily(max(START, through - 59), through, lambda o: {
                 "crash_rate_pct": round(0.32 + RNG.uniform(-0.08, 0.14), 2),
                 "anr_rate_pct": round(0.11 + RNG.uniform(-0.04, 0.06), 2),
-                "slow_start_pct": round(3.2 + RNG.uniform(-0.5, 0.6), 2),
-                "slow_rendering_pct": round(4.8 + RNG.uniform(-0.7, 0.8), 2),
+                "user_perceived_crash_rate_pct": round(0.28 + RNG.uniform(-0.06, 0.1), 2),
+                "user_perceived_anr_rate_pct": round(0.09 + RNG.uniform(-0.03, 0.04), 2),
+                "slow_start_cold_pct": round(3.2 + RNG.uniform(-0.5, 0.6), 2),
+                "slow_rendering_30fps_pct": round(4.8 + RNG.uniform(-0.7, 0.8), 2),
                 "excessive_wakeup_pct": round(2.1 + RNG.uniform(-0.4, 0.6), 2),
                 "stuck_wakelock_pct": round(0.04 + RNG.uniform(-0.01, 0.02), 3),
                 "lmk_rate_pct": round(0.85 + RNG.uniform(-0.2, 0.3), 2),
@@ -576,11 +579,15 @@ def apple_finance_state(app_id: str) -> dict:
             m += 12
             y -= 1
         ym = f"{y:04d}-{m:02d}"
+        period = {
+            "period_start": date(y, m, 1).isoformat(),
+            "period_end": date(y, m, monthrange(y, m)[1]).isoformat(),
+        }
         months[ym] = {
             app_id: [
-                {"currency": "USD", "units": 180 + (6 - m_idx) * 14, "proceeds": round(790.0 + (6 - m_idx) * 62.5, 2)},
-                {"currency": "CNY", "units": 95 + (6 - m_idx) * 8, "proceeds": round(2180.0 + (6 - m_idx) * 190.0, 2)},
-                {"currency": "EUR", "units": 42 + (6 - m_idx) * 3, "proceeds": round(168.5 + (6 - m_idx) * 14.0, 2)},
+                {**period, "currency": "USD", "units": 180 + (6 - m_idx) * 14, "proceeds": round(790.0 + (6 - m_idx) * 62.5, 2)},
+                {**period, "currency": "CNY", "units": 95 + (6 - m_idx) * 8, "proceeds": round(2180.0 + (6 - m_idx) * 190.0, 2)},
+                {**period, "currency": "EUR", "units": 42 + (6 - m_idx) * 3, "proceeds": round(168.5 + (6 - m_idx) * 14.0, 2)},
             ]
         }
     return {"permission_denied": False, "months": months, "_updated_at": now}
@@ -680,7 +687,7 @@ def seed(args) -> None:
         # failure enabled so it appears in the same detector as a real incident.
         bootstrap.reconcile_collectors()
         db.query(CollectorConfig).update({CollectorConfig.enabled: False})
-        failing = db.query(CollectorConfig).filter_by(connection_id=side.id).one()
+        failing = db.query(CollectorConfig).filter_by(connection_id=side.id, collector_key="github.repos").one()
         failing.enabled = True
         db.commit()
         failed = db.query(Target).filter_by(app_id=hexnotes.id).one().connection_id
@@ -728,6 +735,69 @@ def seed(args) -> None:
             (None, "github:orbit:traffic", github_traffic({"orbit-tools/orbit-notes": 2480})),
             (None, "github:side:repos", github_account({"hexnotes/hex-notes": 412})),
         ]
+        observed = now.isoformat()
+
+        def dataset(records, through=None):
+            return {"records": records, "latest": through, "state": "ok",
+                    "observed_at": observed, "last_success": observed}
+
+        apple_rows = [
+            {"date": day(-3), "period": "daily", "variant": "detailed", "source": source,
+             "campaign": campaign, "subscription": "Orbit Notes Pro", "territory": "US",
+             "event_type": event, "count": events}
+            for source, campaign, event, events in [
+                ("App Store Search", "", "Trial Started", 24),
+                ("Web Referrer", "ORBIT50", "Subscribed", 9),
+                ("App Store Browse", "", "Renewal", 16),
+            ]
+        ]
+        wf = {
+            "workflow": "iOS & Android", "status": "completed", "conclusion": "success",
+            "commit": "d0c7a4c43fd69ac8905256f960a9e6358c91a759", "head_branch": "main",
+            "created_at": day(-3) + "T09:00:00Z",
+        }
+        states.extend([
+            (orbit.id, "apple:orbit:6400123456:extended", {"_updated_at": observed, "datasets": {
+                "apple_subscription_event": dataset(apple_rows, day(-3)),
+                "apple_subscription_state": dataset([
+                    {**row, "subscription_state": "Paid", "count": row["count"] * 12}
+                    for row in apple_rows
+                ], day(-3)),
+                "apple_purchases_detail": dataset([
+                    {**row, "product": "Orbit Notes Pro", "purchases": row["count"], "paying_users_in_row": row["count"],
+                     "proceeds_usd": round(row["count"] * 4.25, 2)}
+                    for row in apple_rows
+                ], day(-3)),
+                "apple_testflight": dataset([
+                    {"version": "2.4.0", "build": "2401", "processing_state": "VALID", "uploaded_at": day(-7) + "T03:00:00Z"}
+                ]),
+                "apple_review_submissions": dataset([
+                    {"version": "2.4.0", "status": "COMPLETE", "platform": "IOS", "submitted_at": day(-5) + "T10:00:00Z"}
+                ]),
+            }}),
+            (orbit.id, "play:orbit:com.orbitnotes.app:extended", {"_updated_at": observed, "datasets": {
+                "play_release_lifecycle": dataset([
+                    {"track": "production", "release_name": "5.2.0", "version_codes": "520",
+                     "lifecycle_state": "AVAILABLE", "observed_at": day(-4) + "T11:41:00Z"}
+                ]),
+                "play_subscription_catalog": dataset([
+                    {"product_id": "orbit_pro", "base_plan_id": "monthly", "state": "ACTIVE", "currency": "USD"}
+                ]),
+            }}),
+            (orbit.id, "play:orbit:com.orbitnotes.app:vitals_extended", {"_updated_at": observed, "datasets": {
+                "play_vitals_crashRateMetricSet_versionCode": dataset([
+                    {"date": day(-5), "versionCode": "520", "userPerceivedCrashRate": 0.004, "distinctUsers": 1270},
+                    {"date": day(-5), "versionCode": "518", "userPerceivedCrashRate": 0.002, "distinctUsers": 2500},
+                ], day(-5)),
+            }}),
+            (None, "github:orbit:extended", {"orbit-tools/orbit-notes": {"_updated_at": observed, "datasets": {
+                "github_actions": dataset([wf], day(-3)),
+                "github_release_assets": dataset([
+                    {"tag": "v2.4.0", "platform": "Android APK", "asset": "orbit-2.4.0.apk", "downloads": 2048},
+                    {"tag": "v2.4.0", "platform": "macOS", "asset": "orbit-2.4.0.dmg", "downloads": 742},
+                ]),
+            }}}),
+        ])
         db.add_all([Series(key=key, payload=json.dumps(value), app_id=app_id) for app_id, key, value in states])
         db.add_all([
             ReleaseEvent(app_id=orbit.id, source="all", event_date=TODAY - timedelta(days=17),

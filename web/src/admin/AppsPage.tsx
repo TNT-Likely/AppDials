@@ -1,6 +1,6 @@
 /** 应用与 Target：一个 App 横跨多个平台（Apple App ID / Play 包名 / GitHub 仓库）。 */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { del, get, patch, post } from "../api";
 import { Select, useConfirm } from "../components/controls";
@@ -9,8 +9,142 @@ import { Drawer } from "../components/ui";
 import { t } from "../i18n";
 import { localField } from "./fields";
 import { AdminSection, run, useMessage } from "./shared";
-import type { AppRow, Connection, Provider } from "./types";
+import type { AppRow, Connection, Provider, TargetRow } from "./types";
 
+const PACKAGE_TYPES = ["container", "npm", "maven", "rubygems", "docker", "nuget"] as const;
+const PACKAGE_OWNERS = ["org", "user", "self"] as const;
+const PACKAGE_LIMIT = 5;
+
+type PackageBinding = {
+  name: string;
+  type: typeof PACKAGE_TYPES[number];
+  owner_type: typeof PACKAGE_OWNERS[number];
+};
+
+function packageBindings(config: Record<string, unknown>): PackageBinding[] {
+  if (!Array.isArray(config.packages)) return [];
+  return config.packages.flatMap((value): PackageBinding[] => {
+    if (!value || typeof value !== "object" || typeof value.name !== "string") return [];
+    const type = PACKAGE_TYPES.find(kind => kind === value.type) ?? "container";
+    const owner_type = PACKAGE_OWNERS.find(owner => owner === value.owner_type) ?? "org";
+    return [{ name: value.name, type, owner_type }];
+  }).slice(0, PACKAGE_LIMIT);
+}
+
+function PackageSettings({ target, saved, close }: {
+  target: TargetRow; saved: () => Promise<unknown>; close: () => void;
+}) {
+  const [items, setItems] = useState(() => packageBindings(target.config).map((row, id) => ({ ...row, id })));
+  const next = useRef(items.length);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const nameValid = (name: string) => /^[-A-Za-z0-9@._+/]+$/.test(name.trim())
+    && name.trim().split("/").every(part => part && part !== "." && part !== "..");
+  const update = (id: number, values: Partial<PackageBinding>) => {
+    setItems(rows => rows.map(row => row.id === id ? { ...row, ...values } : row));
+  };
+
+  const save = async () => {
+    setSaving(true);
+    setError("");
+    try {
+      await patch(`/api/apps/targets/${target.id}`, {
+        github_packages: items.map(({ name, type, owner_type }) => ({ name: name.trim(), type, owner_type })),
+      });
+      await saved();
+      close();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Saving failed.", "保存失败。"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return <>
+    <p className="hint">{t("Link up to five GitHub packages per repository to read their versions and tags.",
+      "每个仓库可绑定最多五个 GitHub 软件包，用于查看版本和标签。")}</p>
+    {items.map((row, index) => (
+      <fieldset className="admin-field" key={row.id} disabled={saving}>
+        <legend>{t(`Package ${index + 1}`, `软件包 ${index + 1}`)}</legend>
+        <label className="admin-field">
+          <span className="af-label">{t("Package name", "软件包名称")}</span>
+          <input value={row.name} placeholder="appdials" maxLength={250}
+            spellCheck={false} autoCapitalize="none" onChange={event => update(row.id, { name: event.target.value })} />
+        </label>
+        <div className="admin-field">
+          <span className="af-label">{t("Registry type", "仓库类型")}</span>
+          <Select aria-label={t("Registry type", "仓库类型")} value={row.type}
+            options={PACKAGE_TYPES.map(type => ({ value: type, label: type === "container" ? "Container (GHCR)" : type }))}
+            onChange={type => update(row.id, { type: type as PackageBinding["type"] })} />
+        </div>
+        <div className="admin-field">
+          <span className="af-label">{t("Package owner", "软件包所有者")}</span>
+          <Select aria-label={t("Package owner", "软件包所有者")} value={row.owner_type}
+            options={[
+              { value: "org", label: t("Repository organization", "仓库所属组织") },
+              { value: "user", label: t("Repository user (public package)", "仓库所属用户（公开包）") },
+              { value: "self", label: t("Authenticated user", "Token 对应用户") },
+            ]}
+            onChange={owner_type => update(row.id, { owner_type: owner_type as PackageBinding["owner_type"] })} />
+        </div>
+        <button type="button" className="btn" onClick={() => setItems(rows => rows.filter(item => item.id !== row.id))}>
+          {t("Remove package", "移除软件包")}
+        </button>
+      </fieldset>
+    ))}
+    {error && <p role="alert" className="admin-msg err">{error}</p>}
+    <div className="admin-actions drawer-form-actions">
+      <button type="button" className="btn" disabled={saving || items.length >= PACKAGE_LIMIT} onClick={() => {
+        const id = next.current++;
+        setItems(rows => [...rows, { name: "", type: "container", owner_type: "org", id }]);
+      }}>{t("Add package", "添加软件包")}</button>
+      <button type="button" className="btn primary" disabled={saving || items.some(row => !nameValid(row.name))}
+        onClick={save}>{saving ? t("Saving…", "保存中…") : t("Save", "保存")}</button>
+    </div>
+  </>;
+}
+
+function WebhookSettings({ target }: { target: TargetRow }) {
+  const [appleConfig, setAppleConfig] = useState<{ path: string; secret: string } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const apple = target.provider === "apple";
+  const path = apple ? `/api/events/apple/${target.id}` : `/api/events/github/${target.connection_id}`;
+
+  const load = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      setAppleConfig(await get<{ path: string; secret: string }>(`${path}/configuration`));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Setup unavailable.", "暂时无法查看配置。"));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return <>
+    <p className="hint">{t("Use the public HTTPS address of your webhook receiver with this path.",
+      "使用回调接收端的公开 HTTPS 地址，加上下方路径。")}</p>
+    <label className="admin-field">
+      <span className="af-label">{t("Callback path", "回调路径")}</span>
+      <input readOnly value={appleConfig?.path ?? path} onFocus={event => event.currentTarget.select()} />
+    </label>
+    {apple ? <>
+      <p className="hint">{t("Set the base webhook secret in Connections. Then copy the app-specific signing phrase into this app’s webhook in App Store Connect.",
+        "先在平台连接里填写 Webhook 基础密钥，再将此应用专用的签名短语填到 App Store Connect 的应用回调配置中。")}</p>
+      {appleConfig ? <label className="admin-field">
+        <span className="af-label">{t("App signing phrase", "应用签名短语")}</span>
+        <input value={appleConfig.secret} readOnly spellCheck={false} autoComplete="off"
+          onFocus={event => event.currentTarget.select()} />
+      </label> : <button type="button" className="btn" disabled={loading} onClick={load}>
+        {loading ? t("Loading…", "读取中…") : t("Show signing phrase", "查看签名短语")}
+      </button>}
+    </> : <p className="hint">{t("In the repository’s webhook settings, choose application/json and use the same secret as the GitHub connection.",
+      "在 GitHub 仓库的回调设置中选择 application/json，并填写与 GitHub 平台连接相同的密钥。")}</p>}
+    {error && <p role="alert" className="admin-msg err">{error}</p>}
+  </>;
+}
 
 export default function AppsPage() {
   const confirm = useConfirm();
@@ -21,6 +155,8 @@ export default function AppsPage() {
   const [newApp, setNewApp] = useState({ key: "", name: "" });
   const [addingTarget, setAddingTarget] = useState<number | null>(null);   // app id
   const [target, setTarget] = useState({ connection_id: 0, external_id: "", main: false });
+  const [packageTarget, setPackageTarget] = useState<TargetRow | null>(null);
+  const [webhookTarget, setWebhookTarget] = useState<TargetRow | null>(null);
   const { show, node: msgNode } = useMessage();
 
   const reload = () => get<AppRow[]>("/api/apps").then(setApps);
@@ -183,6 +319,16 @@ export default function AppsPage() {
                           )}
                         </td>
                         <td className="admin-actions">
+                          {row.provider === "github" && (
+                            <button className="btn" onClick={() => setPackageTarget(row)}>
+                              {t("Packages", "软件包")}
+                            </button>
+                          )}
+                          {row.enabled && (row.provider === "apple" || row.provider === "github") && (
+                            <button className="btn" onClick={() => setWebhookTarget(row)}>
+                              {t("Webhook", "平台回调")}
+                            </button>
+                          )}
                           <button className="btn" onClick={() => setTargetEnabled(row.id, !row.enabled)}>
                             {row.enabled ? t("Pause", "停用") : t("Resume", "恢复")}
                           </button>
@@ -283,6 +429,21 @@ export default function AppsPage() {
           </button>
           <button className="btn" onClick={() => setAddingTarget(null)}>{t("Cancel", "取消")}</button>
         </div>
+      </Drawer>
+      <Drawer
+        open={packageTarget !== null}
+        title={packageTarget ? `GitHub Packages · ${packageTarget.external_id}` : "GitHub Packages"}
+        onClose={() => setPackageTarget(null)}
+      >
+        {packageTarget && <PackageSettings key={packageTarget.id} target={packageTarget}
+          saved={reload} close={() => setPackageTarget(null)} />}
+      </Drawer>
+      <Drawer
+        open={webhookTarget !== null}
+        title={webhookTarget ? `${t("Webhook", "平台回调")} · ${webhookTarget.external_id}` : t("Webhook", "平台回调")}
+        onClose={() => setWebhookTarget(null)}
+      >
+        {webhookTarget && <WebhookSettings key={webhookTarget.id} target={webhookTarget} />}
       </Drawer>
     </>
   );

@@ -11,7 +11,7 @@ from datetime import timedelta
 
 from .._http import PermissionDenied, http_get, today_utc
 from ..types import CollectContext, CollectorSpec, DataLine, Field, ProviderSpec, TestResult
-from . import collectors
+from . import collectors, extended
 from .client import API, asc_headers, paged
 
 CREDENTIAL_FIELDS = (
@@ -24,6 +24,12 @@ CREDENTIAL_FIELDS = (
     Field("ASC_VENDOR_NUMBER", "Vendor Number", type="text", required=True,
           help="在「销售和趋势报告」页面上，形如「your name - 12345678」的数字部分。"
                "不是右上角账号名后那串（那是 Team/Provider ID，填进去报 PARAMETER_ERROR）"),
+    Field("ASC_WEBHOOK_SECRET", "App Store Connect Webhook Secret", type="secret",
+          help="可选。保存基础密钥，然后在「管理 → 应用 → 平台回调」获取该应用专用的签名短语。"),
+    Field("ASC_SERVER_KEY_ID", "App Store Server API Key ID", type="text",
+          help="可选。用于读取 App Store Server API 的内购密钥 ID。"),
+    Field("ASC_SERVER_P8", "App Store Server API 私钥 .p8 文件", type="file",
+          help="可选。与 App Store Server API Key ID 配套，用于回补通知及查询交易。"),
 )
 
 ERROR_HINTS = (
@@ -123,6 +129,13 @@ COLLECTORS = (
         description="过去 12 个完整月的财务结算 TSV（ZZ/Z1 回退）；403 无权时静默跳过",
     ),
     CollectorSpec(
+        key="apple.win_back", provider="apple", name="订阅回流资格",
+        scope="connection", default_cron="25 12 * * *",
+        run=extended.collect_win_back,
+        produces=(DataLine("apple_win_back_eligibility", "订阅回流资格报告", 3),),
+        description="按账号归档 Win-back Eligibility 合计并按应用投影。报告保留退订规模及回流资格维度。",
+    ),
+    CollectorSpec(
         key="apple.analytics", provider="apple", name="Analytics 报告",
         scope="target", default_cron="30 12 * * *",
         run=collectors.collect_analytics,
@@ -132,7 +145,14 @@ COLLECTORS = (
             DataLine("discovery_daily", "展示与产品页浏览", 3),
             DataLine("opt_in_daily", "分享数据同意率", 3),
         ),
-        description="自动创建报告请求（首次要等苹果 1~2 天）；156 种报告只取白名单里的 8 类",
+        description="自动创建报告请求并下载基础看板使用的 Analytics 报表。首次可能需要等待平台生成。",
+    ),
+    CollectorSpec(
+        key="apple.extended", provider="apple", name="App Store 报表与应用资料",
+        scope="target", default_cron="15 13 * * *",
+        run=extended.collect_extended,
+        produces=tuple(DataLine(key, name, lag) for key, name, lag in extended.DATA_LINES),
+        description="订阅来源、TestFlight、审核、性能、商品和地区。发现更多 Analytics 后下载已验证的报表。",
     ),
     CollectorSpec(
         key="apple.diagnostics", provider="apple", name="性能与诊断",

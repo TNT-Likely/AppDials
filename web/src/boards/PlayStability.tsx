@@ -1,3 +1,4 @@
+import { CatalogLink } from "../components/DataCatalog";
 import { AreaChart, BarsH } from "../components/charts";
 import { Card, DataTable, KpiRow, PlatformSubNav, SectionHeading } from "../components/ui";
 import { fmt, useMetrics } from "../data";
@@ -7,9 +8,9 @@ import type { PlayVitalsDay } from "../types";
 type VitalsMetricKey =
   | "crash_rate_pct"
   | "user_perceived_crash_rate_pct"
-  | "anr_rate_pct"
-  | "slow_start_pct"
-  | "slow_rendering_pct"
+  | "user_perceived_anr_rate_pct"
+  | "slow_start_cold_pct"
+  | "slow_rendering_30fps_pct"
   | "excessive_wakeup_pct"
   | "stuck_wakelock_pct"
   | "lmk_rate_pct";
@@ -18,8 +19,6 @@ type VitalsMetricKey =
 const PLAY_VITALS_THRESHOLDS = {
   crash: 1.09,
   anr: 0.47,
-  excessiveWakeup: 10.0,
-  stuckWakelock: 0.1,
 } as const;
 
 function latestVital(rows: PlayVitalsDay[], field: VitalsMetricKey): { value: number; date: string } | null {
@@ -86,20 +85,16 @@ export default function PlayStability() {
   const hasVersions = byVersion.length > 0;
 
   const latestCrashRate = latestCrashVital(vitals);
-  const latestAnrRate = latestVital(vitals, "anr_rate_pct");
-  const latestSlowStart = latestVital(vitals, "slow_start_pct");
-  const latestSlowRender = latestVital(vitals, "slow_rendering_pct");
+  const latestAnrRate = latestVital(vitals, "user_perceived_anr_rate_pct");
+  const latestSlowStart = latestVital(vitals, "slow_start_cold_pct");
+  const latestSlowRender = latestVital(vitals, "slow_rendering_30fps_pct");
   const latestExcessiveWakeup = latestVital(vitals, "excessive_wakeup_pct");
   const latestStuckWakelock = latestVital(vitals, "stuck_wakelock_pct");
   const latestLmkRate = latestVital(vitals, "lmk_rate_pct");
   const fmtPct = (v: number | null | undefined) => (v == null ? "—" : `${v.toFixed(2)}%`);
 
-  const crashBreached = latestCrashRate != null && latestCrashRate.value > PLAY_VITALS_THRESHOLDS.crash;
-  const anrBreached = latestAnrRate != null && latestAnrRate.value > PLAY_VITALS_THRESHOLDS.anr;
-  const wakeupBreached =
-    latestExcessiveWakeup != null && latestExcessiveWakeup.value > PLAY_VITALS_THRESHOLDS.excessiveWakeup;
-  const wakelockBreached =
-    latestStuckWakelock != null && latestStuckWakelock.value > PLAY_VITALS_THRESHOLDS.stuckWakelock;
+  const crashBreached = latestCrashRate?.isUserPerceived && latestCrashRate.value >= PLAY_VITALS_THRESHOLDS.crash;
+  const anrBreached = latestAnrRate != null && latestAnrRate.value >= PLAY_VITALS_THRESHOLDS.anr;
 
   const thresholdBreaches: { label: string; value: number; threshold: number; date: string }[] = [];
   if (crashBreached && latestCrashRate) {
@@ -114,29 +109,12 @@ export default function PlayStability() {
   }
   if (anrBreached && latestAnrRate) {
     thresholdBreaches.push({
-      label: t("ANR rate", "ANR 率"),
+      label: t("User-perceived ANR rate", "用户感知 ANR 率"),
       value: latestAnrRate.value,
       threshold: PLAY_VITALS_THRESHOLDS.anr,
       date: latestAnrRate.date,
     });
   }
-  if (wakeupBreached && latestExcessiveWakeup) {
-    thresholdBreaches.push({
-      label: t("Excessive wakeups", "异常唤醒率"),
-      value: latestExcessiveWakeup.value,
-      threshold: PLAY_VITALS_THRESHOLDS.excessiveWakeup,
-      date: latestExcessiveWakeup.date,
-    });
-  }
-  if (wakelockBreached && latestStuckWakelock) {
-    thresholdBreaches.push({
-      label: t("Stuck background wakelocks", "后台锁滞留率"),
-      value: latestStuckWakelock.value,
-      threshold: PLAY_VITALS_THRESHOLDS.stuckWakelock,
-      date: latestStuckWakelock.date,
-    });
-  }
-
   const hasExcessiveWakeup = vitals.some((row) => row.excessive_wakeup_pct != null);
   const hasStuckWakelock = vitals.some((row) => row.stuck_wakelock_pct != null);
   const hasLmkRate = vitals.some((row) => row.lmk_rate_pct != null);
@@ -163,6 +141,11 @@ export default function PlayStability() {
           { to: `/play-ratings${q}`, label: t("Ratings", "评分") },
         ]}
       />
+      <div className="catalog-actions" style={{ marginBottom: "var(--gap)" }}>
+        <CatalogLink app={d.app.key} provider="play" collector="play.vitals">
+          {t("Vitals breakdown & error reports", "Vitals 维度下钻与错误报告")}
+        </CatalogLink>
+      </div>
 
       <KpiRow
         tiles={[
@@ -324,7 +307,7 @@ export default function PlayStability() {
                 platform: "Android",
                 value: latestCrashRate?.value ?? null,
                 unit: "%",
-                note: latestCrashRate
+                note: latestCrashRate?.isUserPerceived
                   ? crashBreached
                     ? t(
                         `${latestCrashRate.date} · Above <= ${PLAY_VITALS_THRESHOLDS.crash.toFixed(2)}%`,
@@ -334,10 +317,10 @@ export default function PlayStability() {
                         `${latestCrashRate.date} · Threshold <= ${PLAY_VITALS_THRESHOLDS.crash.toFixed(2)}%`,
                         `${latestCrashRate.date} · 红线 ≤ ${PLAY_VITALS_THRESHOLDS.crash.toFixed(2)}%`,
                       )
-                  : undefined,
+                  : latestCrashRate?.date,
               },
               {
-                label: t("ANR rate", "ANR 率"),
+                label: t("User-perceived ANR rate", "用户感知 ANR 率"),
                 platform: "Android",
                 value: latestAnrRate?.value ?? null,
                 unit: "%",
@@ -361,7 +344,7 @@ export default function PlayStability() {
                 note: latestSlowStart?.date,
               },
               {
-                label: t("Slow rendering", "慢渲染"),
+                label: t("Slow rendering (30 FPS)", "慢渲染（30 FPS）"),
                 platform: "Android",
                 value: latestSlowRender?.value ?? null,
                 unit: "%",
@@ -387,44 +370,44 @@ export default function PlayStability() {
                   >
                     {t("Above Play threshold", "超过 Play 降权红线")}
                   </span>
-                ) : latestCrashRate || latestAnrRate ? (
+                ) : latestCrashRate?.isUserPerceived && latestAnrRate ? (
                   <span className="src-chip play">{t("Within Play thresholds", "符合 Play 红线")}</span>
                 ) : undefined
               }
               info={t(
-                "Official daily crash and ANR rates from the Play Developer Reporting API. Google Play bad-behavior thresholds: crash rate <= 1.09%, ANR rate <= 0.47%.",
-                "来自 Play Developer Reporting API 的官方每日崩溃率与 ANR 率。Google Play 降权红线：崩溃率 ≤ 1.09%、ANR 率 ≤ 0.47%。",
+                "Daily user-perceived rates from the Play API. The overall reference thresholds are 1.09% for crashes and 0.47% for ANRs.",
+                "来自 Play API 的每日用户感知指标。全设备参考阈值为崩溃率 1.09%、ANR 率 0.47%。",
               )}
             >
               <div className="legend">
                 <span className="item">
                   <span className="swatch" style={{ background: "var(--critical)" }} />
-                  {t("Crash rate", "崩溃率")}
+                  {t("User-perceived crashes", "用户感知崩溃")}
                 </span>
                 <span className="item">
                   <span className="swatch" style={{ background: "var(--warning)" }} />
-                  {t("ANR rate", "ANR 率")}
+                  {t("User-perceived ANRs", "用户感知 ANR")}
                 </span>
               </div>
               <AreaChart
-                label={t("Crash rate", "崩溃率")}
-                points={vitals.map((row) => ({ x: row.date.slice(5), y: row.crash_rate_pct, label: row.date }))}
+                label={t("User-perceived crashes", "用户感知崩溃")}
+                points={vitals.map((row) => ({ x: row.date.slice(5), y: row.user_perceived_crash_rate_pct ?? null, label: row.date }))}
                 color="var(--critical)"
                 height={220}
                 yFmt={(n) => `${n.toFixed(2)}%`}
                 overlay={{
-                  label: t("ANR rate", "ANR 率"),
+                  label: t("User-perceived ANRs", "用户感知 ANR"),
                   color: "var(--warning)",
-                  points: vitals.map((row) => ({ x: row.date.slice(5), y: row.anr_rate_pct, label: row.date })),
+                  points: vitals.map((row) => ({ x: row.date.slice(5), y: row.user_perceived_anr_rate_pct ?? null, label: row.date })),
                 }}
               />
               <DataTable
-                columns={[t("Date", "日期"), t("Crash rate", "崩溃率"), t("ANR rate", "ANR 率"), t("Distinct users", "统计用户")]}
+                columns={[t("Date", "日期"), t("User-perceived crashes", "用户感知崩溃"), t("User-perceived ANRs", "用户感知 ANR"), t("Distinct users", "统计用户")]}
                 rows={vitals
                   .slice()
                   .reverse()
                   .slice(0, 120)
-                  .map((row) => [row.date, fmtPct(row.crash_rate_pct), fmtPct(row.anr_rate_pct), fmt(row.distinct_users)])}
+                  .map((row) => [row.date, fmtPct(row.user_perceived_crash_rate_pct ?? null), fmtPct(row.user_perceived_anr_rate_pct ?? null), fmt(row.distinct_users)])}
               />
             </Card>
 
@@ -444,28 +427,28 @@ export default function PlayStability() {
                 </span>
                 <span className="item">
                   <span className="swatch" style={{ background: "var(--series-2)" }} />
-                  {t("Slow rendering", "慢渲染")}
+                  {t("Slow rendering (30 FPS)", "慢渲染（30 FPS）")}
                 </span>
               </div>
               <AreaChart
                 label={t("Slow cold start", "冷启动慢")}
-                points={vitals.map((row) => ({ x: row.date.slice(5), y: row.slow_start_pct, label: row.date }))}
+                points={vitals.map((row) => ({ x: row.date.slice(5), y: row.slow_start_cold_pct ?? null, label: row.date }))}
                 color="var(--series-1)"
                 height={220}
                 yFmt={(n) => `${n.toFixed(2)}%`}
                 overlay={{
-                  label: t("Slow rendering", "慢渲染"),
+                  label: t("Slow rendering (30 FPS)", "慢渲染（30 FPS）"),
                   color: "var(--series-2)",
-                  points: vitals.map((row) => ({ x: row.date.slice(5), y: row.slow_rendering_pct, label: row.date })),
+                  points: vitals.map((row) => ({ x: row.date.slice(5), y: row.slow_rendering_30fps_pct ?? null, label: row.date })),
                 }}
               />
               <DataTable
-                columns={[t("Date", "日期"), t("Slow cold start", "冷启动慢"), t("Slow rendering", "慢渲染")]}
+                columns={[t("Date", "日期"), t("Slow cold start", "冷启动慢"), t("Slow rendering (30 FPS)", "慢渲染（30 FPS）")]}
                 rows={vitals
                   .slice()
                   .reverse()
                   .slice(0, 120)
-                  .map((row) => [row.date, fmtPct(row.slow_start_pct), fmtPct(row.slow_rendering_pct)])}
+                  .map((row) => [row.date, fmtPct(row.slow_start_cold_pct), fmtPct(row.slow_rendering_30fps_pct)])}
               />
             </Card>
 
@@ -474,25 +457,9 @@ export default function PlayStability() {
                 className="span-12"
                 title={t("Battery & memory vitals", "后台耗电与内存杀进程")}
                 source="play"
-                action={
-                  wakeupBreached || wakelockBreached ? (
-                    <span
-                      className="src-chip"
-                      style={{
-                        color: "var(--critical)",
-                        borderColor: "color-mix(in oklab, var(--critical) 40%, transparent)",
-                        background: "color-mix(in oklab, var(--critical) 10%, transparent)",
-                      }}
-                    >
-                      {t("Above Play threshold", "超过 Play 降权红线")}
-                    </span>
-                  ) : hasExcessiveWakeup || hasStuckWakelock ? (
-                    <span className="src-chip play">{t("Within Play thresholds", "符合 Play 红线")}</span>
-                  ) : undefined
-                }
                 info={t(
-                  "Background battery and low-memory killer (LMK) metrics from Android Vitals. Google Play thresholds: excessive wakeups <= 10.0%, stuck background wakelocks <= 0.10%.",
-                  "来自 Android Vitals 的后台耗电与内存杀进程（LMK）指标。Google Play 降权红线：异常唤醒率 ≤ 10.0%、后台锁滞留率 ≤ 0.10%。",
+                  "Background wakeup, stuck wakelock and low-memory killer (LMK) metrics from Android Vitals.",
+                  "来自 Android Vitals 的后台唤醒、唤醒锁滞留和内存杀进程（LMK）指标。",
                 )}
               >
                 <KpiRow
@@ -503,34 +470,14 @@ export default function PlayStability() {
                       platform: "Android",
                       value: latestExcessiveWakeup?.value ?? null,
                       unit: "%",
-                      note: latestExcessiveWakeup
-                        ? wakeupBreached
-                          ? t(
-                              `${latestExcessiveWakeup.date} · Above <= ${PLAY_VITALS_THRESHOLDS.excessiveWakeup.toFixed(1)}%`,
-                              `${latestExcessiveWakeup.date} · 超过 ≤ ${PLAY_VITALS_THRESHOLDS.excessiveWakeup.toFixed(1)}% 红线`,
-                            )
-                          : t(
-                              `${latestExcessiveWakeup.date} · Threshold <= ${PLAY_VITALS_THRESHOLDS.excessiveWakeup.toFixed(1)}%`,
-                              `${latestExcessiveWakeup.date} · 红线 ≤ ${PLAY_VITALS_THRESHOLDS.excessiveWakeup.toFixed(1)}%`,
-                            )
-                        : undefined,
+                      note: latestExcessiveWakeup?.date,
                     },
                     {
                       label: t("Stuck background wakelocks", "后台锁滞留率"),
                       platform: "Android",
                       value: latestStuckWakelock?.value ?? null,
                       unit: "%",
-                      note: latestStuckWakelock
-                        ? wakelockBreached
-                          ? t(
-                              `${latestStuckWakelock.date} · Above <= ${PLAY_VITALS_THRESHOLDS.stuckWakelock.toFixed(2)}%`,
-                              `${latestStuckWakelock.date} · 超过 ≤ ${PLAY_VITALS_THRESHOLDS.stuckWakelock.toFixed(2)}% 红线`,
-                            )
-                          : t(
-                              `${latestStuckWakelock.date} · Threshold <= ${PLAY_VITALS_THRESHOLDS.stuckWakelock.toFixed(2)}%`,
-                              `${latestStuckWakelock.date} · 红线 ≤ ${PLAY_VITALS_THRESHOLDS.stuckWakelock.toFixed(2)}%`,
-                            )
-                        : undefined,
+                      note: latestStuckWakelock?.date,
                     },
                     {
                       label: t("Low-memory kills (LMK)", "内存杀进程（LMK）"),
@@ -551,7 +498,7 @@ export default function PlayStability() {
                   {hasExcessiveWakeup && (
                     <div>
                       <h4 className="sub">
-                        {t("Excessive wakeups", "异常唤醒率")} (≤ {PLAY_VITALS_THRESHOLDS.excessiveWakeup.toFixed(1)}%)
+                        {t("Excessive wakeups", "异常唤醒率")}
                       </h4>
                       <AreaChart
                         label={t("Excessive wakeups", "异常唤醒率")}
@@ -570,7 +517,7 @@ export default function PlayStability() {
                   {hasStuckWakelock && (
                     <div>
                       <h4 className="sub">
-                        {t("Stuck background wakelocks", "后台锁滞留率")} (≤ {PLAY_VITALS_THRESHOLDS.stuckWakelock.toFixed(2)}%)
+                        {t("Stuck background wakelocks", "后台锁滞留率")}
                       </h4>
                       <AreaChart
                         label={t("Stuck background wakelocks", "后台锁滞留率")}

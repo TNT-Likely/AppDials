@@ -10,13 +10,17 @@ import re
 from datetime import date, timedelta
 from itertools import chain
 
-from .._http import http_get
+from .._http import PermissionDenied, http_get
 from .client import API, paged
 from .parse import newest_rows_per_date
 
 
 _LEGACY_FILE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:_(\d+))?\.csv$")
-_DATE_FIELDS = {"Date", "Install Day"}
+_DATE_FIELDS = ("Date", "Install Day")
+
+
+class ReportSchemaError(RuntimeError):
+    """The report's business-date schema is unrecognized."""
 
 
 def _rows(body: bytes):
@@ -40,7 +44,9 @@ def _manifest(raw, folder):
     return None
 
 
-def fetch_instance(ctx, prefix: str, instance: dict, access: str) -> tuple[dict, bool]:
+def fetch_instance(ctx, prefix: str, instance: dict, access: str, *,
+                   date_fields: tuple[str, ...] = _DATE_FIELDS,
+                   validate_dates: bool = False) -> tuple[dict, bool]:
     """Save segments and commit their manifest only after the full download."""
     instance_id = instance["id"]
     processing = date.fromisoformat(instance["attributes"]["processingDate"]).isoformat()
@@ -60,16 +66,25 @@ def fetch_instance(ctx, prefix: str, instance: dict, access: str) -> tuple[dict,
         try:
             body = http_get(segment["attributes"]["url"])
             rows = _rows(body)
-            if not _DATE_FIELDS.intersection(rows.fieldnames or []):
-                raise ValueError("unexpected report header")
+            if not set(date_fields).intersection(rows.fieldnames or []):
+                raise ReportSchemaError(f"Unrecognized Apple report header in segment {part + 1}/{len(parts)}")
             if columns and set(columns) != set(rows.fieldnames):
                 raise ValueError("inconsistent report columns")
             columns = rows.fieldnames
             for row in rows:
                 if None in row or None in row.values():
                     raise ValueError("incomplete report row")
+                if validate_dates:
+                    value = next((row.get(field) for field in date_fields if row.get(field)), None)
+                    if not value:
+                        raise ValueError("missing report business date")
+                    date.fromisoformat(value)
                 row_count += 1
             ctx.raw.write(f"{folder}/{part}.csv", body)
+        except PermissionDenied:
+            raise PermissionDenied(f"Apple denied access to report segment {part + 1}/{len(parts)}") from None
+        except ReportSchemaError:
+            raise
         except (RuntimeError, OSError, ValueError, KeyError, csv.Error):
             raise RuntimeError(f"Could not store Apple report segment {part + 1}/{len(parts)}") from None
 
@@ -79,7 +94,8 @@ def fetch_instance(ctx, prefix: str, instance: dict, access: str) -> tuple[dict,
     return manifest, True
 
 
-def read_report(raw, prefix: str, legacy_dates: dict, *, purchase_days: set[str] | None = None):
+def read_report(raw, prefix: str, legacy_dates: dict, *, purchase_days: set[str] | None = None,
+                date_fields: tuple[str, ...] = _DATE_FIELDS, include_processing: bool = False):
     """Read complete batches, including pre-0.6.0 files named by date and segment."""
     legacy: dict[str, dict[int, str]] = {}
     batches = []
@@ -106,7 +122,10 @@ def read_report(raw, prefix: str, legacy_dates: dict, *, purchase_days: set[str]
     def batch_rows(processed: str, paths: list[str], access: str | None):
         rows = chain.from_iterable(_rows(raw.read(path)) for path in paths)
         if purchase_days is None:
-            yield from rows
+            if include_processing:
+                yield from ({**row, "_processing_date": processed, "_access": access} for row in rows)
+            else:
+                yield from rows
             return
         # Purchases are final two dates after the events. The dated ONGOING
         # instance proves coverage of that finalized date even if it had no
@@ -131,6 +150,7 @@ def read_report(raw, prefix: str, legacy_dates: dict, *, purchase_days: set[str]
                        "_covered_only": True}
 
     return newest_rows_per_date(
-        (processed, batch_rows(processed, paths, access))
-        for processed, _, paths, access in sorted(batches)
+        ((processed, batch_rows(processed, paths, access))
+         for processed, _, paths, access in sorted(batches)),
+        date_fields=date_fields,
     )

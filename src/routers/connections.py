@@ -104,6 +104,9 @@ def _update_connection(db: Session, conn_id: int, body: ConnectionPatch):
         conn.last_test_error = None
     conn.updated_at = datetime.now(timezone.utc)
     refresh_bindings(db, {t.app_id for t in conn.targets})
+    if body.credentials is not None or body.enabled is not None:
+        from ..services import scheduler
+        scheduler.reload()
     return _out(conn)
 
 

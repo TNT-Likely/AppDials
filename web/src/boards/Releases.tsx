@@ -4,6 +4,7 @@ import { Card } from "../components/ui";
 import { Select } from "../components/controls";
 import { useMetrics } from "../data";
 import { ReleaseObservation } from "../components/ReleaseObservation";
+import ReleasePipeline from "../components/ReleasePipeline";
 
 export { FeedbackList } from "../components/FeedbackList";
 
@@ -47,13 +48,19 @@ function formatEventToken(raw: string) {
 export default function Releases() {
   const d = useMetrics();
   const [params, setParams] = useSearchParams();
+  const pipeline = d.app.key && <ReleasePipeline app={d.app.key} key={d.app.key}
+    providers={[
+      ...(d.app.apple_id ? ["apple"] as const : []),
+      ...(d.app.play_package ? ["play"] as const : []),
+      ...(d.app.main_repo ? ["github"] as const : []),
+    ]} />;
   const all = d.retrospective ?? [];
   const sources = [...new Set(all.map(entry => entry.source))];
   const source = sources.find(s => s === params.get("source")) ?? sources[0];
   const versions = all.filter(r => r.source === source);
   const selected = versions.find(r => r.version === params.get("version")) ?? versions[0];
   if (!selected) {
-    return <Card title={t("Releases", "版本复盘")}><p className="empty">{t("Collect App Store versions or Play active devices by version to compare releases.", "采集 App Store 版本记录或 Play 各版本活跃设备后，即可比较发版前后的变化。")}</p></Card>;
+    return <>{pipeline}<Card title={t("Releases", "版本复盘")}><p className="empty">{t("Collect App Store versions or Play active devices by version to compare releases.", "采集 App Store 版本记录或 Play 各版本活跃设备后，即可比较发版前后的变化。")}</p></Card></>;
   }
   const ios = source === "ios";
   const phasedByVersion = new Map<string, string>();
@@ -290,6 +297,7 @@ export default function Releases() {
 
   return d.app.key ? (
     <>
+      {pipeline}
       {appEventsStrip}
       <ReleaseObservation
         app={d.app.key}

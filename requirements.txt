@@ -7,4 +7,5 @@ apscheduler>=3.10,<4
 pydantic-settings>=2.4
 PyJWT>=2.8
 cryptography>=42
+app-store-server-library>=4,<5
 python-multipart>=0.0.9  # Backup uploads

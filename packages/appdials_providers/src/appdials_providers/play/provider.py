@@ -8,7 +8,7 @@ from urllib.parse import quote, urlencode
 
 from .._http import PermissionDenied, http_get
 from ..types import CollectContext, CollectorSpec, DataLine, Field, ProviderSpec, TestResult
-from . import collectors
+from . import collectors, publisher, rtdn
 from .client import explain_denied, google_token
 
 CREDENTIAL_FIELDS = (
@@ -19,6 +19,10 @@ CREDENTIAL_FIELDS = (
     Field("PLAY_GCS_BUCKET", "GCS 报告桶名", type="text", required=True,
           help="Play Console →「下载报告」页面可见，形如 pubsite_prod_<数字>",
           placeholder="pubsite_prod_..."),
+    Field(rtdn.SUBSCRIPTIONS_CREDENTIAL, "Play RTDN Pub/Sub subscriptions", type="text",
+          help="Optional: map each package to a dedicated Pub/Sub pull subscription in JSON. "
+               "Grant the service account subscriber and purchase-read permissions.",
+          placeholder='{"com.example.app":"projects/project/subscriptions/play-app"}'),
 )
 
 ERROR_HINTS = (
@@ -113,6 +117,28 @@ COLLECTORS = (
         run=collectors.collect_reviews,
         produces=(DataLine("reviews", "评论", 1),),
         description="GCS 月度 CSV 包含历史评论和开发者回复，reviews API 只覆盖近 7 天的活动；直接回复评论需启用 Google Play Android Developer API 并授予回复评价权限",
+    ),
+    CollectorSpec(
+        key="play.publisher", provider="play", name="审核、商品与作废购买",
+        scope="target", default_cron="40 12 * * *",
+        run=publisher.collect_publisher,
+        produces=(
+            DataLine("play_release_lifecycle", "发布与审核状态", 1),
+            DataLine("play_subscription_catalog", "订阅方案目录", 1),
+            DataLine("play_subscription_offers", "订阅优惠", 1),
+            DataLine("play_one_time_products", "一次性商品", 1),
+            DataLine("play_one_time_offers", "一次性商品优惠", 1),
+            DataLine("play_voided_purchases", "作废购买", 2),
+            DataLine("play_order_sample", "近期订单核对样本", 5),
+        ),
+        description="使用只读 Publisher API 获取审核、区域商品与作废购买。",
+    ),
+    CollectorSpec(
+        key="play.rtdn", provider="play", name="Play 实时开发者通知",
+        scope="target", default_cron="*/10 * * * *",
+        run=rtdn.collect_rtdn,
+        produces=(DataLine("play_rtdn", "购买与订阅通知", 1),),
+        description="可选：主动拉取独立 Pub/Sub 订阅，核验购买状态，入库后确认投递。",
     ),
 )
 

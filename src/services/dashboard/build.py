@@ -285,9 +285,7 @@ def _kpis(main_repo: str, daily: list[dict], repos: dict,
     main_repo_info = repos.get(main_repo) or {}
     stars = main_repo_info.get("stars")
     release_dl = main_repo_info.get("release_downloads_total")
-    release_note = "APK / 直装渠道累计"
-    if release_dl and lifetime_value:
-        release_note = f"APK / 直装累计 · 约为 iOS 下载的 {release_dl / lifetime_value:.1f} 倍"
+    release_note = "主仓 Release · 所有资产累计"
 
     # 主指标带 sparkline——看板每天看一次，"往哪走"比"是多少"更要紧
     spark_daily = [d["value"] for d in last30_rows]
@@ -788,7 +786,7 @@ def _freshness(daily: list, analytics: dict, ps: dict, repos_hist: dict,
         ("Android", "installs_daily", "装机 / 活跃设备", last_of(ps.get("installs_daily") or []), "GCS 批量报告"),
         ("Android", "store_traffic_daily", "获客漏斗", last_of(ps.get("store_traffic_daily") or []), "GCS 批量报告"),
         ("Android", "ratings_daily", "评分", last_of(ps.get("ratings_daily") or []), "GCS 批量报告"),
-        ("Android", "reviews", "评论同步", play_reviews_latest, "GCS 批量报告"),
+        ("Android", "reviews", "评论同步", play_reviews_latest, "GCS / Reviews API"),
         ("Android", "crashes_daily", "崩溃", last_of(ps.get("crashes_daily") or []), "GCS 批量报告"),
         ("GitHub", "repos", "仓库快照", max(repos_hist, default=None), "GitHub API"),
     ]
@@ -873,6 +871,8 @@ def _apple_finance(S: StateReader, app_apple_id: str) -> dict:
                     "currency": str(item.get("currency") or ""),
                     "units": int(item.get("units") or 0),
                     "proceeds": float(item.get("proceeds") or 0.0),
+                    "period_start": item.get("period_start"),
+                    "period_end": item.get("period_end"),
                 })
     return {
         "permission_denied": bool(store.get("permission_denied")),
@@ -976,108 +976,99 @@ def _clean_round(value: float, digits: int) -> float:
 
 
 def _reconcile_apple_revenue(purchases: dict, apple_finance: dict) -> list[dict]:
-    """月度营收对账与隐含抽成瀑布（Apple Analytics 估算 vs 财务结算，严禁跨币种汇率换算）。"""
-    daily_by_month: dict[str, dict] = {}
+    """Compare confirmed USD purchase estimates to the actual fiscal settlement period."""
+    daily_by_date: dict[date, dict] = {}
     for row in (purchases or {}).get("daily") or []:
         if not isinstance(row, dict):
             continue
-        day = row.get("date")
-        if not isinstance(day, str) or len(day) < 7:
+        try:
+            day = date.fromisoformat(row.get("date") or "")
+        except (TypeError, ValueError):
             continue
-        ym = day[:7]
-        acc = daily_by_month.setdefault(
-            ym,
-            {
-                "est_sales": 0.0,
-                "has_est_sales": False,
-                "est_proceeds": 0.0,
-                "has_est_proceeds": False,
-                "est_refunds": 0,
-                "has_est_refunds": False,
-                "complete_days": 0,
-                "days": 0,
-            },
-        )
-        acc["days"] += 1
-        if row.get("complete") is True:
-            acc["complete_days"] += 1
-        if row.get("sales_usd") is not None:
-            acc["est_sales"] += float(row["sales_usd"])
-            acc["has_est_sales"] = True
-        if row.get("proceeds_usd") is not None:
-            acc["est_proceeds"] += float(row["proceeds_usd"])
-            acc["has_est_proceeds"] = True
-        if row.get("refunds") is not None:
-            acc["est_refunds"] += int(row["refunds"])
-            acc["has_est_refunds"] = True
+        daily_by_date[day] = row
 
     finance_by_mc: dict[tuple[str, str], dict] = {}
+    currencies_by_month: dict[str, set[str]] = {}
+    for day in daily_by_date:
+        currencies_by_month.setdefault(day.strftime("%Y-%m"), set()).add("USD")
     for item in (apple_finance or {}).get("months") or []:
         if not isinstance(item, dict):
             continue
-        ym = str(item.get("month") or "").strip()[:7]
-        cur = str(item.get("currency") or "").strip().upper()
-        if not ym or not cur:
+        month = str(item.get("month") or "").strip()[:7]
+        currency = str(item.get("currency") or "").strip().upper()
+        try:
+            date.fromisoformat(f"{month}-01")
+        except ValueError:
             continue
-        fin = finance_by_mc.setdefault((ym, cur), {"units": 0, "proceeds": 0.0})
-        if item.get("units") is not None:
-            fin["units"] += int(item["units"])
-        if item.get("proceeds") is not None:
-            fin["proceeds"] += float(item["proceeds"])
+        if not currency:
+            continue
+        try:
+            start = date.fromisoformat(item.get("period_start") or "")
+            end = date.fromisoformat(item.get("period_end") or "")
+            bounds = (start, end) if start <= end else None
+        except (TypeError, ValueError):
+            bounds = None
+        fin = finance_by_mc.setdefault((month, currency), {"units": 0, "proceeds": 0.0, "periods": set()})
+        fin["units"] += int(item.get("units") or 0)
+        fin["proceeds"] += float(item.get("proceeds") or 0)
+        fin["periods"].add(bounds)
+        currencies_by_month.setdefault(month, set()).add(currency)
 
-    currencies_by_month: dict[str, set[str]] = {}
-    for ym in daily_by_month:
-        currencies_by_month.setdefault(ym, set()).add("USD")
-    for ym, cur in finance_by_mc:
-        currencies_by_month.setdefault(ym, set()).add(cur)
+    out = []
+    for month in sorted(currencies_by_month, reverse=True)[:18]:
+        for currency in sorted(currencies_by_month[month], key=lambda code: (code != "USD", code)):
+            fin = finance_by_mc.get((month, currency))
+            bounds = None
+            if fin is None:
+                start = date.fromisoformat(f"{month}-01")
+                end = (start.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+                bounds = (start, end)
+            elif len(fin["periods"]) == 1:
+                bounds = next(iter(fin["periods"]))
 
-    rows_out: list[dict] = []
-    for ym in sorted(currencies_by_month, reverse=True)[:18]:
-        daily_acc = daily_by_month.get(ym)
-        for cur in sorted(currencies_by_month[ym], key=lambda c: (0 if c == "USD" else 1, c)):
-            fin = finance_by_mc.get((ym, cur))
-            settled_units = fin["units"] if fin is not None else None
-            settled = fin["proceeds"] if fin is not None else None
+            confirmed = []
+            expected_days = None
+            if currency == "USD" and bounds:
+                start, end = bounds
+                expected_days = (end - start).days + 1
+                confirmed = [row for day, row in daily_by_date.items()
+                             if (start <= day <= end and row.get("complete") is True
+                                 and row.get("proceeds_usd") is not None)]
+            est_sales = _purchase_total(confirmed, "sales_usd") if confirmed else None
+            est_proceeds = _purchase_total(confirmed, "proceeds_usd") if confirmed else None
+            est_refunds = _purchase_total(confirmed, "refunds") if confirmed else None
+            settled = fin["proceeds"] if fin else None
 
-            if cur == "USD" and daily_acc is not None:
-                est_sales = daily_acc["est_sales"] if daily_acc["has_est_sales"] else None
-                est_proceeds = daily_acc["est_proceeds"] if daily_acc["has_est_proceeds"] else None
-                est_refunds = daily_acc["est_refunds"] if daily_acc["has_est_refunds"] else None
-                complete_days = daily_acc["complete_days"]
+            if currency != "USD":
+                status = "different_currency"
+            elif not fin:
+                status = "awaiting_settlement"
+            elif bounds is None:
+                status = "missing_fiscal_period"
+            elif len(confirmed) != expected_days or est_proceeds is None:
+                status = "incomplete_estimates"
             else:
-                est_sales = None
-                est_proceeds = None
-                est_refunds = None
-                complete_days = 0
-
-            implied_fee_pct = (
-                _clean_round((1 - est_proceeds / est_sales) * 100, 1)
-                if (cur == "USD" and est_sales is not None and est_sales > 0 and est_proceeds is not None)
-                else None
-            )
-            variance = (
-                _clean_round(settled - est_proceeds, 2)
-                if (cur == "USD" and settled is not None and est_proceeds is not None)
-                else None
-            )
-
-            rows_out.append({
-                "month": ym,
-                "currency": cur,
-                "est_sales": _clean_round(est_sales, 2) if est_sales is not None else None,
-                "est_proceeds": _clean_round(est_proceeds, 2) if est_proceeds is not None else None,
-                "est_refunds": est_refunds,
-                "settled_units": settled_units,
+                status = "matched"
+            variance = _clean_round(settled - est_proceeds, 2) if status == "matched" else None
+            gap = (_clean_round((1 - est_proceeds / est_sales) * 100, 1)
+                   if est_sales is not None and est_sales > 0 and est_proceeds is not None else None)
+            out.append({
+                "month": month, "currency": currency,
+                "period_start": bounds[0].isoformat() if bounds else None,
+                "period_end": bounds[1].isoformat() if bounds else None,
+                "period_kind": "fiscal" if fin else "calendar",
+                "comparison_status": status,
+                "est_sales": est_sales, "est_proceeds": est_proceeds, "est_refunds": est_refunds,
+                "settled_units": fin["units"] if fin else None,
                 "settled_proceeds": _clean_round(settled, 2) if settled is not None else None,
-                "implied_fee_pct": implied_fee_pct,
-                "variance": variance,
-                "complete_days": complete_days,
+                "gross_to_proceeds_gap_pct": gap, "variance": variance,
+                "complete_days": len(confirmed), "expected_days": expected_days,
             })
-    return rows_out
+    return out
 
 
 def _reconcile_play_revenue(play_commerce: dict) -> list[dict]:
-    """Play 月度营收对账与隐含抽成瀑布（严格按原币种对齐，绝不跨币种换算）。"""
+    """Monthly Play estimates and settlement by reported currency."""
     daily_mc: dict[tuple[str, str], dict] = {}
     month_refunds: dict[str, dict] = {}
 
@@ -1151,7 +1142,7 @@ def _reconcile_play_revenue(play_commerce: dict) -> list[dict]:
             est_proceeds = acc["est_proceeds"] if (acc is not None and acc["has_proceeds"]) else None
             settled = earnings_mc.get((ym, cur))
 
-            implied_fee_pct = (
+            gross_to_proceeds_gap_pct = (
                 _clean_round((1 - est_proceeds / est_sales) * 100, 1)
                 if (est_sales is not None and est_sales > 0 and est_proceeds is not None)
                 else None
@@ -1169,7 +1160,7 @@ def _reconcile_play_revenue(play_commerce: dict) -> list[dict]:
                 "est_proceeds": _clean_round(est_proceeds, 2) if est_proceeds is not None else None,
                 "est_refunds": est_refunds,
                 "settled_proceeds": _clean_round(settled, 2) if settled is not None else None,
-                "implied_fee_pct": implied_fee_pct,
+                "gross_to_proceeds_gap_pct": gross_to_proceeds_gap_pct,
                 "variance": variance,
             })
     return rows_out
@@ -1499,17 +1490,10 @@ def _source_status(S: StateReader, daily: list[dict], repos: dict) -> dict:
 
 
 def _direct_install_series(main_repo: dict, today: date) -> list[dict]:
-    """GitHub 直装侧「主动更新人数」的时间序列。
-
-    只用功能版（x.y.0）——补丁版没人专门去更新，下载量天然偏低。
-
-    每个版本的可下载时长不同，会影响下载量。所以这里算出每版的
-    在线天数，只有在线 ≥7 天的版本算「成熟」、彼此可比；最新版还在累积下载，也标成未成熟。
-    不做这层校正，曲线会凭空冒出「活跃暴跌」的假信号。
-    """
+    """Observed APK downloads for feature releases with asset-level coverage."""
     timeline = main_repo.get("release_timeline") or []
     feature = [
-        {"tag": r["tag"], "date": r.get("published_at") or "", "downloads": r.get("downloads") or 0}
+        {"tag": r["tag"], "date": r["published_at"], "downloads": r.get("apk_downloads")}
         for r in timeline
         if re.fullmatch(r"v?\d+\.\d+\.0", r.get("tag") or "") and r.get("published_at")
     ]
@@ -1528,38 +1512,29 @@ def _direct_install_series(main_repo: dict, today: date) -> list[dict]:
             **r,
             "days_live": days_live,
             # 最新版仍在累积下载，同样不算成熟
-            "mature": days_live >= 7 and i + 1 < len(feature),
+            "mature": days_live >= 7 and i + 1 < len(feature) and r["downloads"] is not None,
         })
     return out
 
 
 def _android_reach(repos: dict, play: dict, main_repo_key: str, today: date) -> dict:
-    """安卓侧活跃规模推算。
-
-    和 iOS 的根本区别：**安卓直装没有自动更新**。iOS 后台会替所有在装设备静默升级，
-    所以更新次数 ≈ 在装基数（一次点名）；GitHub 直装的用户必须自己下 APK 手动装，
-    所以单版本下载量只等于「愿意主动更新的人」——是活跃用户的**下限**，绝不是点名。
-
-    取最近若干个功能版（x.y.0）的下载量中位数：功能版才值得用户专门更新，
-    补丁版下载量偏低会拉低估计。Play 侧不用推算——批量报告直接给全量活跃设备数。
-    """
+    """Show Play device coverage and GitHub APK distribution as separate observations."""
     main = repos.get(main_repo_key) or {}
     series = _direct_install_series(main, today)
-    mature = [r for r in series if r["mature"]]
-    recent = list(reversed(mature))[:5]  # series 是升序，取最近 5 个成熟版
-    floor = None
-    if recent:
-        vals = sorted(r["downloads"] for r in recent)
-        floor = vals[len(vals) // 2]  # 中位数，避开个别爆量版本
+    recent = [row for row in reversed(series) if row["mature"]][:5]
+    observations = sorted(row["downloads"] for row in recent)
+    middle = len(observations) // 2
+    median = None
+    if observations:
+        median = observations[middle] if len(observations) % 2 else (observations[middle - 1] + observations[middle]) / 2
 
     listing = (play or {}).get("en-US") or (play or {}).get("zh-CN") or {}
     return {
-        "github_active_floor": floor,
+        "github_apk_median": median,
         "github_feature_releases": [
             {"tag": r["tag"], "date": r["date"], "downloads": r["downloads"]} for r in recent
         ],
         "github_direct_series": series,
-        "github_total_downloads": main.get("release_downloads_total"),
         "play_installs_bucket": listing.get("installs_text"),
         "play_active_devices": None,  # 批量报告到位后填全量真值，不需要推算
     }

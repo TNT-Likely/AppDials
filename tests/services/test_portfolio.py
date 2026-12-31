@@ -124,7 +124,7 @@ def portfolio_apps(db):
     db.commit()
     reconcile_collectors()
     config = db.query(Target).filter_by(app_id=library.id).one().connection_id
-    github_config = db.query(CollectorConfig).filter_by(connection_id=config).one()
+    github_config = db.query(CollectorConfig).filter_by(connection_id=config, collector_key="github.repos").one()
     db.add_all([Run(collector_key="github.repos", connection_id=config,
                     trace_id=uuid.uuid4().hex, trigger="manual", status="failed",
                     started_at=NOW - timedelta(minutes=index * 30), error="HTTP 403")

@@ -98,7 +98,7 @@ export interface PendingReview {
 export interface DirectInstallPoint {
   tag: string;
   date: string;
-  downloads: number;
+  downloads: number | null;
   /** 这一版在线多久（到下一版发布），下载量必须按此校正才可比 */
   days_live: number;
   /** 在线 ≥7 天且已被下一版取代 —— 只有这些点彼此可比 */
@@ -107,9 +107,8 @@ export interface DirectInstallPoint {
 
 export interface AndroidReach {
   github_direct_series: DirectInstallPoint[];
-  github_active_floor: number | null;
+  github_apk_median: number | null;
   github_feature_releases: { tag: string; date: string; downloads: number }[];
-  github_total_downloads: number | null;
   play_installs_bucket: string | null;
   /** 批量报告到位后是全量真值，不需要推算 */
   play_active_devices: number | null;
@@ -295,7 +294,8 @@ export interface AppleSubscriptions {
 
 export interface AppleFinance {
   permission_denied: boolean;
-  months: { month: string; currency: string; units: number; proceeds: number }[];
+  months: { month: string; currency: string; units: number; proceeds: number;
+    period_start?: string | null; period_end?: string | null }[];
   updated_at: string | null;
 }
 
@@ -337,6 +337,12 @@ export interface PlayVitalsDay {
   lmk_rate_pct?: number | null;
   distinct_users: number | null;
   user_perceived_crash_rate_pct?: number | null;
+  user_perceived_anr_rate_pct?: number | null;
+  slow_start_cold_pct?: number | null;
+  slow_start_warm_pct?: number | null;
+  slow_start_hot_pct?: number | null;
+  slow_rendering_20fps_pct?: number | null;
+  slow_rendering_30fps_pct?: number | null;
 }
 
 export interface PlayVitalsAnomaly {
@@ -412,9 +418,15 @@ export interface RevenueReconciliationRow {
   est_refunds?: number | null;
   settled_units?: number | null;
   settled_proceeds: number | null;
-  implied_fee_pct: number | null;
+  gross_to_proceeds_gap_pct: number | null;
   variance: number | null;
   complete_days?: number;
+  expected_days?: number | null;
+  period_start?: string | null;
+  period_end?: string | null;
+  period_kind?: "fiscal" | "calendar";
+  comparison_status?: "matched" | "different_currency" | "awaiting_settlement" |
+    "missing_fiscal_period" | "incomplete_estimates";
 }
 
 export interface DiscoveryCampaign {

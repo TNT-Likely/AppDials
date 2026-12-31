@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Annotated
+import re
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, PlainSerializer
+from pydantic import BaseModel, Field, PlainSerializer, field_validator
 
 
 def _utc_iso(v: datetime) -> str:
@@ -98,9 +99,31 @@ class TargetIn(BaseModel):
     config: dict = {}
 
 
+class GitHubPackageBinding(BaseModel):
+    name: str = Field(min_length=1, max_length=250)
+    type: Literal["container", "npm", "maven", "rubygems", "docker", "nuget"] = "container"
+    owner_type: Literal["org", "user", "self"] = "org"
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def valid_name(cls, value: str) -> str:
+        if not isinstance(value, str):
+            raise ValueError("Enter a GitHub package name.")
+        name = value.strip()
+        if not re.fullmatch(r"[-A-Za-z0-9@._+/]+", name) or any(
+            part in {"", ".", ".."} for part in name.split("/")
+        ):
+            raise ValueError("Enter a GitHub package name, such as notes or @owner/notes.")
+        return name
+
+
+GitHubPackageBindings = Annotated[list[GitHubPackageBinding], Field(max_length=5)]
+
+
 class TargetPatch(BaseModel):
     enabled: bool | None = None
     create_analytics_requests: bool | None = None
+    github_packages: GitHubPackageBindings | None = None
 
 
 class TargetCheckIn(BaseModel):

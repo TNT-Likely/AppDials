@@ -82,3 +82,27 @@ def test_inbox_rejects_a_rebound_or_missing_target(db, inbox):
     db.commit()
     assert inbox.put("/api/inbox", json={**review, "state": "done"}).status_code == 404
     assert not db.query(ReviewTriage).filter_by(review_id="duplicate").count()
+
+
+def test_play_reply_uses_verified_api_id_without_changing_local_review_key(db, inbox, monkeypatch):
+    from src.routers import inbox as routes
+
+    store = db.query(Series).filter_by(key="play:inbox:app.test:reviews").one()
+    payload = json.loads(store.payload)
+    payload["reviews"]["duplicate"]["api_id"] = "official-play-review"
+    store.payload = json.dumps(payload)
+    db.commit()
+    replies = []
+
+    def reply(ctx, package, review_id, body):
+        replies.append((package, review_id, body))
+        return {"reply_text": body, "last_edited": "2026-12-28T10:00:00+00:00"}
+
+    monkeypatch.setattr(routes.play_actions, "reply_review", reply)
+    data = inbox.get("/api/inbox?app=inbox-first&source=play").json()["items"][0]
+    response = inbox.post("/api/inbox/reply", json={**data, "body": "Thanks for the feedback."})
+    assert response.is_success
+    assert replies == [("app.test", "official-play-review", "Thanks for the feedback.")]
+    updated = inbox.get("/api/inbox?app=inbox-first&source=play").json()["items"][0]
+    assert updated["id"] == "duplicate"
+    assert updated["reply"] == "Thanks for the feedback."

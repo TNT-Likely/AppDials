@@ -1,5 +1,6 @@
 import { Fragment, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import AppleChannelCommerce from "../components/AppleChannelCommerce";
 import { AreaChart, BarsH } from "../components/charts";
 import { Coverage, useComparisonPeriod } from "../components/ComparisonPeriod";
 import { Icon } from "../components/Icon";
@@ -7,7 +8,7 @@ import { Card, DataTable, InfoTip, KpiRow, PageTabs } from "../components/ui";
 import { demo } from "../demo/mode";
 import { fmt, useMetrics } from "../data";
 import { displayText, locale, t } from "../i18n";
-import type { ProductDay, PurchaseAmounts } from "../types";
+import type { ProductDay, PurchaseAmounts, RevenueReconciliationRow } from "../types";
 
 type RevenueTab = "daily" | "subscriptions" | "finance";
 
@@ -32,6 +33,17 @@ const proceedsLabel = t("Developer proceeds", "开发者收益");
 const refundsLabel = t("Full refunds", "全额退款笔数");
 const adjustmentLabel = t("Refunds & adjustments", "退款与负调整");
 const partialLabel = t("Partial refunds", "部分退款金额");
+const comparisonLabels: Record<NonNullable<RevenueReconciliationRow["comparison_status"]>, string> = {
+  matched: t("Comparable", "覆盖完整"),
+  different_currency: t("Different currency", "币种不同"),
+  awaiting_settlement: t("Awaiting settlement", "待结算"),
+  missing_fiscal_period: t("Fiscal dates unavailable", "缺少财务账期"),
+  incomplete_estimates: t("Incomplete daily coverage", "日报覆盖不完整"),
+};
+
+function financePeriod(row: { period_start?: string | null; period_end?: string | null }) {
+  return row.period_start && row.period_end ? row.period_start + " – " + row.period_end : "—";
+}
 
 function total(rows: PurchaseAmounts[], field: keyof PurchaseAmounts) {
   if (!rows.length || rows.some(row => row[field] == null)) return null;
@@ -229,8 +241,8 @@ export default function Revenue() {
           "来自 App Store Connect 销售与趋势的每日订阅存量、生命周期事件、按月付费续费留存矩阵与优惠码兑换。",
         )
       : t(
-          "Official monthly financial settlements by currency and USD estimate-vs-settlement reconciliation from App Store Connect.",
-          "来自 App Store Connect 官方月度财务结算报表与月度对账分析，严格按原币种展示，不跨币种相加。",
+          "App Store Connect financial settlements by currency. USD comparisons use Apple's fiscal reporting dates.",
+          "来自 App Store Connect 的分币种结算报表。美元对账使用 Apple 的财务账期。",
         );
 
   return (
@@ -326,6 +338,8 @@ export default function Revenue() {
           </>
         )
       )}
+
+      {activeTab === "daily" && exportApp && <AppleChannelCommerce app={exportApp} mode="purchases" />}
 
       {activeTab === "subscriptions" && (
         subs?.permission_denied && !hasSubsData ? (
@@ -521,12 +535,12 @@ export default function Revenue() {
                   <span
                     className="badge ok"
                     title={t(
-                      "Subscriber IDs are SHA-256 hashed in memory during aggregation and never persisted to disk or database.",
-                      "Subscriber ID 仅在内存聚合期经 SHA-256 哈希，原始 ID 与哈希值均绝不落盘或入库。",
+                      "The dashboard groups subscriber reports in memory. This instance archives the original reports.",
+                      "看板在内存中汇总订阅者数据，来源报表归档在当前实例。",
                     )}
                   >
                     <span className="dot" />
-                    {t("Subscriber IDs hashed in-memory; never stored", "Subscriber ID 仅内存哈希，绝不落盘")}
+                    {t("Local subscriber report archive", "本地订阅者报表归档")}
                   </span>
                 }
               >
@@ -664,6 +678,8 @@ export default function Revenue() {
         )
       )}
 
+      {activeTab === "subscriptions" && exportApp && <AppleChannelCommerce app={exportApp} mode="subscriptions" />}
+
       {activeTab === "finance" && (
         finance?.permission_denied && reconciliation.length === 0 ? (
           <div className="alert info">
@@ -693,8 +709,8 @@ export default function Revenue() {
                 <span className="txt">
                   <b>{t("Finance reports require the Finance role", "官方财务结算需要财务角色权限")}</b>{" "}
                   {t(
-                    "· Monthly Apple Financial Reports require an App Store Connect API key with the Finance role and a valid Vendor Number. USD daily purchase estimates remain visible in the reconciliation table below.",
-                    "· 拉取 Apple 月度财务结算报表需要「财务（Finance）」角色与有效的 Vendor Number；下方对账表仍展示基于购买报表的美元预估与隐含抽成。",
+                    "· Monthly Apple Financial Reports require the Finance role and a valid Vendor Number. The table includes available USD purchase estimates.",
+                    "· 拉取 Apple 月度财务结算报表需要「财务（Finance）」角色与有效的 Vendor Number。下表保留已有美元购买预估。",
                   )}
                 </span>
               </div>
@@ -713,9 +729,11 @@ export default function Revenue() {
                 >
                   <DataTable
                     open
-                    columns={[t("Month", "月份"), t("Currency", "币种"), t("Units", "销量"), t("Proceeds", "结算收益")]}
+                    columns={[t("Fiscal month", "财月"), t("Fiscal period", "财务账期"),
+                      t("Currency", "币种"), t("Units", "销量"), t("Proceeds", "结算收益")]}
                     rows={financeMonths.map(row => [
                       row.month,
+                      financePeriod(row),
                       row.currency || "—",
                       fmt(row.units),
                       moneyWithCurrency(row.proceeds, row.currency),
@@ -748,11 +766,11 @@ export default function Revenue() {
 
             {reconciliation.length > 0 && (
               <Card
-                title={t("Monthly reconciliation & implied fee", "月度预估 vs 结算对账与抽成")}
+                title={t("Monthly reconciliation", "月度预估与结算对账")}
                 source="ios"
                 info={t(
-                  "USD daily estimates from App Store Purchases are matched strictly against USD official financial settlements. Non-USD currencies display official settlement totals independently without fake FX conversion.",
-                  "美元（USD）每日预估数据严格仅与官方 USD 财务结算核对；非美元币种独立展示官方结算总额，绝不做虚假汇率换算。",
+                  "The difference compares fully confirmed USD estimates in the fiscal period with the official settlement. Timing and adjustments can affect the result.",
+                  "差额对照同一财务账期内已全部确认的美元预估与官方结算。结算时点和调整可能影响差额。",
                 )}
               >
                 <div className="scroll-x">
@@ -760,38 +778,20 @@ export default function Revenue() {
                     <thead>
                       <tr>
                         <th>{t("Month", "月份")}</th>
+                        <th>{t("Reporting period", "统计期间")}</th>
                         <th>{t("Currency", "币种")}</th>
                         <th>{t("Est. sales", "预估销售额")}</th>
                         <th>{t("Est. proceeds", "预估收益")}</th>
                         <th>{t("Refunds", "退款笔数")}</th>
-                        <th>{t("Implied fee %", "隐含抽成")}</th>
+                        <th>{t("Sales to proceeds gap", "销售额与收益差额比例")}</th>
                         <th>{t("Official settled", "官方结算")}</th>
                         <th>{t("Variance", "对账差额")}</th>
+                        <th>{t("Comparison coverage", "对账覆盖")}</th>
                       </tr>
                     </thead>
                     <tbody>
                       {reconciliation.map(row => {
-                        const fee = row.implied_fee_pct;
-                        const feeTier = fee == null || fee < 0
-                          ? null
-                          : fee <= 20
-                            ? {
-                                label: t("~15% Small Business", "~15% 中小优惠"),
-                                color: "var(--good-text)",
-                                bg: "color-mix(in oklab, var(--good) 14%, transparent)",
-                              }
-                            : fee >= 25
-                              ? {
-                                  label: t("~30% Standard", "~30% 标准抽成"),
-                                  color: "var(--warning)",
-                                  bg: "color-mix(in oklab, var(--warning) 14%, transparent)",
-                                }
-                              : {
-                                  label: t("Blended", "混合费率"),
-                                  color: "var(--ink-2)",
-                                  bg: "var(--surface-sunk)",
-                                };
-                        const variance = row.variance;
+                        const variance = row.comparison_status === "matched" ? row.variance : null;
                         const varianceColor = variance == null
                           ? "var(--ink-3)"
                           : variance > 0
@@ -808,6 +808,10 @@ export default function Revenue() {
                           <tr key={`${row.month}-${row.currency}`}>
                             <td style={{ fontWeight: 560 }}>{row.month}</td>
                             <td>
+                              {financePeriod(row)}
+                              {row.period_kind === "calendar" && <> · {t("calendar month", "日历月")}</>}
+                            </td>
+                            <td>
                               <span className="src-chip ios">{row.currency}</span>
                             </td>
                             <td>{money(row.est_sales)}</td>
@@ -819,28 +823,7 @@ export default function Revenue() {
                               {money(row.est_proceeds)}
                             </td>
                             <td>{fmt(row.est_refunds)}</td>
-                            <td>
-                              {fee != null ? (
-                                <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: 6, flexWrap: "wrap" }}>
-                                  <span>{fee.toFixed(1)}%</span>
-                                  {feeTier && (
-                                    <span
-                                      style={{
-                                        fontSize: 10.5,
-                                        fontWeight: 600,
-                                        padding: "1px 6px",
-                                        borderRadius: 99,
-                                        color: feeTier.color,
-                                        background: feeTier.bg,
-                                        whiteSpace: "nowrap",
-                                      }}
-                                    >
-                                      {feeTier.label}
-                                    </span>
-                                  )}
-                                </span>
-                              ) : "—"}
-                            </td>
+                            <td>{row.gross_to_proceeds_gap_pct == null ? "—" : `${row.gross_to_proceeds_gap_pct.toFixed(1)}%`}</td>
                             <td
                               title={row.settled_units != null
                                 ? t(`${fmt(row.settled_units)} settled units`, `官方结算销量 ${fmt(row.settled_units)}`)
@@ -863,6 +846,12 @@ export default function Revenue() {
                                   {variance > 0 ? "+" : ""}{money(variance)}
                                 </span>
                               ) : "—"}
+                            </td>
+                            <td>
+                              {row.comparison_status ? comparisonLabels[row.comparison_status] : "—"}
+                              {row.expected_days != null && (
+                                <> · {fmt(row.complete_days)} / {fmt(row.expected_days)} {t("confirmed days", "天已确认")}</>
+                              )}
                             </td>
                           </tr>
                         );

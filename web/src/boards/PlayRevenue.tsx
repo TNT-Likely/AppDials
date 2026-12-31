@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { AreaChart, BarsH, regionLabel } from "../components/charts";
+import { CatalogLink } from "../components/DataCatalog";
 import { Card, DataTable, InfoTip, KpiRow, PageTabs } from "../components/ui";
 import { fmt, useMetrics } from "../data";
 import { displayText, isEnglish, locale, t } from "../i18n";
@@ -174,6 +175,12 @@ export default function PlayRevenue() {
               {t("Updated", "更新于")} {c.updated_at.slice(0, 10)}
             </span>
           )}
+          <CatalogLink app={d.app.key} provider="play" collector="play.publisher">
+            {t("Products and order data", "商品、订单与作废记录")}
+          </CatalogLink>
+          <CatalogLink app={d.app.key} provider="play" dataset="play.gcs_reports:play_financial_transactions">
+            {t("Settlement details", "结算交易明细")}
+          </CatalogLink>
         </div>
         {hasAnyData && (
           <PageTabs<PlayRevenueTab>
@@ -387,7 +394,7 @@ export default function PlayRevenue() {
                     const latestBuyers = buyersDaily.at(-1)!;
                     return (
                       <Card
-                        title={t("7-day buyers funnel (first-time vs. repeat)", "7 日买家趋势（首购 vs 复购）")}
+                        title={t("Historical 7-day buyers (first-time and repeat)", "历史 7 日买家（首购与复购）")}
                         source="play"
                         hint={t(
                           `Latest ${latestBuyers.date}: ${fmt(latestBuyers.buyers)} buyers (${fmt(latestBuyers.first_time)} first-time · ${fmt(latestBuyers.repeat)} repeat).`,
@@ -568,11 +575,11 @@ export default function PlayRevenue() {
             <>
               {reconciliation.length > 0 && (
                 <Card
-                  title={t("Monthly reconciliation & implied fee", "月度预估 vs 结算对账")}
+                  title={t("Monthly reconciliation", "月度预估 vs 结算对账")}
                   source="play"
                   info={t(
-                    "Compares monthly estimated sales and merchant proceeds from sales/ reports against official settled earnings/ payouts strictly per (month, currency). Zero currency conversion is performed.",
-                    "严格按「月份 + 币种」逐行对比 sales/ 估算销售额、估算收益与 earnings/ 官方结算金额，并计算隐含抽成比例与差额，绝不做跨币种汇率换算。",
+                    "Compares monthly estimated sales and merchant proceeds with official settled earnings by currency. See the official transaction ledger for fees.",
+                    "按月份与原币种对比预估销售额、收益及官方结算。平台费用见官方结算交易明细。",
                   )}
                 >
                   <div className="scroll-x">
@@ -584,7 +591,7 @@ export default function PlayRevenue() {
                           <th>{t("Est. Sales", "估算销售额")}</th>
                           <th>{t("Est. Proceeds", "估算收益")}</th>
                           <th>{t("Refunds", "退款笔数")}</th>
-                          <th>{t("Implied Fee %", "隐含抽成")}</th>
+                          <th>{t("Sales to proceeds gap", "销售额与收益差额比例")}</th>
                           <th>{t("Official Settled", "官方结算")}</th>
                           <th>{t("Variance", "差额")}</th>
                         </tr>
@@ -606,7 +613,7 @@ export default function PlayRevenue() {
                               <td>{row.est_sales != null ? formatAmount(row.est_sales, row.currency) : "—"}</td>
                               <td>{row.est_proceeds != null ? formatAmount(row.est_proceeds, row.currency) : "—"}</td>
                               <td>{row.est_refunds != null ? fmt(row.est_refunds) : "—"}</td>
-                              <td>{row.implied_fee_pct != null ? `${row.implied_fee_pct.toFixed(1)}%` : "—"}</td>
+                              <td>{row.gross_to_proceeds_gap_pct != null ? `${row.gross_to_proceeds_gap_pct.toFixed(1)}%` : "—"}</td>
                               <td>
                                 {row.settled_proceeds != null
                                   ? formatAmount(row.settled_proceeds, row.currency)

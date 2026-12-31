@@ -7,6 +7,7 @@ import re
 from threading import RLock
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.orm import Session
 
 from ..database import get_db
@@ -14,11 +15,13 @@ from ..deps import get_current_admin
 from ..models import App, CollectorConfig, Connection, Target
 from ..services.bindings import normalize_target, require_free_slot
 from ..services.dashboard.rebuild import refresh_bindings
-from ..schemas import AppIn, AppOut, AppPatch, GuidedSetupIn, GuidedSetupOut, TargetIn, TargetOut, TargetPatch
+from ..schemas import (AppIn, AppOut, AppPatch, GitHubPackageBinding, GitHubPackageBindings,
+                       GuidedSetupIn, GuidedSetupOut, TargetIn, TargetOut, TargetPatch)
 
 router = APIRouter(prefix="/api/apps", tags=["apps"],
                    dependencies=[Depends(get_current_admin)])
 binding_lock = RLock()
+_PACKAGES = TypeAdapter(GitHubPackageBindings)
 
 
 def _target_out(t: Target) -> TargetOut:
@@ -100,6 +103,11 @@ def _add_target(db: Session, app: App, conn: Connection, external_id: str, confi
     if _find_target(db, conn, external_id):
         raise HTTPException(409, "This identifier is already linked. Choose its app or unlink it first.")
     require_free_slot(db, conn, app.id)
+    if "packages" in config:
+        try:
+            config = _package_config(conn.provider, config, _PACKAGES.validate_python(config["packages"]))
+        except ValidationError:
+            raise HTTPException(422, "GitHub Packages requires up to five valid package bindings.") from None
     target = Target(app_id=app.id, connection_id=conn.id, external_id=external_id,
                     config=json.dumps(config) if config else None)
     db.add(target)
@@ -107,6 +115,18 @@ def _add_target(db: Session, app: App, conn: Connection, external_id: str, confi
     _reload_collectors()
     db.refresh(app)
     return target
+
+
+def _package_config(provider: str, config: dict, packages: list[GitHubPackageBinding]) -> dict:
+    if provider != "github":
+        raise HTTPException(400, "GitHub package settings apply to a GitHub repository.")
+    config = dict(config)
+    unique = {(item.type, item.owner_type, item.name): item.model_dump() for item in packages}
+    if unique:
+        config["packages"] = list(unique.values())
+    else:
+        config.pop("packages", None)
+    return config
 
 
 def _reload_collectors() -> None:
@@ -187,6 +207,9 @@ def update_target(target_id: int, body: TargetPatch, db: Session = Depends(get_d
                 options = json.loads(collector.options or "{}")
                 options["create_analytics_requests"] = body.create_analytics_requests
                 collector.options = json.dumps(options)
+        if body.github_packages is not None:
+            current = json.loads(target.config or "{}")
+            target.config = json.dumps(_package_config(target.connection.provider, current, body.github_packages))
         app = target.app
         refresh_bindings(db, {app.id})
         _reload_collectors()

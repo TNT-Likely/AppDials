@@ -1,3 +1,4 @@
+import { CatalogLink } from "../components/DataCatalog";
 import { useEffect, useState } from "react";
 import { ApiError, get } from "../api";
 import { t } from "../i18n";
@@ -185,6 +186,12 @@ export default function Engagement() {
           { to: `/cohort${q}`, label: t("Cohorts", "留存 Cohort") },
         ]}
       />
+
+      <div className="catalog-actions" style={{ marginBottom: "var(--gap)" }}>
+        <CatalogLink app={d.app.key} provider="apple" dataset="apple.extended:apple_performance_overviews">
+          {t("App performance overview", "App Store 性能概况")}
+        </CatalogLink>
+      </div>
 
       <KpiRow
         dense

@@ -1,0 +1,31 @@
+.catalog-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.catalog-actions input[type="search"] {
+  width: min(100%, 14rem);
+  min-width: 8rem;
+}
+
+.catalog-data-link {
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
+.catalog-import {
+  margin-block: 12px;
+  padding: 12px;
+  background: var(--surface-sunk);
+  border-radius: 8px;
+}

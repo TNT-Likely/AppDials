@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 from datetime import date, timedelta
 from urllib.parse import quote
@@ -346,6 +347,7 @@ def _fetch_subscription_report(
         "在「销售和趋势报告」页面上，形如「your name - 12345678」；"
         "不是右上角那串（那是 Team ID，填了会报 PARAMETER_ERROR）",
     )
+    version = "1_0" if report_type in {"SUBSCRIPTION_OFFER_CODE_REDEMPTION", "WIN_BACK_ELIGIBILITY"} else "1_3"
     url = (
         f"{API}/salesReports"
         f"?filter[frequency]=DAILY"
@@ -353,7 +355,7 @@ def _fetch_subscription_report(
         f"&filter[reportSubType]={sub_type}"
         f"&filter[reportType]={report_type}"
         f"&filter[vendorNumber]={vendor}"
-        f"&filter[version]=1_3"
+        f"&filter[version]={version}"
     )
     headers = {**asc_headers(ctx), "Accept": "application/a-gzip"}
     try:
@@ -639,6 +641,29 @@ def _fetch_finance(ctx: CollectContext, report_date: str) -> str | None:
     return None
 
 
+def _restore_fiscal_bounds(ctx: CollectContext, month: str, existing: dict) -> None:
+    """Fill old fiscal dates only when the archived and saved amounts agree."""
+    needs_bounds = [(app, item) for app, items in existing.items() if isinstance(items, list)
+                    for item in items
+                    if isinstance(item, dict) and not (item.get("period_start") and item.get("period_end"))]
+    path = f"finance/{month}.tsv"
+    if not needs_bounds or not ctx.raw.exists(path):
+        return
+    try:
+        restored = parse_finance_tsv(ctx.raw.read(path).decode("utf-8-sig"))
+    except (OSError, ValueError, ArithmeticError, csv.Error):
+        log(f"财务报告：保留 {month} 已入库结算，无法从本地报告恢复财务账期")
+        return
+    by_currency = {(app, item["currency"]): item for app, items in restored.items() for item in items}
+    for app, item in needs_bounds:
+        report_item = by_currency.get((app, item.get("currency")), {})
+        if (report_item.get("period_start") and report_item.get("period_end")
+                and item.get("units") == report_item["units"]
+                and item.get("proceeds") == report_item["proceeds"]):
+            item["period_start"] = report_item["period_start"]
+            item["period_end"] = report_item["period_end"]
+
+
 def collect_finance(ctx: CollectContext) -> RunResult:
     """拉取过去 12 个完整月的财务结算报告（FINANCIAL），connection 级。
 
@@ -657,6 +682,8 @@ def collect_finance(ctx: CollectContext) -> RunResult:
                 is_empty = isinstance(existing, dict) and existing.get("_empty")
                 # 最近 2 个月若之前尚无结算单（_empty），后续运行再试一次
                 if not (is_empty and idx >= len(target_months) - 2):
+                    if isinstance(existing, dict) and not is_empty:
+                        _restore_fiscal_bounds(ctx, month_key, existing)
                     skipped += 1
                     continue
             tsv = _fetch_finance(ctx, month_key)
@@ -749,6 +776,9 @@ REPORT_ALLOWLIST = (
 def _wanted(report_name: str) -> bool:
     if not REPORT_ALLOWLIST:
         return True
+    if report_name in {"App Crashes Expanded", "App Store Purchases Detailed"}:
+        # These use the expanded catalogue's report schema and separate grain.
+        return False
     return any(report_name.startswith(prefix) for prefix in REPORT_ALLOWLIST)
 
 

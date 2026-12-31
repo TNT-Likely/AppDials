@@ -2,7 +2,7 @@
 
 [English](roadmap.md) · 简体中文 · [项目介绍](../README.zh-CN.md)
 
-**更新于 2026 年 12 月 30 日 · AppDials 0.12.0**
+**更新于 2026 年 12 月 31 日 · AppDials 0.13.0**
 
 ## 产品方向
 
@@ -28,13 +28,13 @@ AppDials 帮助同时维护几款应用的独立开发者，在自己的服务�
 | 0.10.1 | 修复成绩单页无限更新问题，并同步刷新 0.10 大屏截图、动图与官网介绍 |
 | 0.11.0 | 全量实测数据口径（淘汰静态人工基线）、商店评论直回与脱敏 Issue、单应用告警策略、Google Play 收入/Vitals、Apple 订阅/财务/性能诊断、GitHub 流量永久归档及 iOS 分阶段放量控制 |
 | 0.12.0 | 跨应用经营驾驶舱与新徽章、Apple 匿名订阅留存矩阵与月度抽成对账、ASO 关键词/榜单追踪与商店实验（CPP/PPO/App 内活动）、Play 灰度放量控制与 Vitals 降权红线、GitHub 跨平台安装包拆解及全局营销事件 +3d/+7d 归因 |
-| 0.13.x · 候选 | 第三优先级外部零 SDK 数据源：Apple Search Ads 投放 ROAS、Web/桌面直售支付（Stripe / Paddle / Lemon Squeezy / RevenueCat）、官网无 Cookie 漏斗（Umami / Plausible / Cloudflare）及开源包管理器分发（Homebrew / Flathub / Docker Hub / PyPI / npm） |
+| 0.13.0 | 数据目录与刷新，补齐 App Store、Google Play 和 GitHub 的官方数据、发布进度与事件。[三渠道数据接入规划](data-integration-plan.zh-CN.md) |
 | 1.0 · 候选 | 验证两种架构的长期运行、升级和恢复能力 |
 
 ## 0.12.0 · 跨应用经营驾驶舱、订阅留存、ASO 与双端灰度放量
 
 - **已有数据横向贯通。** 将近 30 天双端 USD 收益、在订付费订阅数、试用池、实测 WAU/MAU 与 GitHub 近 14 天流量全面接入「全部应用」驾驶舱、周报/月报、每日简报、公开主页与动态 SVG 徽章（`play_proceeds` / `active_subs` / `github_views`）以及增长成绩单 PNG。
-- **深度订阅留存矩阵与月度抽成对账。** 新增 Apple `SUBSCRIBER` 匿名订户续费 Cohort 留存矩阵（内存中 SHA-256 脱敏聚合，绝不落盘原始订户 ID，计算 M0–M12 续费率与试用转正率）与优惠码兑换统计；Apple 与 Google Play 收入页均新增严格按原币种的「月度预估 vs 官方结算对账表」，自动计算隐含平台抽成比例（识别 ~15% 小微计划 vs ~30% 标准费率）与结算差额。
+- **深度订阅留存矩阵与月度抽成对账。** 新增 Apple `SUBSCRIBER` 匿名订户续费 Cohort 留存矩阵（使用脱敏订户标识聚合，计算 M0–M12 续费率与试用转正率）与优惠码兑换统计；Apple 与 Google Play 收入页均新增严格按原币种的「月度预估 vs 官方结算对账表」，分别展示销售额与收益差额比例，以及结算差额。
 - **ASO 排名追踪、商店实验与按需诊断堆栈。** 新增免鉴权 ASO 关键词与免费/付费榜每日排名追踪（`apple.aso` + 关键词配置抽屉）、App Store 自定义产品页（CPP）、A/B 实验（PPO）、App 内活动（自动同步至版本复盘时间轴）、预订期走势，以及在活跃留存/版本复盘中一键抽屉展开 Xcode 诊断调用栈。
 - **Play 灰度放量控制、Vitals 降权红线与跨平台安装包拆解。** 新增 Google Play `play.tracks` 采集与网页端直接**暂停灰度 / 恢复 / 调整灰度比例 / 100% 全量**控制；解析已下载的 Play 分国家商店转化率（定位低转化语种）、7 日首购/复购买家趋势与分国家订阅；补全 Android Vitals 后台耗电/杀后台指标、Google 官方 **Bad Behavior 降权红线预警**及官方 `anomalies` 异动；GitHub Release 下载自动按 macOS / Windows / Linux / Android APK / iOS 拆解，并新增社区响应脉搏指标。
 - **全局营销与发布事件归因。** 升级时间轴事件支持全平台（`source: "all"`）与 `launch` / `featured` 类型，在总览页直接记录发帖/推广/限免等事件，并按覆盖完整度诚实计算前后 **+3 天 / +7 天**对 iOS 下载、Play 安装、收益与 GitHub 访问的增量归因。
@@ -73,11 +73,7 @@ AppDials 帮助同时维护几款应用的独立开发者，在自己的服务�
 
 ## 后续候选
 
-**0.13.x · 外部零 SDK 数据源扩展（第三优先级，已沉淀待排期）。** 全部保持可选、只读、且遵循 `packages/appdials_providers` 零第三方依赖原则：
-- **买量投放 ROAS（`apple_search_ads`）：** 接入 Apple Search Ads Campaign API v5（每日花费、CPT、CPA、分国家/关键词转化），与商店净收益同屏核算真实 ROAS 与扣除广告费后的净利。
-- **Web / 桌面直售商业化合一（`stripe` / `paddle` / `lemonsqueezy` / `revenuecat`）：** 将 App Store、Google Play 与官网/桌面直售收款汇入同一张全渠道 MRR 与现金流总览，继续按原币种诚实列示。
-- **官网无 Cookie 流量前哨（`umami` / `plausible` / `cloudflare`）：** 贯通「官网独立访客 → 点击商店下载按钮 → 商店页浏览 → 实际安装」全链路转化漏斗。
-- **开源与桌面包管理器镜像（`packages`，免鉴权公开接口）：** 归档 Homebrew Cask/Formula、Flathub、Snapcraft、F-Droid、Docker Hub、PyPI、npm 与 crates.io 的安装与下载趋势。
+**0.13.0 · 三渠道数据接入。** 先用真实报告核实现有指标，再补齐 App Store、Google Play 和 GitHub 的官方数据与事件。接入按应用授权，支持官方 API 和报表导入。各期交付和验收条件见 [三渠道数据接入规划](data-integration-plan.zh-CN.md)。
 
 **1.0 · 恢复和长期运行。** 将两种架构的浏览器交互和升级演练纳入自动检查。用数据库备份、原始报表和单独保存的主密钥恢复空实例，重建并核对关键指标。用 0.4.0 数据卷副本演练回退，连续试用 30 天，覆盖断网、服务重启、迟报、部分更新和备份失败。
 

@@ -43,7 +43,7 @@ Save this as `compose.yml` and run `docker compose up -d` in the same folder. Th
 ```yaml
 services:
   appdials:
-    image: ghcr.io/tnt-likely/appdials:0.12.0
+    image: ghcr.io/tnt-likely/appdials:0.13.0
     ports:
       - "${APPDIALS_BIND:-127.0.0.1}:${APPDIALS_PORT:-8080}:8080"
     environment:
@@ -61,12 +61,12 @@ docker compose up -d
 docker compose logs appdials
 ```
 
-The same image is on Docker Hub as `sunxiao0721/appdials:0.12.0`. Use it in the `image` line when Docker Hub is easier to reach from your server. Each [release](https://github.com/TNT-Likely/AppDials/releases/latest) also attaches a `compose.yml` with that version pinned.
+The same image is on Docker Hub as `sunxiao0721/appdials:0.13.0`. Use it in the `image` line when Docker Hub is easier to reach from your server. Each [release](https://github.com/TNT-Likely/AppDials/releases/latest) also attaches a `compose.yml` with that version pinned.
 
 Without Compose:
 
 ```sh
-docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.12.0
+docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.13.0
 ```
 
 ### Deploy with one click
@@ -136,6 +136,8 @@ Open **Inbox** from the navigation or a low-rating alert to search App Store and
 A **daily brief** sends the digest once a day to Telegram, Bark, Feishu, DingTalk, WeCom or a webhook, with a link to the page. Lines that are still there on later days say how long they have lasted. Set the time, the channel and whether quiet days stay silent under **Settings → Subscriptions**.
 
 ## Fill gaps and export data
+
+Open **Data health → Data catalog** for report dates, collector status and drill-downs across the App Store, Google Play and GitHub. Refresh a single source, import aggregate reports or export archived rows. See the [platform data setup guide (Chinese)](docs/platform-data.zh-CN.md) for webhooks, RTDN and transaction lookup.
 
 Open **Data health → Repair history** to check an Apple sales account by month. Select up to 31 missing days. AppDials uses saved originals first and requests eligible missing reports from Apple. Sales reports cover the account, so a repair can refresh other apps on the same connection. **Settings → Run history** shows the outcome.
 

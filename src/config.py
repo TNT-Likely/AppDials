@@ -42,6 +42,8 @@ class Settings(BaseSettings):
 
     report_lang: str = Field(default="en", validation_alias=env_names("REPORT_LANG"))
 
+    apple_root_cert_dir: Path | None = Field(default=None, validation_alias=env_names("APPLE_ROOT_CERT_DIR"))
+
     app_env: str = Field(default="production", validation_alias=env_names("ENV"))
 
     model_config = SettingsConfigDict(

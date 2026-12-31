@@ -113,7 +113,7 @@ def pending_sales_days(days: dict, *, end: date, backfill_days: int,
     return pending
 
 
-def newest_rows_per_date(files) -> "list[dict]":
+def newest_rows_per_date(files, *, date_fields: tuple[str, ...] = ("Date", "Install Day")) -> "list[dict]":
     """多份报告实例覆盖同一数据日时，同一天只取最新实例的行。
 
     ONGOING 报告使用滚动窗口，同一天可能出现在多个实例中。
@@ -125,13 +125,12 @@ def newest_rows_per_date(files) -> "list[dict]":
     日期列名各报告不统一：多数叫 Date，Platform App Installs 叫 Install Day。
     只检查 Date 会丢掉以 Install Day 为日期列的报告。
     """
-    DATE_COLS = ("Date", "Install Day")
     picked: dict[str, list] = {}
     for _name, rows in files:
         by_date: dict[str, list] = {}
         for r in rows:
-            d = next((r[c] for c in DATE_COLS if r.get(c)), None)
-            if d and d not in DATE_COLS:   # 排除拼接流里的重复表头
+            d = next((r[c] for c in date_fields if r.get(c)), None)
+            if d and d not in date_fields:   # 排除拼接流里的重复表头
                 by_date.setdefault(d, []).append(r)
         picked.update(by_date)
     return [r for d in sorted(picked) for r in picked[d]]
@@ -707,6 +706,14 @@ def parse_subscription_event_tsv(tsv: str) -> dict[str, dict]:
 
 def parse_finance_tsv(tsv: str) -> dict[str, list[dict]]:
     """FINANCIAL TSV → 按 (App Key, Currency) 聚合月度销量与分成（proceeds）。"""
+    def period(row: dict) -> tuple[str, str] | None:
+        try:
+            start = datetime.strptime((row.get("Start Date") or "").strip(), "%m/%d/%Y").date()
+            end = datetime.strptime((row.get("End Date") or "").strip(), "%m/%d/%Y").date()
+        except ValueError:
+            return None
+        return (start.isoformat(), end.isoformat()) if start <= end else None
+
     by_app: dict[str, dict[str, dict]] = {}
     for row in csv.DictReader(io.StringIO(tsv.lstrip("\ufeff")), delimiter="\t"):
         start_date = (row.get("Start Date") or "").strip()
@@ -739,21 +746,24 @@ def parse_finance_tsv(tsv: str) -> dict[str, list[dict]]:
 
         currency = (row.get("Partner Share Currency") or "").strip().upper() or "UNKNOWN"
         cur_entry = by_app.setdefault(app_key, {}).setdefault(
-            currency, {"units": 0, "proceeds": Decimal("0")}
+            currency, {"units": 0, "proceeds": Decimal("0"), "periods": set()}
         )
         cur_entry["units"] += units
         cur_entry["proceeds"] += proceeds
+        cur_entry["periods"].add(period(row))
 
     out: dict[str, list[dict]] = {}
     for app_key, cur_map in by_app.items():
-        items = [
-            {
+        items = []
+        for cur, vals in cur_map.items():
+            item = {
                 "currency": cur,
                 "units": vals["units"],
                 "proceeds": float(vals["proceeds"].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
             }
-            for cur, vals in cur_map.items()
-        ]
+            if len(vals["periods"]) == 1 and (bounds := next(iter(vals["periods"]))) is not None:
+                item["period_start"], item["period_end"] = bounds
+            items.append(item)
         items.sort(key=lambda item: (-item["proceeds"], item["currency"]))
         out[app_key] = items
     return out

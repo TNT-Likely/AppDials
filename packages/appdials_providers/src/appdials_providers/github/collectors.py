@@ -5,8 +5,7 @@
 多个 Run 并发写同一份状态会互相覆盖。connection 级一次跑完该连接下的全部仓库
 （清单由宿主经 options["targets"] 注入），保持单一写者。
 
-star / issue / release 下载量是「站外热度」的代理指标——安卓直装没有自动更新，
-单版本 APK 下载量 ≈ 主动更新的活跃用户，是推算直装侧活跃规模的唯一依据。
+星标、Issue、流量和 Release 资产下载保留 GitHub 各自的统计口径。
 """
 
 from __future__ import annotations
@@ -162,8 +161,10 @@ def classify_asset_platform(filename: str) -> str | None:
         return None
 
     # 强特征扩展名优先，避免文件名里顺带出现其它 OS 词导致误判
-    if name.endswith((".apk", ".aab")):
+    if name.endswith(".apk"):
         return "Android APK"
+    if name.endswith(".aab"):
+        return "Android Bundle"
     if name.endswith(".ipa"):
         return "iOS"
     if name.endswith((".dmg", ".pkg")):
@@ -207,6 +208,20 @@ def _parse_iso_dt(raw: object) -> datetime | None:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def asset_download_count(asset: dict) -> int | None:
+    count = asset.get("download_count")
+    return count if type(count) is int and count >= 0 else None
+
+
+def apk_downloads(assets: list) -> int | None:
+    """Count only APK downloads; malformed APK counters are unknown."""
+    counts = [asset_download_count(asset) for asset in assets if isinstance(asset, dict)
+              and str(asset.get("name") or "").lower().endswith(".apk")]
+    if not counts or any(count is None for count in counts):
+        return None
+    return sum(count for count in counts if count is not None)
 
 
 def summarize_community_pulse(
@@ -324,7 +339,7 @@ def merge_traffic_history(
 
     - 超过 14 天、已滑出 GitHub 窗口的历史日期原样保留；
     - 重叠的近 14 天以 GitHub 返回的最新计数更新；
-    - referrers_history 按日保留最近 90 天快照以控制状态体积。
+    - 路径和引荐按日保留最近 90 天滚动窗口快照。
     """
     prev = existing if isinstance(existing, dict) else {}
     daily: dict[str, dict] = {}
@@ -382,6 +397,14 @@ def merge_traffic_history(
     kept_days = sorted(ref_history)[-90:]
     ref_history = {day: ref_history[day] for day in kept_days}
 
+    path_history = {
+        str(day): _clean_paths(snap) for day, snap in (prev.get("paths_history") or {}).items()
+        if isinstance(snap, list)
+    }
+    if paths is not None and today:
+        path_history[today] = [dict(row) for row in latest_paths]
+    path_history = {day: path_history[day] for day in sorted(path_history)[-90:]}
+
     merged: dict = {
         "status": "ok",
         "updated_at": updated_at,
@@ -389,6 +412,8 @@ def merge_traffic_history(
         "referrers": latest_referrers,
         "paths": latest_paths,
         "referrers_history": ref_history,
+        "paths_history": path_history,
+        "coverage": {**(prev.get("coverage") or {})},
     }
     if isinstance(views_payload, dict):
         if views_payload.get("count") is not None:
@@ -443,59 +468,50 @@ def _collect_repo_traffic(
 ) -> tuple[dict, dict | None, dict | None]:
     """拉取单个仓库的 14 天 traffic 并归档到 traffic_store[repo]。
 
-    遇到 HTTP 403（PermissionDenied）不失败：记录 status="denied" 并保留已归档历史。
+    每项权限和网络错误独立记录，保留其上次成功数据。
     """
-    def _fetch(endpoint: str) -> object | None:
+    prev = existing if isinstance(existing, dict) else {}
+    coverage = dict(prev.get("coverage") or {})
+
+    def _fetch(endpoint: str, name: str) -> object | None:
+        prior = coverage.get(name) or {}
         try:
-            return gh_api(f"repos/{repo}/traffic/{endpoint}", token)
-        except PermissionDenied:
-            raise
+            raw = gh_api(f"repos/{repo}/traffic/{endpoint}", token)
+            if name in {"views", "clones"}:
+                if not isinstance(raw, dict) or not isinstance(raw.get(name), list):
+                    raise ValueError("GitHub returned invalid traffic data.")
+                dates = sorted(
+                    stamp.date().isoformat() for item in raw[name] if isinstance(item, dict)
+                    if (stamp := _parse_iso_dt(item.get("timestamp"))) is not None
+                )
+            else:
+                if not isinstance(raw, list):
+                    raise ValueError("GitHub returned an invalid traffic list.")
+                dates = []
         except (RuntimeError, ValueError) as exc:
+            denied = isinstance(exc, PermissionDenied) and "rate limit" not in str(exc).lower()
+            coverage[name] = {**prior, "state": "denied" if denied else "error", "checked_at": updated_at}
             log(f"⚠️  {repo} traffic/{endpoint} 拉取失败：{exc}")
             return None
+        coverage[name] = {
+            "state": "ok", "checked_at": updated_at, "last_success_at": updated_at,
+            "first_reported": dates[0] if dates else None, "latest_reported": dates[-1] if dates else None,
+            "reported_days": list(dict.fromkeys(dates)),
+        }
+        return raw
 
-    views_payload: dict | None = None
-    clones_payload: dict | None = None
-    referrers: list | None = None
-    paths: list | None = None
-    got_any = False
+    views_payload = _fetch("views", "views")
+    clones_payload = _fetch("clones", "clones")
+    referrers = _fetch("popular/referrers", "referrers")
+    paths = _fetch("popular/paths", "paths")
 
-    try:
-        raw_views = _fetch("views")
-        if isinstance(raw_views, dict):
-            views_payload = raw_views
-            got_any = True
-        raw_clones = _fetch("clones")
-        if isinstance(raw_clones, dict):
-            clones_payload = raw_clones
-            got_any = True
-        raw_referrers = _fetch("popular/referrers")
-        if isinstance(raw_referrers, list):
-            referrers = raw_referrers
-            got_any = True
-        raw_paths = _fetch("popular/paths")
-        if isinstance(raw_paths, list):
-            paths = raw_paths
-            got_any = True
-    except PermissionDenied:
-        log(f"  {repo} 流量接口返回 403（Token 缺少 push 或 Administration 只读权限），"
-            "已保留历史归档并跳过本轮采集")
-        return (
-            _preserve_traffic_entry(existing, status="denied", updated_at=updated_at),
-            views_payload,
-            clones_payload,
-        )
-
-    if not got_any:
-        prev_status = existing.get("status") if isinstance(existing, dict) else None
-        return (
-            _preserve_traffic_entry(existing, status=prev_status or "error", updated_at=updated_at),
-            None,
-            None,
-        )
+    if all(value is None for value in (views_payload, clones_payload, referrers, paths)):
+        status = "denied" if all(item["state"] == "denied" for item in coverage.values()) else "error"
+        preserved = _preserve_traffic_entry(prev, status=status, updated_at=updated_at)
+        return {**preserved, "coverage": coverage}, None, None
 
     merged = merge_traffic_history(
-        existing if isinstance(existing, dict) else {},
+        prev,
         views_payload,
         clones_payload,
         referrers,
@@ -503,6 +519,7 @@ def _collect_repo_traffic(
         today=today,
         updated_at=updated_at,
     )
+    merged["coverage"] = coverage
     log(f"  {repo} 流量归档：累计 {len(merged['daily'])} 天 · "
         f"14 天浏览 {merged.get('views_14d', '-')} · 克隆 {merged.get('clones_14d', '-')} · "
         f"来源 {len(merged['referrers'])} 条")
@@ -583,7 +600,7 @@ def collect_repos(ctx: CollectContext) -> RunResult:
             "license": (info.get("license") or {}).get("spdx_id"),
         }
 
-        # Release 资产下载量：反映有多少人绕过商店直接装 APK / 桌面端安装包
+        # Release 资产累计下载。单独记录 APK，数据以观察到的资产为准。
         try:
             releases = gh_api(f"repos/{repo}/releases?per_page=100", token, paginate=True)
             if not isinstance(releases, list):
@@ -595,7 +612,7 @@ def collect_repos(ctx: CollectContext) -> RunResult:
             platform_by_tag: dict[str, dict[str, int]] = {}
             for rel in releases:
                 assets = rel.get("assets") or []
-                count = sum(a.get("download_count", 0) for a in assets if isinstance(a, dict))
+                count = sum(asset_download_count(a) or 0 for a in assets if isinstance(a, dict))
                 tag = rel.get("tag_name") or "?"
                 if count:
                     per_release[tag] = count
@@ -604,7 +621,7 @@ def collect_repos(ctx: CollectContext) -> RunResult:
                 for asset in assets:
                     if not isinstance(asset, dict):
                         continue
-                    dl = int(asset.get("download_count") or 0)
+                    dl = asset_download_count(asset) or 0
                     if dl <= 0:
                         continue
                     platform = classify_asset_platform(str(asset.get("name") or ""))
@@ -616,12 +633,11 @@ def collect_repos(ctx: CollectContext) -> RunResult:
                     platform_by_tag[tag] = dict(
                         sorted(tag_platforms.items(), key=lambda kv: (-kv[1], kv[0]))
                     )
-                # 带发布时间的明细：安卓直装没有自动更新，单版本下载量 ≈ 主动更新的活跃用户，
-                # 是推算直装侧活跃规模的唯一依据，所以时间必须留下
                 timeline.append({
                     "tag": tag,
                     "published_at": (rel.get("published_at") or "")[:10],
                     "downloads": count,
+                    "apk_downloads": apk_downloads(assets),
                 })
             entry["release_downloads_total"] = downloads
             entry["release_downloads_by_tag"] = per_release
@@ -673,7 +689,10 @@ def collect_repos(ctx: CollectContext) -> RunResult:
                 )
                 if not isinstance(raw_issues, list):
                     raise RuntimeError("Missing issue list in GitHub's response")
-                entry["community_pulse"] = summarize_community_pulse(raw_issues)
+                entry["community_pulse"] = {
+                    **summarize_community_pulse(raw_issues),
+                    "sampled_items": len(raw_issues), "complete_sample": len(raw_issues) < 50,
+                }
             except (PermissionDenied, RuntimeError, ValueError) as exc:
                 log(f"⚠️  {repo} community pulse 拉取失败（已跳过）：{exc}")
                 if "community_pulse" in previous.get(repo, {}):

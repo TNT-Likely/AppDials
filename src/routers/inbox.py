@@ -350,7 +350,7 @@ def reply_review(payload: ReplyIn, db: Session = Depends(get_db)):
             if res.get("response_id"):
                 response_id = res["response_id"]
         else:
-            res = play_actions.reply_review(ctx, external_id, payload.id, payload.body)
+            res = play_actions.reply_review(ctx, external_id, review.get("api_id") or payload.id, payload.body)
             reply_text = res.get("reply_text") or payload.body
             response_date = res.get("last_edited")
     except PermissionDenied as exc:

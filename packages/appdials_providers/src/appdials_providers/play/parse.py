@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import re
 import zipfile
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Callable, Iterable
+from urllib.parse import unquote
 
 from .._http import now_iso
 
@@ -279,6 +281,8 @@ def parse_review_csvs(texts: "list[str]") -> dict[str, dict]:
             except ValueError:
                 rating = None
             reply = (row.get("Developer Reply Text") or "").strip()
+            link = row.get("Review Link") or ""
+            match = re.search(r"[#&?](?:ReviewPlace:id|reviewId)=([^&#]+)", link)
             out[key] = {
                 "submitted": (row.get("Review Submit Date and Time") or "")[:10],
                 "updated": (row.get("Review Last Update Date and Time") or "")[:10],
@@ -292,6 +296,8 @@ def parse_review_csvs(texts: "list[str]") -> dict[str, dict]:
                 "text": (row.get("Review Text") or "").strip(),
                 "responded": bool(reply),
                 "reply_text": reply,
+                "reply_updated": row.get("Developer Reply Date and Time") or "",
+                "_reported_review_id": unquote(match.group(1)) if match else "",
             }
     return out
 
@@ -581,6 +587,7 @@ def parse_play_commerce(
 
     # ── 月度结算（earnings/） ──
     earnings: dict[tuple[str, str], Decimal] = {}
+    earnings_types: dict[tuple[str, str, str, str], tuple[Decimal, int]] = {}
     pkg_col_keys = ("product id", "package id", "package name")
     for source_name, rows in _iter_csv_tables(read_earnings_csvs):
         fallback_month = _month_from_name(source_name)
@@ -595,8 +602,8 @@ def parse_play_commerce(
 
             month = (
                 _parse_month(_col(norm, "Month"))
-                or _parse_month(_col(norm, "Transaction Date", "Order Charged Date", "Date"))
                 or fallback_month
+                or _parse_month(_col(norm, "Transaction Date", "Order Charged Date", "Date"))
             )
             currency = _col(norm, "Merchant Currency", "Currency", "Currency of Sale", "Buyer Currency").upper()
             amount = _parse_decimal(_col(norm, "Amount (Merchant Currency)", "Amount", "Charged Amount"))
@@ -604,6 +611,11 @@ def parse_play_commerce(
                 continue
             key = (month, currency)
             earnings[key] = earnings.get(key, Decimal(0)) + amount
+            transaction_type = _col(norm, "Transaction Type") or "Unclassified"
+            fee_description = _col(norm, "Fee Description")
+            type_key = (month, currency, transaction_type, fee_description)
+            aggregate, count = earnings_types.get(type_key, (Decimal(0), 0))
+            earnings_types[type_key] = (aggregate + amount, count + 1)
 
     earnings_monthly = [
         {"month": month, "currency": currency, "amount": _money_float(total)}
@@ -613,7 +625,7 @@ def parse_play_commerce(
     # ── 订阅日序列（stats/subscriptions/ overview） ──
     sub_rows_expanded = _expand_rows(read_sub_rows)
 
-    subs_by_key: dict[tuple[str, str], tuple[int, int, int]] = {}
+    subs_by_key: dict[tuple[str, str, str, str], tuple[int, int, int]] = {}
     for raw_row in sub_rows_expanded:
         norm = _norm_row(raw_row)
         row_pkg = _col(norm, "Package Name", "Package ID")
@@ -632,14 +644,21 @@ def parse_play_commerce(
             "Cancelled Subscriptions",
             "Canceled Subscriptions",
         ))
-        subs_by_key[(day, sub_id)] = (active, new, cancelled)
+        base_plan = _col(norm, "Base Plan ID")
+        offer = _col(norm, "Offer ID")
+        subs_by_key[(day, sub_id, base_plan, offer)] = (active, new, cancelled)
 
     subs_daily: dict[str, dict[str, int]] = {}
-    for (day, _sub_id), (active, new, cancelled) in subs_by_key.items():
+    plans_daily = []
+    for (day, sub_id, base_plan, offer), (active, new, cancelled) in sorted(subs_by_key.items()):
         agg = subs_daily.setdefault(day, {"active": 0, "new": 0, "cancelled": 0})
         agg["active"] += active
         agg["new"] += new
         agg["cancelled"] += cancelled
+        plans_daily.append({
+            "date": day, "product_id": sub_id, "base_plan": base_plan, "offer": offer,
+            "active": active, "new": new, "cancelled": cancelled,
+        })
 
     subscriptions_daily = [
         {"date": d, **subs_daily[d]}
@@ -686,7 +705,7 @@ def parse_play_commerce(
 
     # ── 订阅按国家/地区拆解（stats/subscriptions/*_country.csv） ──
     # Active 是存量快照（取最新一天），New / Cancelled 是日流量（近 30 天累加）
-    sub_country_by_key: dict[tuple[str, str, str], tuple[int, int, int]] = {}
+    sub_country_by_key: dict[tuple[str, str, str, str, str], tuple[int, int, int]] = {}
     for raw_row in _expand_rows(read_sub_country_rows):
         norm = _norm_row(raw_row)
         row_pkg = _col(norm, "Package Name", "Package ID")
@@ -708,16 +727,23 @@ def parse_play_commerce(
             "Cancelled Subscriptions",
             "Canceled Subscriptions",
         ))
-        sub_country_by_key[(day, country, sub_id)] = (active, new, cancelled)
+        base_plan = _col(norm, "Base Plan ID")
+        offer = _col(norm, "Offer ID")
+        sub_country_by_key[(day, country, sub_id, base_plan, offer)] = (active, new, cancelled)
 
     subscriptions_by_country: list[dict] = []
+    plans_by_country = []
     if sub_country_by_key:
-        latest_day = max(day for (day, _, _) in sub_country_by_key)
+        latest_day = max(key[0] for key in sub_country_by_key)
         cutoff_day = (date.fromisoformat(latest_day) - timedelta(days=29)).isoformat()
         by_country_sub: dict[str, dict[str, int]] = {}
-        for (day, country, _sub_id), (active, new, cancelled) in sub_country_by_key.items():
+        for (day, country, sub_id, base_plan, offer), (active, new, cancelled) in sorted(sub_country_by_key.items()):
             if day < cutoff_day or day > latest_day:
                 continue
+            plans_by_country.append({
+                "date": day, "country": country, "product_id": sub_id, "base_plan": base_plan,
+                "offer": offer, "active": active, "new": new, "cancelled": cancelled,
+            })
             entry = by_country_sub.setdefault(country, {"active": 0, "new": 0, "cancelled": 0})
             if day == latest_day:
                 entry["active"] += active
@@ -739,9 +765,16 @@ def parse_play_commerce(
         "daily": daily_out,
         "products": products_out,
         "earnings_monthly": earnings_monthly,
+        "earnings_by_transaction_type": [
+            {"date": f"{month}-01", "currency": currency, "transaction_type": kind,
+             "fee_description": fee, "amount": _money_float(amount), "count": count}
+            for (month, currency, kind, fee), (amount, count) in sorted(earnings_types.items())
+        ],
         "subscriptions_daily": subscriptions_daily,
+        "subscriptions_plans_daily": plans_daily,
         "buyers_daily": buyers_daily,
         "subscriptions_by_country": subscriptions_by_country,
+        "subscriptions_plans_by_country": plans_by_country,
     }
 
 
@@ -754,7 +787,8 @@ def _vitals_metric_value(metric_entry: dict) -> float | None:
     if raw is None or raw == "":
         return None
     try:
-        return float(raw)
+        value = float(raw)
+        return value if math.isfinite(value) else None
     except (TypeError, ValueError):
         return None
 
@@ -770,6 +804,16 @@ def _vitals_row_date(start_time) -> str | None:
             except ValueError:
                 return None
     return None
+
+
+def _vitals_row_dimensions(row: dict) -> dict[str, str]:
+    dimensions: dict[str, str] = {}
+    for entry in row.get("dimensions") or ():
+        if isinstance(entry, dict) and entry.get("dimension"):
+            value = entry.get("stringValue", entry.get("int64Value"))
+            if value is not None:
+                dimensions[entry["dimension"]] = str(value)
+    return dimensions
 
 
 def _extract_version(val) -> str | None:
@@ -793,17 +837,34 @@ def parse_vitals(vitals_state: dict) -> dict:
     state = vitals_state if isinstance(vitals_state, dict) else {}
     by_date: dict[str, dict] = {}
 
-    metric_specs = (
-        ("crashRateMetricSet", "crashRate", "userPerceivedCrashRate", "crash_rate_pct"),
-        ("anrRateMetricSet", "anrRate", "userPerceivedAnrRate", "anr_rate_pct"),
-        ("slowStartRateMetricSet", "slowStartRate", None, "slow_start_pct"),
-        ("slowRenderingRateMetricSet", "slowRenderingRate", None, "slow_rendering_pct"),
-        ("excessiveWakeupRateMetricSet", "excessiveWakeupRate", None, "excessive_wakeup_pct"),
-        ("stuckBackgroundWakelockRateMetricSet", "stuckBackgroundWakelockRate", None, "stuck_wakelock_pct"),
-        ("lmkRateMetricSet", "userPerceivedLmkRate", "lmkRate", "lmk_rate_pct"),
-    )
+    metric_specs = {
+        "crashRateMetricSet": {
+            "crashRate": "crash_rate_pct",
+            "userPerceivedCrashRate": "user_perceived_crash_rate_pct",
+            "userPerceivedCrashRate7dUserWeighted": "user_perceived_crash_rate_7d_pct",
+            "userPerceivedCrashRate28dUserWeighted": "user_perceived_crash_rate_28d_pct",
+        },
+        "anrRateMetricSet": {
+            "anrRate": "anr_rate_pct",
+            "userPerceivedAnrRate": "user_perceived_anr_rate_pct",
+            "userPerceivedAnrRate7dUserWeighted": "user_perceived_anr_rate_7d_pct",
+            "userPerceivedAnrRate28dUserWeighted": "user_perceived_anr_rate_28d_pct",
+        },
+        "slowStartRateMetricSet": {"slowStartRate": "slow_start_pct"},
+        "slowRenderingRateMetricSet": {
+            "slowRenderingRate": "slow_rendering_pct",
+            "slowRenderingRate20Fps": "slow_rendering_20fps_pct",
+            "slowRenderingRate30Fps": "slow_rendering_30fps_pct",
+        },
+        "excessiveWakeupRateMetricSet": {"excessiveWakeupRate": "excessive_wakeup_pct"},
+        "stuckBackgroundWakelockRateMetricSet": {
+            "stuckBackgroundWakelockRate": "stuck_wakelock_pct",
+            "stuckBgWakelockRate": "stuck_wakelock_pct",
+        },
+        "lmkRateMetricSet": {"lmkRate": "lmk_rate_pct", "userPerceivedLmkRate": "lmk_rate_pct"},
+    }
 
-    for set_key, primary_metric, fallback_metric, out_field in metric_specs:
+    for set_key, fields in metric_specs.items():
         payload = state.get(set_key)
         if not isinstance(payload, dict):
             continue
@@ -812,6 +873,9 @@ def parse_vitals(vitals_state: dict) -> dict:
                 continue
             day = _vitals_row_date(row.get("startTime"))
             if not day:
+                continue
+            dimensions = _vitals_row_dimensions(row)
+            if dimensions and (set_key != "slowStartRateMetricSet" or set(dimensions) != {"startType"}):
                 continue
             m_map: dict[str, float] = {}
             for m in row.get("metrics") or ():
@@ -836,19 +900,17 @@ def parse_vitals(vitals_state: dict) -> dict:
                 },
             )
 
-            ratio = m_map.get(primary_metric)
-            if ratio is None and fallback_metric:
-                ratio = m_map.get(fallback_metric)
-            if ratio is not None:
-                entry[out_field] = round(ratio * 100, 3)
+            for metric, out_field in fields.items():
+                if metric not in m_map:
+                    continue
+                if start_type := dimensions.get("startType"):
+                    if start_type not in {"COLD", "WARM", "HOT"}:
+                        continue
+                    out_field = f"slow_start_{start_type.lower()}_pct"
+                entry[out_field] = round(m_map[metric] * 100, 3)
 
-            if set_key == "crashRateMetricSet" and "userPerceivedCrashRate" in m_map:
-                entry["user_perceived_crash_rate_pct"] = round(m_map["userPerceivedCrashRate"] * 100, 3)
-
-            if "distinctUsers" in m_map:
-                users = int(round(m_map["distinctUsers"]))
-                prev = entry["distinct_users"]
-                entry["distinct_users"] = max(prev, users) if prev is not None else users
+            if set_key == "crashRateMetricSet" and "distinctUsers" in m_map:
+                entry["distinct_users"] = round(m_map["distinctUsers"])
 
     vitals_daily = [by_date[d] for d in sorted(by_date)]
 

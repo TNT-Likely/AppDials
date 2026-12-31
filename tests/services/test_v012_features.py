@@ -170,25 +170,36 @@ def test_play_country_conversion_buyers_vitals_and_github_platforms():
 
 
 def test_revenue_reconciliation_preserves_currencies():
+    from datetime import date, timedelta
+
     from src.services.dashboard.build import _reconcile_apple_revenue, _reconcile_play_revenue
 
+    start = date(2026, 10, 25)
+    rows = [
+        {"date": (start + timedelta(days=offset)).isoformat(), "complete": True,
+         "sales_usd": 100.0, "proceeds_usd": 85.0, "refunds": 0}
+        for offset in range(28)
+    ]
     apple_rec = _reconcile_apple_revenue(
-        {"daily": [
-            {"date": "2026-11-01", "complete": True, "sales_usd": 100.0, "proceeds_usd": 85.0, "refunds": 1},
-            {"date": "2026-11-02", "complete": True, "sales_usd": 100.0, "proceeds_usd": 85.0, "refunds": 0},
-        ]},
+        {"daily": rows + [{"date": "2026-11-22", "complete": True,
+                            "sales_usd": 999, "proceeds_usd": 850}]},
         {"months": [
-            {"month": "2026-11", "currency": "USD", "units": 20, "proceeds": 168.0},
-            {"month": "2026-11", "currency": "EUR", "units": 5, "proceeds": 40.0},
+            {"month": "2026-11", "currency": "USD", "units": 20, "proceeds": 2378.0,
+             "period_start": "2026-10-25", "period_end": "2026-11-21"},
+            {"month": "2026-11", "currency": "EUR", "units": 5, "proceeds": 40.0,
+             "period_start": "2026-10-25", "period_end": "2026-11-21"},
         ]},
     )
-    by_cur = {r["currency"]: r for r in apple_rec}
-    assert by_cur["USD"]["est_sales"] == 200.0
-    assert by_cur["USD"]["est_proceeds"] == 170.0
-    assert by_cur["USD"]["implied_fee_pct"] == 15.0
+    by_cur = {r["currency"]: r for r in apple_rec if r["month"] == "2026-11"}
+    assert by_cur["USD"]["est_sales"] == 2800.0
+    assert by_cur["USD"]["est_proceeds"] == 2380.0
+    assert by_cur["USD"]["gross_to_proceeds_gap_pct"] == 15.0
     assert by_cur["USD"]["variance"] == -2.0
+    assert by_cur["USD"]["complete_days"] == by_cur["USD"]["expected_days"] == 28
+    assert by_cur["USD"]["comparison_status"] == "matched"
     assert by_cur["EUR"]["est_sales"] is None
     assert by_cur["EUR"]["settled_proceeds"] == 40.0
+    assert by_cur["EUR"]["variance"] is None
 
     play_rec = _reconcile_play_revenue({
         "daily": [{"date": "2026-11-01", "orders": 10, "refunds": 1,
@@ -196,8 +207,40 @@ def test_revenue_reconciliation_preserves_currencies():
         "earnings_monthly": [{"month": "2026-11", "currency": "EUR", "amount": 42.0}],
     })
     assert play_rec[0]["currency"] == "EUR"
-    assert play_rec[0]["implied_fee_pct"] == 15.0
+    assert play_rec[0]["gross_to_proceeds_gap_pct"] == 15.0
     assert play_rec[0]["variance"] == -0.5
+
+
+def test_apple_reconciliation_preserves_legacy_settlement_and_omits_incomplete_variance():
+    from src.services.dashboard.build import _apple_finance, _reconcile_apple_revenue
+
+    finance_state = {"months": {
+        "2026-11": {"123": [{"currency": "USD", "units": 1, "proceeds": 8}]},
+        "2026-12": {"123": [{"currency": "USD", "units": 1, "proceeds": 12,
+                            "period_start": "2026-11-22", "period_end": "2026-12-19"}]},
+    }}
+
+    class Reader:
+        def conn(self, *_):
+            return finance_state
+
+    finance = _apple_finance(Reader(), "123")
+    assert finance["months"][0]["period_start"] is None
+    assert finance["months"][1]["period_start"] == "2026-11-22"
+    rec = _reconcile_apple_revenue({"daily": [
+        {"date": "2026-11-22", "complete": True, "sales_usd": 15.0, "proceeds_usd": 12.5},
+        {"date": "2026-11-23", "complete": True, "sales_usd": 2.0, "proceeds_usd": None},
+        {"date": "2026-12-19", "complete": False, "sales_usd": 10, "proceeds_usd": 9.0},
+    ]}, finance)
+    by_month = {r["month"]: r for r in rec}
+    assert by_month["2026-11"]["settled_proceeds"] == 8
+    assert by_month["2026-11"]["est_proceeds"] is None
+    assert by_month["2026-11"]["comparison_status"] == "missing_fiscal_period"
+    assert by_month["2026-12"]["est_proceeds"] == 12.5
+    assert by_month["2026-12"]["complete_days"] == 1
+    assert by_month["2026-12"]["expected_days"] == 28
+    assert by_month["2026-12"]["comparison_status"] == "incomplete_estimates"
+    assert all(row["variance"] is None for row in rec)
 
 
 def test_aso_keywords_play_rollout_and_events_attribution_apis(db):

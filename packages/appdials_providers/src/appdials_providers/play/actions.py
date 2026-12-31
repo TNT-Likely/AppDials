@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 from datetime import datetime, timezone
+from threading import Lock
 from urllib.parse import quote
 
 from .._http import PermissionDenied, http_delete, http_get, http_post_json, http_put_json
@@ -13,6 +14,14 @@ from .client import explain_denied, google_token
 
 ANDROIDPUBLISHER_SCOPE = "https://www.googleapis.com/auth/androidpublisher"
 _ROLLOUT_ACTIONS = frozenset({"HALT", "RESUME", "UPDATE_FRACTION", "COMPLETE"})
+_EDIT_LOCKS_GUARD = Lock()
+_EDIT_LOCKS: dict[str, Lock] = {}
+
+
+def publisher_edit_lock(package: str) -> Lock:
+    """A new edit invalidates an existing one, even when reading it."""
+    with _EDIT_LOCKS_GUARD:
+        return _EDIT_LOCKS.setdefault(package, Lock())
 
 
 def _format_last_edited(value) -> str | None:
@@ -159,80 +168,81 @@ def update_play_rollout(
             f"（{explain_denied(exc)}）"
         )
 
-    try:
-        edit = http_post_json(edits_url, {}, headers)
-    except PermissionDenied as exc:
-        raise _wrap_denied(exc) from exc
+    with publisher_edit_lock(pkg):
+        try:
+            edit = http_post_json(edits_url, {}, headers)
+        except PermissionDenied as exc:
+            raise _wrap_denied(exc) from exc
 
-    edit_id = (edit or {}).get("id")
-    if not edit_id:
-        raise RuntimeError("Android Publisher API 未返回 edit id")
+        edit_id = (edit or {}).get("id")
+        if not edit_id:
+            raise RuntimeError("Android Publisher API 未返回 edit id")
 
-    edit_url = f"{edits_url}/{quote(str(edit_id), safe='')}"
-    track_url = f"{edit_url}/tracks/{quote(trk, safe='')}"
-    committed = False
+        edit_url = f"{edits_url}/{quote(str(edit_id), safe='')}"
+        track_url = f"{edit_url}/tracks/{quote(trk, safe='')}"
+        committed = False
 
-    try:
-        track_payload = json.loads(http_get(track_url, headers))
-        if not isinstance(track_payload, dict):
-            raise RuntimeError(f"Unexpected track response for {trk!r}")
-        releases = track_payload.get("releases") or []
-        target_release: dict | None = None
-        for rel in releases:
-            if not isinstance(rel, dict):
-                continue
-            codes = [str(c) for c in (rel.get("versionCodes") or [])]
-            if vc in codes:
-                target_release = rel
-                break
-        if target_release is None:
-            raise ValueError(f"Version code {vc!r} not found in track {trk!r}")
+        try:
+            track_payload = json.loads(http_get(track_url, headers))
+            if not isinstance(track_payload, dict):
+                raise RuntimeError(f"Unexpected track response for {trk!r}")
+            releases = track_payload.get("releases") or []
+            target_release: dict | None = None
+            for rel in releases:
+                if not isinstance(rel, dict):
+                    continue
+                codes = [str(c) for c in (rel.get("versionCodes") or [])]
+                if vc in codes:
+                    target_release = rel
+                    break
+            if target_release is None:
+                raise ValueError(f"Version code {vc!r} not found in track {trk!r}")
 
-        if act == "HALT":
-            target_release["status"] = "halted"
-        elif act == "RESUME":
-            frac = (
-                validated_fraction
-                if validated_fraction is not None
-                else _validate_rollout_fraction(target_release.get("userFraction"))
-            )
-            target_release["status"] = "inProgress"
-            target_release["userFraction"] = frac
-        elif act == "UPDATE_FRACTION":
-            assert validated_fraction is not None
-            target_release["status"] = "inProgress"
-            target_release["userFraction"] = validated_fraction
-        elif act == "COMPLETE":
-            target_release["status"] = "completed"
-            target_release.pop("userFraction", None)
+            if act == "HALT":
+                target_release["status"] = "halted"
+            elif act == "RESUME":
+                frac = (
+                    validated_fraction
+                    if validated_fraction is not None
+                    else _validate_rollout_fraction(target_release.get("userFraction"))
+                )
+                target_release["status"] = "inProgress"
+                target_release["userFraction"] = frac
+            elif act == "UPDATE_FRACTION":
+                assert validated_fraction is not None
+                target_release["status"] = "inProgress"
+                target_release["userFraction"] = validated_fraction
+            elif act == "COMPLETE":
+                target_release["status"] = "completed"
+                target_release.pop("userFraction", None)
 
-        track_payload.setdefault("track", trk)
-        put_resp = http_put_json(track_url, track_payload, headers)
-        http_post_json(f"{edit_url}:commit", {}, headers)
-        committed = True
-    except PermissionDenied as exc:
-        if not committed:
-            try:
-                http_delete(edit_url, headers)
-            except Exception:  # noqa: BLE001
-                pass
-        raise _wrap_denied(exc) from exc
-    except Exception:
-        if not committed:
-            try:
-                http_delete(edit_url, headers)
-            except Exception:  # noqa: BLE001
-                pass
-        raise
+            track_payload.setdefault("track", trk)
+            put_resp = http_put_json(track_url, track_payload, headers)
+            http_post_json(f"{edit_url}:commit", {}, headers)
+            committed = True
+        except PermissionDenied as exc:
+            if not committed:
+                try:
+                    http_delete(edit_url, headers)
+                except Exception:  # noqa: BLE001
+                    pass
+            raise _wrap_denied(exc) from exc
+        except Exception:
+            if not committed:
+                try:
+                    http_delete(edit_url, headers)
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
 
-    updated_release = target_release
-    if isinstance(put_resp, dict):
-        for rel in put_resp.get("releases") or []:
-            if isinstance(rel, dict) and vc in [str(c) for c in (rel.get("versionCodes") or [])]:
-                updated_release = rel
-                break
-        resp_track = str(put_resp.get("track") or trk)
-    else:
-        resp_track = trk
+        updated_release = target_release
+        if isinstance(put_resp, dict):
+            for rel in put_resp.get("releases") or []:
+                if isinstance(rel, dict) and vc in [str(c) for c in (rel.get("versionCodes") or [])]:
+                    updated_release = rel
+                    break
+            resp_track = str(put_resp.get("track") or trk)
+        else:
+            resp_track = trk
 
-    return _normalize_rollout_release(resp_track, updated_release)
+        return _normalize_rollout_release(resp_track, updated_release)

@@ -2,6 +2,7 @@
 
 import csv
 import io
+from dataclasses import replace
 from datetime import date
 from unittest.mock import Mock
 from uuid import uuid4
@@ -9,10 +10,44 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from appdials_providers import COLLECTORS, RunResult
 from appdials_providers.apple import collectors as apple
 from src.config import get_settings
-from src.models import App, BoardPayload, Connection, Run, Series, Setting, Target
+from src.models import App, BoardPayload, CollectorConfig, Connection, Run, Series, Setting, Target
 from src.services.stores import DbStateStore, FsRawStore
+
+
+def test_catalog_details_and_import_are_scoped_to_the_selected_app(db, tools):
+    client, app, _, _ = tools
+    repo = next(target.external_id for target in app.targets if target.connection.provider == "github")
+    archive = DbStateStore(f"github:{app.key}")
+    archive.save("extended", {
+        repo: {"datasets": {"github_actions": {
+            "state": "ok", "latest": "2026-12-24", "records": [{"date": "2026-12-24", "workflow": "Release"}],
+        }}},
+        "other/private": {"datasets": {"github_actions": {
+            "state": "ok", "latest": "2026-12-31", "records": [{"date": "2026-12-31", "workflow": "Private"}],
+        }}},
+    })
+    listing = client.get("/api/data/catalog", params={"app": app.key}).json()["datasets"]
+    item = next(dataset for dataset in listing if dataset["id"] == "github.extended:github_actions")
+    assert item["through"] == "2026-12-24" and item["record_count"] == 1
+    query = {"app": app.key, "dataset": item["id"]}
+    rows = client.get("/api/data/catalog/records", params=query).json()["rows"]
+    assert rows == [{"date": "2026-12-24", "workflow": "Release", "repository": repo}]
+    assert client.get("/api/data/catalog/records", params={**query, "format": "json"}).json() == rows
+
+    source = "date,event,currency,tier,amount,count,name\n2026-12-24,renewal,USD,Monthly,5,1,hidden\n"
+    query = {"app": app.key, "dataset": "github_sponsors"}
+    for preview in ("true", "false", "false"):
+        response = client.post("/api/data/catalog/import", params={**query, "preview": preview},
+                               files={"file": ("sponsors.csv", source)})
+        assert response.status_code == 200 and response.json()["total"] == 1
+        details = client.get("/api/data/catalog/records", params={**query, "dataset": "import:github_sponsors"}).json()
+        if preview == "true":
+            assert details["total"] == 0
+        else:
+            assert details["total"] == 1 and "name" not in details["columns"]
 
 
 @pytest.fixture
@@ -39,12 +74,71 @@ def tools(db, monkeypatch):
         yield client, app, DbStateStore(f"apple:{key}"), FsRawStore(get_settings().raw_dir / "apple" / key)
     finally:
         db.rollback()
-        db.query(Run).filter_by(connection_id=apple_account.id).delete()
+        db.query(Run).filter(Run.connection_id.in_([apple_account.id, google.id, github.id])).delete()
         db.query(Series).filter(Series.key.contains(key)).delete()
         db.delete(app)
         db.delete(apple_account)
         db.delete(google)
         db.delete(github)
+        db.commit()
+
+
+def test_freshness_refresh_scopes_collectors_and_joins_running_work(db, tools, monkeypatch):
+    from src.main import app as api
+
+    client, app, _, _ = tools
+    targets = {target.connection.provider: target for target in app.targets}
+    play = targets["play"]
+    github = targets["github"]
+    other = App(key=f"{app.key}-other", name="Unrelated")
+    db.add(other)
+    db.flush()
+    other_play = Target(app_id=other.id, connection_id=play.connection_id, external_id="studio.other")
+    db.add(other_play)
+    db.flush()
+    db.add(CollectorConfig(collector_key="play.gcs_reports", target_id=other_play.id))
+    db.query(CollectorConfig).filter_by(collector_key="play.reviews", target_id=play.id).one().enabled = False
+    running = Run(collector_key="github.repos", connection_id=github.connection_id, trigger="schedule",
+                  status="running", trace_id=uuid4().hex)
+    db.add(running)
+    db.commit()
+
+    calls = []
+
+    def collect(key, ctx):
+        calls.append((key, ctx.external_id))
+        return RunResult(fetched=1)
+
+    for key, spec in COLLECTORS.items():
+        monkeypatch.setitem(COLLECTORS, key, replace(spec, run=lambda ctx, key=key: collect(key, ctx)))
+
+    path = f"/api/data/refresh?app={app.key}"
+    try:
+        assert TestClient(api).post(path).status_code == 401
+        response = client.post(path)
+        assert response.status_code == 202, response.text
+        runs = [client.get(f"/api/runs/{run_id}").json() for run_id in response.json()["run_ids"]]
+        assert [(run["collector_key"], run["status"]) for run in runs] == [
+            ("apple.sales", "ok"), ("github.repos", "running"),
+            ("apple.analytics", "ok"), ("play.gcs_reports", "ok"),
+        ]
+        assert runs[1]["id"] == running.id
+        assert calls == [
+            ("apple.sales", None), ("apple.analytics", "101"), ("play.gcs_reports", "studio.sketch"),
+        ]
+        assert all(run["rebuild_status"] == "ok" for run in runs if run["id"] != running.id)
+        assert db.query(Run).filter_by(collector_key="github.repos", connection_id=github.connection_id).count() == 1
+
+        marker = Setting(key="sample_instance", value="true")
+        db.add(marker)
+        db.commit()
+        try:
+            assert client.post(path).status_code == 403
+        finally:
+            db.delete(marker)
+            db.commit()
+    finally:
+        db.delete(other)
         db.commit()
 
 
@@ -210,3 +304,21 @@ def test_date_export_respects_missing_days_products_and_linked_repositories(tool
     assert client.get(url).status_code == 401
     assert client.get(f"/api/data/repair?app={app.key}").status_code == 401
     assert client.post("/api/data/repair", json={}).status_code == 401
+
+
+@pytest.mark.parametrize(("filename", "contents"), [
+    ("report.json", '[{"date":"2026-12-24","event":{"label":"incorrect shape"},"amount":1,"currency":"USD"}]'),
+    ("report.json", '[{"date":"2026-12-24","event":"renewal","currency":"USD","amount":1e1000000}]'),
+    ("report.json", '[{"date":"2026-12-24","event":"renewal","currency":"USD","amount":NaN}]'),
+    ("report.json", '[' * 1200 + '0' + ']' * 1200),
+    ("report.csv", "date,event,event,count\n2026-12-24,duplicate,renewal,1\n"),
+])
+def test_catalog_import_rejects_invalid_or_out_of_range_rows_without_saving(tools, filename, contents):
+    client, app, _, _ = tools
+    query = {"app": app.key, "dataset": "github_sponsors"}
+    result = client.post("/api/data/catalog/import", params={**query, "preview": "false"},
+                         files={"file": (filename, contents)})
+    assert result.status_code == 422
+    page = client.get("/api/data/catalog/records",
+                      params={**query, "dataset": "import:github_sponsors"}).json()
+    assert page["total"] == 0

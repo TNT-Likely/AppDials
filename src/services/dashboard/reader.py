@@ -80,9 +80,10 @@ class StateReader:
 
         # 每个账号只采一次，构建单个应用时再按绑定的仓库投影。
         latest, history = {}, {}
+        direct = state in ("star_history", "traffic", "extended")
         for key, repos in self.github_repos.items():
             data = self._load(f"github:{key}:{state}", {})
-            if state in ("star_history", "traffic"):
+            if direct:
                 if isinstance(data, dict):
                     latest.update({r: data[r] for r in repos if r in data})
                 continue
@@ -92,7 +93,7 @@ class StateReader:
                 selected = {r: entries[r] for r in repos if r in entries}
                 if selected:
                     history.setdefault(day, {}).update(selected)
-        if state in ("star_history", "traffic"):
+        if direct:
             return latest
         return {"latest": latest, "history": history}
 

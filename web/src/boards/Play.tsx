@@ -50,7 +50,7 @@ export default function Play() {
     ? [5, 4, 3, 2, 1].map((s) => ({ name: t(`${s} ★`, `${s} 星`), value: dist[String(s)] ?? 0 }))
     : [];
 
-  const hasDist = activeDevices !== null || installRange !== null || reach?.github_active_floor != null;
+  const hasDist = activeDevices !== null || installRange !== null || reach?.github_apk_median != null;
   const hasFeatureSeries = (reach?.github_direct_series?.length ?? 0) > 0;
 
   return (
@@ -122,7 +122,7 @@ export default function Play() {
           {hasFeatureSeries && (
             <Card
               className={hasDist ? "span-7" : undefined}
-              title={t("Downloads by feature release", "各功能版下载量")}
+              title={t("APK downloads by feature release", "各功能版 APK 下载量")}
               source="github"
               info={t(
                 "Hollow points mark the latest release and releases superseded within 7 days.",
@@ -162,7 +162,7 @@ export default function Play() {
             <Card
               className={hasFeatureSeries ? "span-5" : undefined}
               title={t("Android distribution", "Android 分发渠道")}
-              info={t("Play counts users. GitHub counts downloads, including repeat downloads.", "Play 统计用户数，GitHub 统计下载次数，包含重复下载。")}
+              info={t("Play reports active devices. GitHub counts APK downloads, including repeats.", "Play 提供活跃设备数。GitHub 的 APK 下载次数包含重复下载。")}
             >
               <div className="hbars">
                 <div className="hbar plat-row plat-head">
@@ -193,16 +193,15 @@ export default function Play() {
                     </span>
                   </div>
                 )}
-                {reach?.github_active_floor != null && (
+                {reach?.github_apk_median != null && (
                   <div className="hbar plat-row">
                     <span className="hb-name">GitHub Releases</span>
-                    <span className="plat-cell">{t("Median release downloads", "功能版下载量中位数")}</span>
+                    <span className="plat-cell">{t("Median APK downloads", "APK 下载量中位数")}</span>
                     <span className="plat-cell">
-                      <b>{fmt(reach.github_active_floor)}</b>
+                      <b>{fmt(reach.github_apk_median)}</b>
                     </span>
                     <span className="plat-note">
                       {t("Up to 5 recent comparable releases (x.y.0)", "近 5 个可比功能版（x.y.0）")}
-                      {" · "}{t("All downloads", "累计下载")} <b>{fmt(reach.github_total_downloads)}</b>
                     </span>
                   </div>
                 )}

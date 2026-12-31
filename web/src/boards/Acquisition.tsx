@@ -1,3 +1,4 @@
+import { CatalogLink } from "../components/DataCatalog";
 import { Fragment, useContext, useEffect, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { get, post, put } from "../api";
@@ -1403,6 +1404,12 @@ export default function Acquisition() {
           { to: `/acquisition${q}`, label: t("Acquisition", "获客") },
         ]}
       />
+
+      <div className="catalog-actions" style={{ marginBottom: "var(--gap)" }}>
+        <CatalogLink app={d.app.key} provider="apple" dataset="apple.extended:apple_analytics_catalog">
+          {t("Analytics report catalog", "Apple Analytics 报表目录")}
+        </CatalogLink>
+      </div>
 
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10, marginBottom: "var(--gap)" }}>
         <PageTabs<AcquisitionTab>

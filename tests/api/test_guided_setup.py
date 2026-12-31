@@ -38,8 +38,8 @@ def test_guided_setup_reuses_app_and_target(db, monkeypatch):
         assert retry.status_code == 200
         assert retry.json() == binding
         collectors = client.get("/api/collectors", params={"target_id": target_id}).json()
-        assert [row["collector_key"] for row in collectors] == ["github.repos"]
-        assert collectors[0]["last_run_id"] is None
+        assert {row["collector_key"] for row in collectors} == {"github.repos", "github.extended"}
+        assert all(row["last_run_id"] is None for row in collectors)
         assert client.get("/api/boards/community", params={"app": "guided-notes"}).status_code == 200
     finally:
         for row in db.query(App).filter_by(key="guided-notes").all():

@@ -2,7 +2,7 @@
 
 English · [简体中文](roadmap.zh-CN.md) · [Project overview](../README.md)
 
-**Updated December 30, 2026 · AppDials 0.12.0**
+**Updated December 31, 2026 · AppDials 0.13.0**
 
 ## What should a developer be able to decide?
 
@@ -19,13 +19,13 @@ English · [简体中文](roadmap.zh-CN.md) · [Project overview](../README.md)
 | 0.10.1 | Fix RecapPage render loop on local/dashboard recaps and refresh v0.10 widescreen screenshots & site positioning |
 | 0.11.0 | 100% live metrics (retire static baselines), store review replies & GitHub issues, per-app alert rules, Play revenue/vitals, Apple subscriptions/finance/diagnostics, GitHub traffic archive & iOS phased release controls |
 | 0.12.0 | Cross-app commercial cockpit & badges, Apple subscriber renewal cohorts & fee reconciliation, ASO keyword/chart tracker & CPP/PPO/In-App Events, Play staged rollout controls & Vitals thresholds, GitHub OS asset breakdown & global launch attribution |
-| 0.13.x · Candidate | External zero-SDK providers: Apple Search Ads ROAS, Web/Direct checkout (Stripe / Paddle / Lemon Squeezy / RevenueCat), landing page analytics (Umami / Plausible / Cloudflare) & package mirrors (Homebrew / Flathub / Docker Hub / PyPI / npm) |
+| 0.13.0 | Data catalog and refresh, expanded official App Store, Google Play and GitHub reporting, release progress and event ingestion. [Three-channel plan (Chinese)](data-integration-plan.zh-CN.md) |
 | 1.0 · Candidate | Verify upgrades, recovery and sustained operation across both supported architectures |
 
 ## 0.12.0 · Commercial cockpit, subscriber retention, ASO & dual-store rollout controls
 
 - **Cross-app commercial integration.** Surfaced live 30-day USD proceeds, active paid subscribers, trial pool, live WAU/MAU and 14-day GitHub traffic across **All apps** (`Portfolio`), weekly/monthly **Reports**, **Daily brief**, opt-in **Public profiles / dynamic SVG badges** (`play_proceeds`, `active_subs`, `github_views`), and **Growth recap PNGs**.
-- **Deep subscription cohorts & monthly fee reconciliation.** Added privacy-preserving Apple `SUBSCRIBER` detailed cohort retention matrices (Month 0–12 paid renewals and trial conversion with in-memory SHA-256 hashing; raw subscriber IDs never stored), Offer Code redemptions, and honest per-currency monthly reconciliation comparing daily estimated sales/proceeds against official settlements with implied commission % (flagging ~15% Small Business vs ~30% Standard) for both Apple and Google Play.
+- **Deep subscription cohorts & monthly fee reconciliation.** Added privacy-preserving Apple `SUBSCRIBER` detailed cohort retention matrices (Month 0–12 paid renewals and trial conversion with subscriber IDs hashed during aggregation), Offer Code redemptions, and honest per-currency monthly reconciliation comparing daily estimated sales/proceeds against official settlements with the estimated sales-to-proceeds gap and settlement variance for both Apple and Google Play.
 - **ASO rankings, storefront experiments & on-demand diagnostic stack logs.** Added a zero-auth daily ASO keyword & Top Free/Paid chart tracker (`apple.aso` + `/api/aso/*`), Apple Custom Product Pages (CPP), Product Page Optimization A/B tests (PPO), In-App Events (auto-surfaced on release timelines), Pre-Order velocity, and an on-demand Xcode diagnostic call-stack drawer (`GET /api/releases/diagnostic-logs`).
 - **Dual-store rollout controls, Vitals thresholds & multi-platform distribution.** Added Google Play `play.tracks` staged rollout collection and live **Halt / Resume / Update % / Complete 100%** controls (`POST /api/releases/play-rollout`), parsed Play per-country storefront conversion (`store_performance_country`), 7-day buyers (`buyers_7d`), and per-country subscriptions, expanded Android Vitals with battery/memory metrics (`excessiveWakeup`, `stuckWakelock`, `lmk`), official Google **Bad Behavior thresholds**, and `anomalies`. Split GitHub Release downloads by OS/platform (`macOS`, `Windows`, `Linux`, `Android APK`, `iOS`) with lightweight community pulse metrics.
 - **Global marketing & launch attribution.** Promoted timeline annotations to app-wide events (`source: "all"`, including `launch` & `featured`) with automatic, coverage-honest **+3d / +7d lift attribution** across iOS downloads, Play installs, proceeds and GitHub views (`GET /api/releases/events`).
@@ -64,11 +64,7 @@ English · [简体中文](roadmap.zh-CN.md) · [Project overview](../README.md)
 
 ## Next candidates
 
-**0.13.x · External zero-SDK providers (Priority 3, deferred by design).** Keep all external providers strictly optional, read-only, and zero-third-party-dependency inside `packages/appdials_providers`:
-- **Paid acquisition ROAS (`apple_search_ads`):** Apple Search Ads Campaign Management API v5 (daily spend, CPT, CPA, keyword & country conversion) joined with App Store proceeds to calculate net revenue after ad spend.
-- **Web & desktop direct checkout (`stripe`, `paddle`, `lemonsqueezy`, `revenuecat`):** Unify App Store, Google Play and direct web/macOS checkout into one multi-channel MRR & cashflow view while preserving raw per-currency ledgers.
-- **Landing page top-of-funnel (`umami`, `plausible`, `cloudflare`):** Connect cookie-free site analytics to trace `Website Visitors → Store Badge Clicks → Store Page Views → Actual Installs`.
-- **Open-source & package distribution mirrors (`packages`, zero-auth public JSON APIs):** Archive download/install trends from Homebrew Cask/Formula, Flathub, Snapcraft, F-Droid, Docker Hub, PyPI, npm and crates.io alongside GitHub Releases.
+**0.13.0 · Three-channel data integration.** Verify existing metrics against real reports, then expand official App Store, Google Play and GitHub data and event coverage. Integrations use per-application authorization where required, with official APIs or report imports. See the [three-channel data integration plan (Chinese)](data-integration-plan.zh-CN.md) for delivery and acceptance criteria.
 
 **1.0 · Recovery and reliability.** Automate browser checks and upgrade trials for both architectures. Restore a database, original reports and a separately held key into an empty instance and reconcile the results. Verify rollback with a copy of a 0.4.0 volume. Exercise outages, restarts, delayed reports, partial updates and failed backups in a 30-day pilot.
 

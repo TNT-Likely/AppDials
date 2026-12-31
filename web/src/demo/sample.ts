@@ -9,6 +9,8 @@ type Snapshot = {
   daily: Daily[];
   observations: Record<string, unknown>;
   reports: Record<string, Report>;
+  catalog?: { datasets: unknown[] };
+  catalog_records?: Record<string, { columns: string[]; rows: Daily[]; total: number }>;
 };
 type Index = {
   apps: unknown[];
@@ -118,6 +120,13 @@ export async function sampleRequest(path: string, init?: RequestInit) {
   if (route === "reports/shares" && !init?.method) return { links: [], legacy_until: null };
   if (!init?.method && q.has("app")) {
     const data = await fixture<Snapshot>(q.get("app")!);
+    if (route === "data/catalog") return data.catalog ?? { datasets: [] };
+    if (route === "data/catalog/records") {
+      const records = data.catalog_records?.[q.get("dataset") ?? ""] ?? { columns: [], rows: [], total: 0 };
+      const offset = Number(q.get("offset") ?? 0);
+      const limit = Number(q.get("limit") ?? 25);
+      return { ...records, rows: records.rows.slice(offset, offset + limit) };
+    }
     if (route.startsWith("boards/")) return { ...data.boards.meta, ...data.boards[route.slice(7)] };
     if (route === "releases/observation") {
       return data.observations[[q.get("source"), q.get("version"), q.get("days")].join("/")];

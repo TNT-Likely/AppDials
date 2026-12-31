@@ -39,6 +39,7 @@ const messages: Record<string, string> = {
   "连接、应用或目标已停用": "The connection, app or target is disabled.",
   "该数据源不支持测试": "This provider does not support connection tests.",
   "采集器配置不存在": "Collector configuration not found.",
+  "当前应用没有已启用的数据采集器。": "No data collectors are enabled for this app.",
   "cron 必须是 5 段（分 时 日 月 周）": "Use five cron fields (minute, hour, day of month, month, day of week).",
   "cadence 必须是 weekly 或 monthly": "Choose a weekly or monthly schedule.",
   "同渠道同 App 的这个周期已订阅": "This channel already receives that report for this app.",

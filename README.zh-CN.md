@@ -43,7 +43,7 @@
 ```yaml
 services:
   appdials:
-    image: ghcr.io/tnt-likely/appdials:0.12.0
+    image: ghcr.io/tnt-likely/appdials:0.13.0
     ports:
       - "${APPDIALS_BIND:-127.0.0.1}:${APPDIALS_PORT:-8080}:8080"
     environment:
@@ -61,12 +61,12 @@ docker compose up -d
 docker compose logs appdials
 ```
 
-同一个镜像也发布在 Docker Hub：`sunxiao0721/appdials:0.12.0`。服务器访问 Docker Hub 更方便时，把 `image` 一行换成它即可。每个[版本](https://github.com/TNT-Likely/AppDials/releases/latest)的发布页也会附带固定版本的 `compose.yml`。
+同一个镜像也发布在 Docker Hub：`sunxiao0721/appdials:0.13.0`。服务器访问 Docker Hub 更方便时，把 `image` 一行换成它即可。每个[版本](https://github.com/TNT-Likely/AppDials/releases/latest)的发布页也会附带固定版本的 `compose.yml`。
 
 不用 Compose 时：
 
 ```sh
-docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.12.0
+docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appdials-data:/app/data --restart unless-stopped ghcr.io/tnt-likely/appdials:0.13.0
 ```
 
 ### 一键部署
@@ -136,6 +136,8 @@ docker run -d --name appdials -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai -v appd
 「每日简报」每天把这份摘要推送一次到 Telegram、Bark、飞书、钉钉、企业微信或 Webhook，并附上页面链接。之后几天仍然存在的事项会标注已经持续的天数。发送时间、渠道，以及没有事项时是否保持安静，都在「管理 → 订阅推送」里设置。
 
 ## 历史补采与数据导出
+
+「数据健康 → 数据目录」集中展示 App Store、Google Play、GitHub 的最近采集时间、报表截止日和权限状态，可以刷新单项数据、查询明细并导入或导出汇总。Webhook、RTDN 和交易查询的设置见 [三渠道数据目录使用说明](docs/platform-data.zh-CN.md)。
 
 在「数据健康 → 历史补采」按月检查 Apple 账号的销售日报，一次可选最多 31 个缺报日期。系统优先恢复本地原件，再向 Apple 请求仍可下载的缺报。销售日报按账号提供，补采会同步更新同一连接下受影响的应用。可在「管理 → 执行记录」查看结果。
 

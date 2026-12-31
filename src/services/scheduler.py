@@ -15,10 +15,12 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from appdials_providers import COLLECTORS
+from appdials_providers.play.rtdn import SUBSCRIPTIONS_CREDENTIAL, subscription_path
 
 from ..config import get_settings
 from ..database import SessionLocal
-from ..models import CollectorConfig, Setting, Subscription
+from ..models import CollectorConfig, Setting, Subscription, Target
+from .credentials import credentials_for
 
 # 默认发送节奏：等每天的采集（11:00~12:30）跑完再发。周报周一发（上周日的数据
 # 周一 11:00 才齐），月报每月 2 日发（1 日的采集覆盖上月末）。
@@ -66,6 +68,18 @@ def start() -> None:
                 settings.timezone, len(_scheduler.get_jobs()))
 
 
+def _rtdn_enabled(db, config: CollectorConfig) -> bool:
+    target = db.get(Target, config.target_id)
+    if target is None or not (target.enabled and target.app.enabled and target.connection.enabled):
+        return False
+    try:
+        value = credentials_for(target.connection).get(SUBSCRIPTIONS_CREDENTIAL)
+        return bool(value and subscription_path(value, target.external_id))
+    except (ValueError, TypeError, OSError):
+        logger.warning("Play RTDN configuration is unavailable or invalid for target %s", target.id)
+        return False
+
+
 def _load_jobs() -> None:
     assert _scheduler is not None
     settings = get_settings()
@@ -74,6 +88,8 @@ def _load_jobs() -> None:
         for config in configs:
             spec = COLLECTORS.get(config.collector_key)
             if spec is None:
+                continue
+            if config.collector_key == "play.rtdn" and not _rtdn_enabled(db, config):
                 continue
             cron = config.cron or spec.default_cron
             try:

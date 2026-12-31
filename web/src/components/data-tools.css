@@ -1,6 +1,12 @@
 .health-tabs {
   margin-bottom: var(--gap);
 }
+.freshness-issues {
+  color: var(--critical);
+  font-size: 12px;
+  margin: 0 0 12px;
+  padding-inline-start: 20px;
+}
 .source-status-list {
   display: grid;
   gap: 8px;

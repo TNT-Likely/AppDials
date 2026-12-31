@@ -8,7 +8,7 @@ META_KEYS 随每个页面下发（页头、导航徽章、Alerts 组件都要）
 from __future__ import annotations
 
 # 持久化的旧分片在首次读取时按这个版本重建。
-SLICE_VERSION = 6
+SLICE_VERSION = 7
 
 # 每个页面都要的：页头（app / generated_at）、导航徽章（reviews.pending）、
 # Alerts 组件（coverage / reviews）

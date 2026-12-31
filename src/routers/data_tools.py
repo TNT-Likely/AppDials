@@ -1,4 +1,4 @@
-"""Authenticated repair plans, collector runs and per-app data exports."""
+"""Authenticated freshness checks, repair plans and per-app data exports."""
 
 from __future__ import annotations
 
@@ -6,8 +6,9 @@ from calendar import monthrange
 from datetime import date
 from typing import Literal
 from urllib.parse import quote
+import csv
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
@@ -18,17 +19,83 @@ from appdials_providers.apple import collectors as apple
 from ..bootstrap import purge_legacy_baselines
 from ..config import get_settings
 from ..database import get_db
-from ..deps import get_current_admin
+from ..deps import get_current_admin, require_live_instance
 from ..models import App, CollectorConfig, Connection, Run, Series, Setting, Target
 from ..services import runner
+from ..services.data_catalog import FRESHNESS_COLLECTORS, app_collectors, dataset_rows, load_catalog
 from ..services.dashboard.reader import StateReader
 from ..services.dashboard.rebuild import rebuild_all
 from ..services.data_export import encode_rows, export_rows
+from ..services.data_import import IMPORTS, MAX_BYTES, parse_report, save_report, supports_import
 from ..services.stores import FsRawStore
 from .boards import _resolve_app
 from .runs import _out
 
 router = APIRouter(prefix="/api/data", tags=["data"], dependencies=[Depends(get_current_admin)])
+
+
+@router.post("/refresh", status_code=202, dependencies=[Depends(require_live_instance)])
+def refresh_freshness(background: BackgroundTasks, app: str = Query(min_length=1),
+                      collector: str | None = None,
+                      db: Session = Depends(get_db)):
+    db.execute(text("BEGIN IMMEDIATE"))
+    selected = _resolve_app(db, app)
+    keys = (collector,) if collector else FRESHNESS_COLLECTORS
+    ids = [config.id for config in app_collectors(db, selected)
+           if config.enabled and config.collector_key in keys]
+    if not ids:
+        raise HTTPException(409, "当前应用没有已启用的数据采集器。")
+    runs = runner.prepare_refresh(db, ids)
+    for _, task in runs:
+        if task:
+            background.add_task(task)
+    return {"run_ids": [run_id for run_id, _ in runs]}
+
+
+@router.get("/catalog")
+def catalog(app: str = Query(min_length=1), db: Session = Depends(get_db)):
+    selected = _resolve_app(db, app)
+    return {"datasets": [info for info, _ in load_catalog(db, selected)]}
+
+
+@router.get("/catalog/records")
+def catalog_records(app: str, dataset: str, offset: int = Query(0, ge=0),
+                    limit: int = Query(30, ge=1, le=100),
+                    format: Literal["csv", "json"] | None = None, db: Session = Depends(get_db)):
+    selected = _resolve_app(db, app)
+    parts = next((parts for info, parts in load_catalog(db, selected) if info["id"] == dataset), None)
+    if parts is None:
+        raise HTTPException(404, "Data set not found for this app.")
+    rows = dataset_rows(parts)
+    columns = list(dict.fromkeys(key for row in rows for key in row))
+    if not format:
+        return {"columns": columns, "rows": rows[offset:offset + limit], "total": len(rows)}
+    filename = quote(f"{app}-{dataset}-{date.today().isoformat()}.{format}", safe="")
+    output = ({field: row.get(field) for field in columns} for row in rows)
+    return StreamingResponse(
+        encode_rows(columns, output, format),
+        media_type="text/csv" if format == "csv" else "application/json",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}", "Cache-Control": "no-store"},
+    )
+
+
+@router.post("/catalog/import")
+def catalog_import(file: UploadFile, app: str, dataset: str, preview: bool = True,
+                   db: Session = Depends(get_db)):
+    if dataset not in IMPORTS:
+        raise HTTPException(404, "Unknown import data set.")
+    if not preview:
+        db.execute(text("BEGIN IMMEDIATE"))
+    selected = _resolve_app(db, app)
+    if not supports_import(StateReader(db, selected), dataset):
+        raise HTTPException(409, "请先给当前应用接入对应平台。")
+    try:
+        rows = parse_report(dataset, file.file.read(MAX_BYTES + 1), file.filename or "")
+        total = len(rows) if preview else save_report(db, selected, dataset, rows)
+    except (ValueError, csv.Error) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"rows": len(rows), "total": total, "preview": preview,
+            "from": min(row["date"] for row in rows), "through": max(row["date"] for row in rows)}
 
 
 @router.get("/export")

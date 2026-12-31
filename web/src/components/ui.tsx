@@ -325,7 +325,7 @@ export function KpiRow({ tiles, dense }: { tiles: Kpi[]; dense?: boolean }) {
  */
 export function DataTable({
   columns, rows, open: initialOpen = false,
-}: { columns: string[]; rows: (string | number)[][]; open?: boolean }) {
+}: { columns: string[]; rows: ReactNode[][]; open?: boolean }) {
   const [open, setOpen] = useState(initialOpen);
   if (!rows.length) return null;
   return (

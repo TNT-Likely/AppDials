@@ -1,3 +1,4 @@
+import { CatalogLink } from "../components/DataCatalog";
 import { useState } from "react";
 import { AreaChart, BarsH, GranularityChart, regionLabel } from "../components/charts";
 import { Card, DataTable, KpiRow, PlatformSubNav } from "../components/ui";
@@ -127,6 +128,12 @@ export default function PlayAcquisition() {
           { to: `/play-acquisition${q}`, label: t("Acquisition", "获客") },
         ]}
       />
+
+      <div className="catalog-actions" style={{ marginBottom: "var(--gap)" }}>
+        <CatalogLink app={d.app.key} provider="play" dataset="play.gcs_reports:play_store_acquisition_dimensions">
+          {t("Acquisition source and region details", "获客来源与地区明细")}
+        </CatalogLink>
+      </div>
 
       <KpiRow
         tiles={[
